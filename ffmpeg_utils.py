@@ -1,0 +1,471 @@
+"""A module that contains utility code to help abstract and provide a clean
+interface to the command-line parameters of the ffmpeg application.
+"""
+
+
+import collections
+import typing
+
+
+def get_argument_parameter(arguments: typing.List[str],
+                           which_argument: str) -> typing.Union[str, None]:
+    """Given ARGUMENTS, a list of command-line arguments, extract the parameter for
+    WHICH_ARGUMENT. The "parameter" for an argument is what is specified as the next
+    argument after WHICH_ARGUMENT. For instance, if the argument list includes
+    -acodec aac, then "aac" is the parameter of the -acodec argument. That is, the
+    argument to -acodec needs to specify additional information to do its job, and
+    the string "aac" specifies that information.
+
+    Note that not all arguments "take parameters," and this function does not make
+    any attempt to deal with that situation: it just returns the next argument in
+    the list. Similarly, there are other ways that an ARGUMENTS list can be badly
+    formed, and this function does not attempt to deal with any of them, either: to
+    pick just one example, if -acodec is the last-specified argument in the list and
+    is not followed by an audio codec specifier.
+
+    If WHICH_ARGUMENT does not occur in ARGUMENTS, or is the last argument in the
+    ARGUMENTS list, returns None.
+    """
+    try:
+        assert which_argument in arguments
+        return arguments[1 + arguments.index(which_argument)]
+    except (IndexError, AssertionError, ValueError):
+        return None
+
+
+def set_argument_parameter(arguments: typing.List[str],
+                           which_argument: str,
+                           argument_value: typing.Union[str, None]) -> typing.List[str]:
+    """Given ARGUMENTS, a list of command-line arguments to be passed to ffmpeg,
+    sets the "parameter" for the argument in the list. The "parameter" for a
+    command-line argument is the argument following it. For instance, in
+        ffmpeg -i fillum.wmv
+    ... the "parameter" of the -i switch is "fillum.wmv".
+
+    If WHICH_ARGUMENT already exists in ARGUMENTS, then the ARGUMENT_VALUE is
+    replaced in the same position; otherwise, [WHICH_ARGUMENT, ARGUMENT_VALUE] is
+    used to extend ARGUMENTS.
+
+    In the special case that ARGUMENT_VALUE is None, the WHICH_ARGUMENT argument and
+    its parameter are removed from ARGUMENTS. In all other case, ARGUMENT_VALUE is
+    type-coerced to a string, because that's what ffmpeg will expect.
+
+    ARGUMENTS is both modified in place and returned.
+    """
+    if which_argument in arguments:
+        i = arguments.index(which_argument)
+        if argument_value is None:
+            arguments.pop(i)
+            if not arguments[i].startswith('-'):
+                arguments.pop(i)
+        else:
+            if i == (1 + len(arguments)):
+                # degenerate case: list ends with a switch that's supposed to take a parameter, but it's missing
+                arguments.append('')
+            elif arguments[1 + i].startswith('-'):
+                # degenerate case: switch should take parameter, but another switch comes next.
+                arguments.insert(i + 1, '')
+            arguments[i + 1] = str(argument_value)
+    elif argument_value:
+        arguments.extend([str(which_argument), str(argument_value)])
+    return arguments
+
+
+def _extract_vf_option(arguments: typing.List[str],
+                       which_option: str) -> typing.Union[str, None]:
+    """Extracts a single filterchain option from the -vf parameters.
+
+    If -vf is not in ARGUMENTS, or if WHICH_OPTION is not specified in its
+    filterchain, returns None.
+    """
+    filters = FilterChain(arguments)
+    if filters and which_option in filters:
+        return filters[which_option]
+    return None
+
+
+def _extract_af_option(arguments: typing.List[str],
+                       which_option: str) -> typing.Union[str, None]:
+    """Extracts a single filterchain option from the -af parameters.
+
+    if -af is not in ARGUMENTS, or if WHICH_OPTION is not specified in its
+    filterchain, returns None
+    """
+    filters = get_audio_filterchain(arguments)
+    if filters and which_option in filters:
+        return filters[which_option]
+    return None
+
+
+def specified_audio_codec(arguments: typing.List[str]) -> typing.Union[str, None]:
+    """Gets the audio codec that scheduled to be used when the file is recompressed. If
+    there is no audio codec specified in ARGUMENTS, returns None: this utility
+    function does not attempt to guess what will be used if no plans have yet been
+    made.
+    """
+    return get_argument_parameter(arguments, '-acodec')
+
+
+def specified_video_codec(arguments: typing.List[str]) -> typing.Union[str, None]:
+    """Gets the video codec that is scheduled to be used when the file is recompressed.
+    If there is no video codec specified in ARGUMENTS returns None: this utility
+    function does not attempt to guess what will be used if no plans have yet been
+    made.
+    """
+    return get_argument_parameter(arguments, '-vcodec')
+
+
+def validate_codec_specs(opts: typing.List[str]) -> typing.List[str]:
+    """Validate that OPTS contains a list of command-line switches that respect the
+    basic assumptions that the rest of the code makes about the -acodec and -vcodec
+    switches. Mostly, validates that they only occur once; also validates that they
+    use the -acodec and -vcodec switches instead of -c:a and -c:v or related. The
+    '-filter:a' and '-filter:v' options are also replaced with '-af' and '-vf'. And
+    makes sure that '-af' and '-vf' only appear once each by checking for multiples
+    and, if they are found, combining them and moving the combined list to the very
+    end of the OPTS list.
+
+    There are plenty of other validations that could be, but currently aren't being,
+    performed.
+
+    Modifies the OPTS list in-place, then returns it.
+    """
+    for bad, replace in (('-c:a', '-acodec'), ('-codec:a', '-acodec'),
+                         ('-c:v', '-vcodec'), ('-codec:v', '-vcodec'),
+                         ('-filter:v', '-vf'), ('-filter:a', '-af'),
+                         ):
+        while bad in opts:
+            where = opts.index(bad)
+            opts[where] = replace
+    for single in ('-acodec', '-vcodec'):
+        while opts.count(single) > 1:
+            where = opts.index(single)
+            opts.pop(where)  # Pop the singleton element
+            opts.pop(where)  # Pop the codec name, which is now in the same place.
+    for singleton in ('-af', '-vf'):
+        if opts.count(singleton) > 1:
+            while singleton in opts:
+                index = opts.index(singleton)
+                opts.pop(index)                         # remove the SINGLETON switch
+                filterchain_str = opts.pop(index)       # get its parameters
+            opts.extend([singleton,filterchain_str])
+    return opts
+
+
+def is_only_copying_audio(arguments: typing.List[str]) -> bool:
+    """Check if audio is being merely copied, rather than recompressed.
+    """
+    return (specified_audio_codec(arguments) == "copy")
+
+
+def is_only_copying_video(arguments: typing.List[str]) -> bool:
+    """Check if video is being merely copied, rather than recompressed.
+    """
+    return (specified_video_codec(arguments) == 'copy')
+
+
+def is_only_copying(arguments: typing.List[str]) -> bool:
+    """Return True if -acodec is 'copy' and -vcodec is "copy" and both -acodec and
+    -vcodec are specified. First, validates the codec specs to make sure each is
+    specified at most once.
+    """
+    arguments = validate_codec_specs(arguments)
+    return is_only_copying_audio(arguments) and is_only_copying_video(arguments)
+
+
+class FilterChain(collections.abc.MutableMapping):
+    """A FilterChain object represents an ffmpeg filterchain in an abstract way that is
+    programmatically easy to deal with. A "filterchain" is a kind of parameter to an
+    ffmpeg option in which a series of options specifies a series of operations to
+    be carried out on a specified file during processing.
+
+    Because the details of filterchain handling can get hairy, this class provides
+    a clean, high-level way to deal with these strings that helps hide the internal
+    details of what's happening during process. Create a FilterChain object by
+    passing a string that specifies initial options; use the methods of the object
+    to make changes; then use its as_str() method to export a string representation
+    again.
+
+    The underlying representation of a FilterChain is as a list of tuples stored in
+    an instance. FilterChain options encoding a key=value pair use a 2-tuple:
+    (key, value). Tuples encoding a flag-type option are stored as a 1-tuple:
+    (flag,). This preserves the underlying order of operations, which is important
+    in a FilterChain. FilterChains are also indexable as dictionaries, and it's
+    possible to get and set items using dictionary-like syntax.
+
+    FilterCHAINS are not the same thing to ffmpeg as FilterGRAPHS, which have a
+    similar but more complex syntax and are used in a different way. As of this
+    writing (23 Dec 2021), VideoDataStore has no representation of ffmpeg
+    FilterGraphs.
+    """
+    def __init__(self, params: typing.Optional[typing.Union[str, typing.List[str]]] = None):
+        """The initialization routine takes an optional PARAMS argument, parsing it (if
+        present) into the necessary underlying internal representation. For the sake of
+        convenience, it accepts either a string that's a comma-separated list (which is
+        the representation that's going to be passed to ffmpeg, eventually) or a list of
+        strings (which is the representation that VideoDataStore uses internally).
+        """
+        self.filterchain = list()
+        if params:
+            assert isinstance(params, (str, list)), "Non-string, non-list, non-empty parameter used to initialize a FilterChain!"
+            if isinstance(params, list):
+                for i in params:
+                    assert isinstance(i, str), "Non-string list element in PARAMS passed to FilterChain.__init__()!"
+            if isinstance(params, str):
+                params = [i.strip() for i in params.split(',')]
+            for item in params:
+                if '=' in item:
+                    assert item.count('=') == 1, "Badly formed parameter string used to initialize a FilterChain: more than one = sign in parameter!"
+                    key, value = item.split('=')
+                    self.filterchain.append((key.strip(), value.strip()))
+                else:
+                    self.filterchain.append((item.strip(),))
+
+    def as_str(self) -> str:
+        ret = ""
+        for item in self.filterchain:
+            assert 0 < len(item) < 3, "Underlying representation of a FilterChain contains malformed items!"
+            if len(item) == 2:
+                ret += f",{item[0]}={item[1]}"
+            else:
+                ret += f",{item[0]}"
+        return ret.strip().strip(',').strip()
+
+    def __str__(self) -> str:
+        return f"FilterChain({self.as_str()})"
+
+    def __getitem__(self, key: str,
+                    only_first: bool = True,
+                    forgive_missing: bool = False) -> typing.Union[str, typing.List[str], bool, typing.List[bool], None]:
+        """Goes through the items in the FilterChain's underlying representation,
+        looking for KEY. If KEY is not in the underlying FilterChain, raises KeyError
+        if FORGIVE_MISSING is False (the default). Indexing a missing key returns None
+        when FORGIVE_MISSING is True.
+
+        If KEY *is* in the underlying representation:
+          * if KEY indexes a value as part of a key-value pair:
+            * if KEY only appears once, or if ONLY_FIRST is True (the default), returns
+              the value from that pair.
+            * if KEY appears multiple times, and ONLY_FIRST is False, returns a list of
+              all values indexed by that key, in the order in which they appear (but
+              does not return any information about their positions, except insofar as
+              their relative order is preserved).
+          * otherwise, if KEY appears as a flag-type option:
+            * if KEY only appears once, or if ONLY_FRIST is True, returns True.
+            * if KEY appears multiple times, and ONLY_FIRST is False, returns a list of
+              the value True, appearing as many times as the flag does in the
+              FilterChain's underlying representation.
+
+        If ONLY_FIRST is False, it is possible in theory for the list to contain both
+        values extracted from key-value pairs and the boolean value True, signifying
+        that the underlying filterchain both uses the flag as a equals-separated
+        key-value pair and as a flag with no options. This function makes no effort
+        to avoid this situation.
+
+        This function never returns False, though it does return None.
+        """
+        try:
+            if not self.filterchain:        # Underlying representation is Falsey? FilterChain does not contain KEY.
+                raise KeyError(f"FilterChain {self} does not contain key {key.strip().upper()}")
+            assert isinstance(self.filterchain, list), f"FilterChain {self} has corrupt non-list underlying representation {self.filterchain}!"
+
+            ret = list()
+
+            for item in self.filterchain:
+                assert len(item) < 3, f"FilterChain {self} has malformed underlying representation containing too many components in parameter {item}!"
+                if len(item) == 2:
+                    rep_key, value = item
+                    if rep_key.strip() != key.strip():
+                        continue
+                    if only_first:
+                        return value.strip()
+                    ret.append(value.strip())
+                else:
+                    if key.strip() == item[0].strip():
+                        if only_first:
+                            return True
+                        else:
+                            ret.append(True)
+
+            if (only_first) or (not ret):       # If we had found anything, we'd have already returned it.
+                raise KeyError(f"FilterChain {self} does not contain key {key.strip().upper()}")
+            if len(ret) > 1:
+                return ret
+            return ret[0]
+        except KeyError:
+            if forgive_missing:
+                return None
+            raise
+
+    def get_first(self, key: str) -> typing.Union[str, bool, None]:
+        """Get only the first result when indexing SELF for KEY. Returns a string value if
+        KEY indexes a key-value pair, or True if KEY appears and is only a flag, or None
+        if KEY does not appear; but never returns a list, and never returns False.
+        """
+        return self.__getitem__(key, only_first=True)
+
+    def get_all(self, key: str) -> typing.List[typing.Union[str, bool]]:
+        """Returns all instances of what KEY indexes in SELF. The return value is always a
+        list. If KEY does not appear at all, returns an empty list. If it appears once,
+        returns a list of one item.
+        """
+        ret = self.__getitem__(key, only_first=False)
+        if not ret:
+            return list()
+        if not isinstance(ret, list):
+            return [ret]
+        return ret
+
+    def __setitem__(self, key: str,
+                    value: typing.Union[str, typing.Tuple] = (),
+                    allow_repeated: bool = False) -> None:
+        """Sets KEY to VALUE in SELF's underlying filtergraph to VALUE. If VALUE is an
+        empty tuple (the default), it encodes a flag-type (present/not present, no
+        arguments) entry in the filterchain. If it consists of a value, then it sets a
+        key-value pair in the filterchain. KEY must be a string; if VALUE is not an
+        empty tuple, it must also be a string.
+
+        If ALLOW_REPEATED is False (the default), then the first instance of KEY, if
+        already present in the filtergraph, is overwritten with the new VALUE, and any
+        later options are removed from the filterchain. If KEY does not already appear
+        in the filterchain, it (with any appropriate VALUE) is added to the end of the
+        filterchain.
+
+        If ALLOW_REPEATED is True, the KEY (and, if appropriate, its associated VALUE)
+        are added to the end of the filterchain, without making any other modifications
+        to the chain itself.
+        """
+        assert isinstance(key, str), "Non-string KEY passed to FilterChain.__setitem__() !"
+        if not value:
+            assert isinstance(value, tuple), "Non-tuple Falsey VALUE passed to FilterChain.__setitem__() !"
+        else:
+            assert isinstance(value, str), "Non-string VALUE passed to FilterChain.__setitem__() !"
+        if isinstance(value, tuple):
+            assert not value, "Non-empty tuple passed as VALUE to FilterChain.__setitem__()!"
+
+        if allow_repeated:
+            if value:
+                self.filterchain.append((key.strip(), value.strip()))
+            else:
+                self.filterchain.append((key.strip(),))
+            return
+
+        found = False
+        new_filterchain = list()
+        for item in self.filterchain:
+            if item[0].strip() == key.strip():
+                if found:           # if we've already found and handled KEY in this filterchain, skip any further instances of it
+                    continue
+                new_filterchain.append((item[0].strip(), value.strip()))
+                found = True
+            else:
+                new_filterchain.append(tuple([i.strip() for i in item]))
+        if not found:
+            if value:
+                new_filterchain.append((key.strip(), value.strip()))
+            else:
+                new_filterchain.append((key.strip(),))
+        self.filterchain = new_filterchain
+
+    def set_flag(self, key: str) -> None:
+        """Sets a flag-type option in SELF, named by KEY. If the flag already is set, does
+        nothing. If it is not set, add it to the end of the current FilterChain plan.
+        """
+        self.__setitem__(key, value=(), allow_repeated=False)
+
+    def append_flag(self, key: str) -> None:
+        """Sets a flag-type option in SELF, named by KEY. It does not matter if the flag is
+        already set; it adds the flag to the end of the current FilterChain plan anyway.
+        """
+        self.__setitem__(key, value=(), allow_repeated=True)
+
+    def set_key_value_pair(self, key: str,
+                           value: str,
+                           allow_repeated: bool = False) -> None:
+        """Set a key-value pair in the filterchain. Basically just a friendly interface
+        to __setitem__().
+        """
+        self.__setitem__(key=key, value=value, allow_repeated=allow_repeated)
+
+    def __delitem__(self, key: str,
+                    only_first: bool = False) -> None:
+        """Delete KEY from the FilterChain, along with any value it may be associated with.
+        If ONLY_FIRST is True, deletes only the first instance of KEY; otherwise, delete
+        every instance.
+        """
+
+        assert isinstance(key, str), "Attempt to delete non-string key from a FilterChain!"
+        if key.strip() not in [i[0].strip() for i in self.filterchain]:
+            raise KeyError(key)
+
+        new_filterchain = list()
+        found = False
+
+        try:
+            for i in self.filterchain:
+                if (not only_first) or (not found):
+                    if key.strip() == i[0].strip():
+                        found = True
+                    else:
+                        new_filterchain.append(tuple([item.strip() for item in i]))
+                else:
+                    new_filterchain.append(tuple([item.strip() for item in i]))
+        finally:
+            self.filterchain = new_filterchain
+
+    def del_first(self, key: str) -> None:
+        """Deletes only the first instance of KEY from the SELF FilterChain.
+        """
+        self.__delitem__(key, only_first=True)
+
+    def del_all(self, key: str) -> None:
+        """Deletes all instances of KEY from the SELF FilterChain.
+        """
+        self.__delitem__(key, only_first=False)
+
+    def __iter__(self):
+        return iter(self.filterchain)
+
+    def __len__(self):
+        return len(self.filterchain)
+
+    def _keytransform(self, key):
+        return key
+
+
+# Convenience wrappers to ease restructuring.   #FIXME: delete these when no longer necessary.
+def _filterchain_from_dict(filterchain: FilterChain) -> str:
+    return filterchain.as_str()
+
+
+def get_video_filterchain(arguments: typing.List[str]) -> FilterChain:
+    """Splits the filterchain specified as the parameter for -vf into a dictionary-
+    like structure. If -vf is not specified in ARGUMENTS, returns an empty dict.
+    """
+    return FilterChain(get_argument_parameter(arguments, '-vf'))
+
+
+def get_audio_filterchain(arguments: typing.List[str]) -> FilterChain:
+    """Splits the filterchain specified as the parameter for -af into a dictionary-
+    like structure. If -af is not specified in ARGUMENTS, returns an empty dict.
+    """
+    return FilterChain(get_argument_parameter(arguments, '-af'))
+
+
+if __name__ == "__main__":
+    print("Running self-test code")
+    a = FilterChain('hflip,scale=640:360')
+    a.__setitem__('vflip', ())
+    print(a)
+    print(a['hflip'])
+    print(a['scale'])
+    a['scale'] = "480:480"
+    print(a)
+    del a['hflip']
+    print(a)
+    a['hflip'] = ()
+    print(a)
+    del a['scale']
+    print(a)
+    a['scale'] = '1080:720'
+    print(a)

@@ -1,0 +1,1664 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Defines an object that associates metadata with files, stores that information
+in metadata files, and provides an ability to export it as JSON; and a UI for
+editing that metadata.
+"""
+
+
+import bz2
+import datetime
+import json
+import os
+import pickle
+import shlex
+import shutil
+import subprocess
+import threading
+import time
+import typing
+import uuid
+
+from collections import defaultdict, OrderedDict
+from collections.abc import MutableMapping
+from pathlib import Path
+from tkinter import *
+
+import utils
+import ffmpeg_utils as fu
+from utils import pref      # used often enough to benefit from a shorter synonym.
+
+
+class StopProcessingThisFile(Exception):
+    """Raise this to stop processing on the current video during the current run.
+    """
+    pass
+
+
+# Some file-handling utilities
+def _update_version_zero_to_version_one(data: typing.Dict) -> typing.Dict:
+    """Update a version-zero VideoDataStore file to a version-one file. Version-zero
+    files were never produced by publicly released versions of VideoDataStore, so
+    this is unlikely ever to be needed, but the safety net is there if that
+    deduction ever turns out to be wrong.
+
+    Version-zero files don't have a 'version', 'metadata', or 'settings' field and
+    cannot store anything other than the metadata for the files that they are
+    tracking. There is also no 'data' field: that data appears as the top-level
+    dictionary in a version-zero file
+    """
+    return {
+        'version': 1,
+        'metadata': utils.blank_metadata_template(),
+        'data': data,
+        'settings': utils.blank_settings_template(),
+    }
+
+def read_and_validate_database(from_where: Path) -> MutableMapping:
+    """Read in a stored database file and make sure that it passes basic sanity checks.
+    Return the stored structure that was created by the MetaDataStore's
+    _disk_representation() method. Note that this includes not only data stored in
+    the database (which is metadata about media files) but also the databases's own
+    metadata (about itself) and its settings, plus a file version number.
+
+    Basic sanity checks are rather anemic here, but it does make some effort to
+    update the structure from older versions, and it tries to correct problems that
+    have arisen in the past while debugging if that can be done automatically
+    """
+    assert isinstance(from_where, Path)
+    with bz2.open(from_where, 'rb') as metadata_file:
+        file_data = pickle.load(metadata_file)
+    if 'version' not in file_data:              # Version zero files don't have a 'version' field.
+        file_data = _update_version_zero_to_version_one(file_data)
+
+    assert file_data['version'] <= utils.file_version, f"Cannot open {from_where.name}! It was produced by a newer version of {utils.__progname__}"
+
+    for p in file_data['data']:
+        if 'next_processing' not in file_data['data'][p]:
+            file_data['data'][p]['next_processing'] = list()
+        if 'tags' not in file_data['data'][p]:
+            file_data['data'][p]['tags'] = list()
+        if ('incrementally tagged' in file_data['data'][p]) and (file_data['data'][p]['incrementally tagged']):
+            if not file_data['data'][p]['tags']:
+                file_data['data'][p]['incrementally tagged'] = False
+    for field in ('include video', 'include audio', 'include others'):
+        if field not in file_data['settings']:
+            file_data['settings'][field] = utils.blank_settings_template()[field]
+    return file_data
+
+
+def find_metadata_file(starting_where: Path) -> typing.Union[Path, None]:
+    """Given STARTING_WHERE, a path to a directory, finds the metadata file in that
+    directory, or else in the directory above that directory that's closest to the
+    specified starting path, or else None, if it ascends to the filesystem root
+    without finding a metadata file.
+    """
+    assert isinstance(starting_where, Path)
+    if not starting_where.is_dir():
+        starting_where = starting_where.parent
+    try:
+        current_dir = starting_where
+        while len(current_dir.parts) > 1:
+            current_test = current_dir / utils.metadata_name
+            if current_test.is_file():
+                return current_test
+            else:
+                if current_dir.resolve() == (current_dir / os.pardir).resolve():
+                    return None         # We're at the filesystem (or drive) root. Give up.
+                else:
+                    current_dir = (current_dir / os.pardir).resolve()       # Move UP to parent directory
+    except Exception:
+        return None         # Explicitly return None if there are any problems preventing the function from finishing.
+
+
+def _read_movie_metadata_from_file(which_file: Path) -> dict:
+    """Get a dictionary encoding metadata about a movie file. The following fields
+    are defined:
+
+        length, duration, bitrate, video stream count, frame width,
+        frame height, audio stream count, audio bitrate, audio channels,
+        audio sample rate
+
+    Also defined: 'cache_size', the file size when this data was initially read
+    (and/or calculated). We don't detect cache staleness from file mtime, because
+    we want to preserve initial mtime as the time the file was added to the
+    collection in some cases. And 'cache_time', the time that the file was initially
+    cached.
+
+    This function does not interact with the movie metadata cache at all: it simply
+    reads the metadata from the file.
+    """
+    assert isinstance(which_file, Path)
+    ret = dict()
+
+    try:
+        ret['cache_size'] = which_file.stat().st_size
+        ret['cache_time'] = time.time()
+        data = subprocess.run(['ffprobe', str(which_file)], stderr=subprocess.PIPE, stdout=subprocess.PIPE).stderr
+        try:  # FFProbe happily barfs out data in whatever text encoding was shoved into the file. Sigh. Let's try some common encodings, starting with the system default.
+            data = data.decode()
+        except Exception:
+            try:
+                data = data.decode('latin-1')
+            except Exception:
+                try:
+                    data = data.decode('utf-8')
+                except Exception:
+                    print("ERROR! Unable to determine encoding of data from FFProbe!")
+                    raise
+        assert "Input #" in data, "ERROR: ffprobe output does not conform to expected format!"
+        data = data[data.find("Input #"):]  # Chop off the program info data at the beginning
+        data = [l.strip() for l in data.split('\n')[1:]]    # Convert to list, omitting header row, stripping whitespace off ends
+        duration_line = [l for l in data if l.lower().startswith('duration:')][0]
+        d, _, br = [i.strip() for i in duration_line.split(',')]
+        ret['length'] = d.lower().lstrip("duration:").strip()
+        ret['bitrate'] = br.lower().lstrip("bitrate:").strip().rstrip("kb/s").strip()       # FIXME! .lstrip() treats an input string as an iterable!
+
+        #   Stream #0:0(und): Video: h264 (Constrained Baseline) (avc1 / 0x31637661)
+        stream_lines = [l.strip().lower() for l in data if l.strip().lower().startswith('stream #')]
+        video_streams = [l for l in stream_lines if 'video: ' in l]
+        ret['video_streams'] = {l[:l.find('video: ')].strip().strip(':').strip():
+                                    l[7 + l.find('video: '):]
+                                for l in video_streams}
+        #   Stream #0:1(und): Audio: aac (LC) (mp4a / 0x6134706D), 44100 Hz, stereo, fltp, 58 kb/s (default)
+        audio_streams = [l for l in stream_lines if 'audio: ' in l]
+        ret['audio_streams'] = {l[:l.find('audio: ')].strip().strip(':').strip():
+                                    l[7 + l.find('audio: '):]
+                                for l in audio_streams}
+        ret['all_streams'] = stream_lines
+        # next, video and audio stream data.
+        video_lines = [l for l in data if "stream #" in l.lower() and "video:" in l.lower()]
+        ret['video stream count'] = len(video_lines)
+        try:
+            ret['frame width'], ret['frame height'] = re.findall(r"""[0-9]{2,}x[0-9]{2,}""", video_lines[0])[0].lower().split('x')
+            ret['frame width'], ret['frame height'] = int(ret['frame width']), int(ret['frame height'])
+        except IndexError:
+            ret['frame width'], ret['frame height'] = "???", "???"
+        audio_lines = [l for l in data if "stream #" in l.lower() and "audio:" in l.lower()]
+        ret['audio stream count'] = len(audio_lines)
+        if audio_lines:
+            try:
+                audio_data = audio_lines[0].lower()[audio_lines[0].lower().find('audio:') + len('audio:'):].strip()
+                codec, samprate, channels, _, brate = audio_data.split(',')
+                ret['audio sample rate'] = int(''.join([c for c in samprate if c.isdigit()]))
+                ret['audio channels'] = utils.float_channels_from_textdesc(channels)
+                ret['audio bitrate'] = int(''.join([c for c in brate if c.isdigit()]))
+            except Exception as err:
+                components = audio_data.strip().lower()
+                if 'audio sample rate' not in ret:
+                    try:
+                        which = [c for c in components if 'hz' in c][0]
+                        ret['audio sample rate'] = int(''.join([c for c in which if c.isdigit()]))
+                    except Exception as err:
+                        ret['audio sample rate'] = str(err)
+                if 'audio channels' not in ret:
+                    try:
+                        which = [c.strip() for c in components if c.strip().lower() in utils._channel_textual_descriptions][0]
+                        ret['audio channels'] = utils.float_channels_from_textdesc(which)
+                    except Exception as err:
+                        ret['audio channels'] = str(err)
+                if 'audio bitrate' not in ret:
+                    print("ERROR! Unable to determine audio bitrate for %s!" % which_file)
+        else:
+            ret['audio sample rate'], ret['audio channels'], ret['audio bitrate'] = None, None, None
+    except Exception as err:
+        print("WARNING: unable to analyze file %s fully because: %s" % (shlex.quote(which_file), err))
+    finally:
+        return ret
+
+
+def _read_filesystem_metadata(from_where: Path) -> dict:
+    """Stat the file and return some filesystem metadata in a dictionary with defined
+    fieldnames. This call does not interact with the cached data in a MetadadaStore
+    in any way at all; it just reads the data from the file and returns it.
+
+    The following fields are currently tracked and returned:
+        st_size, st_mtime
+
+    Also defined is 'cache_time', the Unix time when the data was read and cached.
+    """
+    assert isinstance(from_where, Path)
+
+    ret = dict()
+    ret['cache_time'] = time.time()
+    fs_data = from_where.stat()
+    ret['st_size'] = fs_data.st_size
+    ret['cache_size'] = ret['st_size']              # These may not REMAIN in sync, but they start that way.
+    ret['st_mtime'] = fs_data.st_mtime
+    return ret
+
+
+class MetadataWriter(threading.Thread):
+    """A class whose objects can be created and run as threads to write data to disk
+    while returning control to the main program thread. Keeps a queue of data
+    waiting to be written; if new data comes in faster than it can be written out,
+    older data is abandoned. Since we really only want to write the most recent data
+    (plus the second-most-recent data as in the .bak file), this helps to ensure
+    that we do not queue up thousands of changes that are written only to be
+    overwritten later.
+
+    To use, create a new object, save a reference to it in the parent object, and
+    call its run() method. Initializing the object requires a reference to the
+    parent MetadataSore, plus the data to be written (a pickle-serialized stream).
+    While the runner is running, data can be appended to its queue from the main
+    program thread (or any other thread, really). The thread will keep running until
+    the queue is empty, at which time the thread quits, blanking out the reference
+    to it that the parent object holds. Creation and running of threads are
+    abstracted away by the MetadataStore's .write_data() method, which handles
+    the process as a whole.
+    """
+    _max_writing_queue_length = 12      # Maximum number of to-write objects tracked. 12 is DEFINITELY overkill already.
+
+    def __init__(self, parent: 'MetadataStore',
+                 data: typing.Optional[bytes]=None):
+        threading.Thread.__init__(self)
+        self.parent = parent
+        self.to_write = list()          # Unlikely ever to grow all that long, so performance shouldn't be an issue.
+        self.mutex = threading.Lock()
+        if data:
+            self.queue_for_write(data)
+
+    def queue_for_write(self, data: bytes) -> None:
+        """Adds DATA (a pickle.dumps output stream) to the to-write queue.
+        """
+        with self.mutex:
+            self.to_write.append(data)
+            if len(self.to_write):          # Grown too long? Just keep the ls _MAX_WRITING_QUEUE_LENGTH entries
+                self.to_write = self.to_write[-self._max_writing_queue_length:]
+
+    def _write(self) -> None:
+        """Writes the data that is waiting to be written to disk.
+        """
+        while self.to_write:
+            fname = None
+            while (fname is None) or (fname.exists()):
+                fname = self.parent.file_location.with_name(str(uuid.uuid4()))
+            try:
+                with self.mutex:
+                    data = self.to_write.pop(0)
+                with bz2.open(fname, 'wb') as metadata_file:
+                    metadata_file.write(data)
+                if self.parent.file_location.exists():
+                    new_name = Path(str(self.parent.file_location) + '.bak')
+                    self.parent.file_location.rename(new_name)
+                fname.rename(self.parent.file_location)
+            except (IndexError,):   # Shouldn't be popping from an empty list: we're the only thread removing data
+                pass                    # from the to_write queue. Still, be careful anyway.
+            finally:
+                if fname.exists():  # If we got this far and the temp file still exists, delete it.
+                    fname.unlink()
+        self.parent.writer = None
+
+    def run(self) -> None:
+        self._write()
+
+
+# The metadata collection is a dictionary that maps file paths to information about those files. "file paths" means
+# absolute paths to the files, and matching is performed to match files to absolute pathnames. Requesting information
+# about a file that doesn't have any information stored creates a default mapping to store information. "information
+# about files" is stored in defaultdicts, so that requesting information that hasn't yet been stored about a file
+# returns a blank response.
+
+# Fields that have been defined so far:
+#   'recompressed'          : boolean: has video been recompressed already?
+#   'tags'                  : list of strings: tags associated with the file
+#   'movie_metadata'        : dict: metadata about the movie file, extracted from the movie, along with the Unix
+#                               timestamp saying when it was extracted.
+#   'next_processing'       : list of strings: parameters to be passed to ffmpeg next time a movie re-processing run
+#                               happens.
+#   'file_metadata'         : dict: cached metadata from the filesystem.
+#   'original_mdate'        : Unix timestamp for when the file was first indexed.
+#   'incrementally tagged'  : boolean: has video been tagged incrementally through the incremental tagging process?
+
+
+class MetadataStore(MutableMapping):
+    """Object to store metadata about video files. It must be initialized with a
+    path to a specific metadata-file location; it then reads this file and remembers
+    the location.
+
+    Calling WRITE_METADATA before the object is destroyed is NECESSARY; the object
+    does not attempt to update automatically on close. Many convenience functions
+    write on metadata change by default, but not every change automatically results
+    in a write, so it's a FANTASTIC idea to explicitly write when all changes have
+    been made.
+    """
+    def __init__(self, file_location: Path = None,
+                 data: typing.Union[dict, typing.Iterable] = (),
+                 ignore_existing_and_overwrite: bool = False,):
+        """Sets up the data store object. Reads data from disk, if present, unless
+        IGNORE_EXISTING_AND_OVERWRITE is True. If data is successfully read from disk,
+        produces a backup copy of that data. Updates that data from the supplied DATA
+        parameter, if supplied. Builds a list of all tags in the database and caches it.
+
+        If IGNORE_EXISTING_AND_OVERWRITE is True, a new blank store is created and will
+        overwrite the old one when the data is next written out.
+        """
+        assert isinstance(file_location, (Path, type(None)))
+
+        self.mapping = defaultdict(defaultdict)                 # The actual underlying file-tracking data
+        self.settings = utils.blank_settings_template()         # Settings stored in the VideoDataStore itself
+        self.metadata = utils.blank_metadata_template()         # Metadata for this VideoDataStore.
+        self.writer = None
+
+        if file_location:
+            if file_location.is_dir():
+                file_location = file_location / utils.metadata_name
+        else:
+            starting_position = (Path('.') / utils.metadata_name).resolve()
+            file_location = find_metadata_file(starting_position) or starting_position
+        self.file_location = file_location
+
+        if (not ignore_existing_and_overwrite) and file_location.is_file():
+            file_data = read_and_validate_database(file_location)
+            self.update(file_data['data'])
+            self.settings = file_data['settings']
+            self.metadata = file_data['metadata']
+            shutil.copy(file_location, file_location.with_suffix(file_location.suffix + '.bak'))
+
+        os.chdir(file_location.parent)
+        if data:
+            self.update(data)
+
+    @property
+    def _all_tags_yielder(self) -> typing.Generator[str, None, None]:
+        """Yields every tag applied to any file in the database, one at a time, each tag
+        exactly once.
+        """
+        seen = set()
+        for f in self:
+            if 'tags' in self[f]:
+                for t in self[f]['tags']:
+                    if t not in seen:
+                        seen.add(t)
+                        yield t
+
+    @property
+    def all_tags(self) -> typing.Set[str]:
+        """Construct a set of every tag on every file in the database.
+        """
+        return set(self._all_tags_yielder)
+
+    def __repr__(self) -> str:
+        ret = "file metadata store"
+        try:
+            ret = ret.strip() + " (for %d objects) " % len(self)
+        except Exception:
+            pass
+        try:
+            ret = ret.strip() + " (stored at %s) " % self.file_location
+        except Exception:
+            pass
+        return "< %s >" % ret.strip()
+
+    def _normalize_index(self, key: typing.Union[Path, str]) -> str:
+        """Given KEY, normalize it so that it can effectively be used as an index to
+        SELF. This means (1) ensure that it is a Path; and (2) make sure that it is
+        relative to the file location of the data store, then (3) convert it back to
+        a string.
+        """
+        if not isinstance(key, Path):
+            key = Path(key)
+        if key == key.absolute():
+            key = key.relative_to(self.file_location.parent)
+        return str(key)
+
+    def __getitem__(self, key) -> typing.Any:
+        return self.mapping[self._normalize_index(key)]
+
+    def __delitem__(self, key) -> None:
+        del self.mapping[self._normalize_index(key)]
+
+    def __setitem__(self, key: str,
+                    value: typing.Any) -> None:
+        self.mapping[self._normalize_index(key)] = value
+
+    def __iter__(self):     # Make sure we iterate over the object in alphabetical order.
+        return iter(sorted(self.mapping))
+
+    def __len__(self):
+        return len(self.mapping)
+
+    def validate_filesystem_metadata(self, which_file: Path,
+                                     metadata: dict,
+                                     suppress_write: bool = False) -> dict:
+        """Checks to make sure that the filesystem metadata has the expected structure and
+        contains the expected information. #FIXME: currently, this only actually fixes
+        a small number of known problems, largely those that arose when further
+        development added new information that didn't exist for already-cached files
+        in existing metadata stores.
+
+        Returns the metadata, modified as necessary, or perhaps not at all.
+        """
+        assert isinstance(which_file, Path)
+        changed = False
+        try:
+            if 'cache_size' not in metadata:
+                metadata['cache_size'] = which_file.stat().st_size
+                changed = True
+            try:
+                if not isinstance(metadata['frame width'], int):
+                    metadata['frame width'] = int(metadata['frame width'])
+                    changed = True
+            except:
+                pass
+            try:
+                if not isinstance(metadata['frame height'], int):
+                    metadata['frame height'] = int(metadata['frame height'])
+                    changed = True
+            except:
+                pass
+            try:
+                if not isinstance(metadata['bitrate'], int):
+                    metadata['bitrate'] = int(metadata['bitrate'])
+                    changed = True
+            except:
+                pass
+            try:
+                if not isinstance(metadata['audio sample rate'], int):
+                    metadata['audio sample rate'] = int(metadata['audio sample rate'])
+                    changed = True
+            except:
+                pass
+            return metadata
+        finally:                                # On the way out, write changes, if necessary and allowed.
+            if changed:
+                if not suppress_write:
+                    self.write_data()
+
+    def get_filesystem_metadata(self, which_file: Path,
+                                suppress_write: bool = False) -> typing.Dict[str, typing.Any]:
+        """Get some filesystem metadata about WHICH_FILE from the cache, if it is stored
+        and not stale; if that is not the case, get the data from the file itself and
+        cache it.
+
+        If we update the cache and SUPPRESS_WRITE is not True, then update the stored
+        data on disk.
+        """
+        assert isinstance(which_file, Path)
+        if which_file in self:
+            if 'file_metadata' in self[which_file]:
+                if 'cache_size' in self[which_file]['file_metadata']:
+                    if self[which_file]['file_metadata']['cache_size'] == which_file.stat().st_size:
+                        return self.validate_filesystem_metadata(which_file, self[which_file]['file_metadata'], suppress_write=suppress_write)
+        ret = _read_filesystem_metadata(which_file)
+        if which_file in self:
+            self[which_file]['file_metadata'] = ret
+        else:
+            self[which_file] = {'file_metadata': ret}
+        if not suppress_write:
+            self.write_data()
+        return ret
+
+    def get_movie_metadata(self, which_file: Path,
+                           suppress_write: bool = False) -> dict:
+        """Gets movie metadata about WHICH_FILE. First it tries the cache to see if the
+        data is in there and not stale; if both are true, returns cached data.
+
+        If not, it reads the data from the file, caches it, and returns it.
+
+        If we update the cache and SUPPRESS_WRITE is not True, write the updated
+        metadata cache to disk.
+        """
+        assert isinstance(which_file, Path)
+        assert which_file.exists()
+
+        if which_file in self:
+            if 'movie_metadata' in self[which_file]:
+                if 'cache_size' in self[which_file]['movie_metadata']:
+                    if which_file.stat().st_size == self[which_file]['movie_metadata']['cache_size']:
+                        return self[which_file]['movie_metadata']
+        ret = _read_movie_metadata_from_file(which_file)
+        if which_file in self:
+            self[which_file]['movie_metadata'] = ret
+        else:
+            self[which_file] = {'movie_metadata': ret}
+        if not suppress_write:
+            self.write_data()
+        return ret
+
+    def populate_filesystem_metadata(self, p: Path) -> None:
+        """Populate the data in SELF with filesystem metadata for the file P.
+        """
+        assert isinstance(p, Path)
+        if p.is_file():
+            _ = self.get_filesystem_metadata(p, suppress_write=True)
+
+    def populate_movie_metadata(self, p: Path) -> None:
+        """Populate the data in SELF with movie metadata for the files P.
+        """
+        assert isinstance(p, Path)
+        if p.is_file():                     # Otherwise, silently skip it.
+            _ = self.get_movie_metadata(p, suppress_write=True)
+
+    def populate_original_date(self, p: Path) -> None:
+        """Populate the data in SELF with original mtimes for the file P.
+        """
+        assert isinstance(p, Path)
+        if p.is_file():                     # Otherwise, silently skip it.
+            if p not in self:
+                self[p] = defaultdict(defaultdict, {'original_mdate': p.stat().st_mtime})
+            elif ('original_mdate' not in self[p]):
+                self[p]['original_mdate'] = p.stat().st_mtime
+
+    def populate_all_data(self, which_folder: Path,
+                          include_video_files: bool = True,
+                          include_audio_files: bool = False,
+                          include_other_files: bool = False,
+                          recurse: bool = False,
+                          exclude_dirs: typing.Iterable = (),
+                          visited: typing.Iterable = list(),
+                          suppress_write: bool = True,
+                          ) -> None:
+        """Populates all relevant data for files in the folder specified as WHICH_DIR.
+        If INCLUDE_VIDEO_FILES is True (the default), populates data for video files.
+        If INCLUDE_AUDIO_FILES is True, also populates data for audio files. If
+        INCLUDE_OTHER_FILES is True, also populates data for non-audio, non-video files.
+        All three of these "is it a ... file?" determinations are performed by comparing
+        a file's extension to the extensions listed in 'known_video_files' and
+        'known_audio_files' preferences from the current preferences store chain.
+
+        If RECURSE is True, also descend recursively into subdirectories. If
+        EXCLUDE_DIRS is not empty, it must consist of filesystem Paths that refer to
+        directories; those directories will not be included in the recursive search.
+
+        When finishing up, writes the modified metadata to disk unless SUPPRESS_WRITE is
+        True. (Note that when re-entering the function recursively, SUPPRESS_WRITE is
+        always True to avoid writing the whole database out over and over due to small
+        or nonexistent updates.)
+
+        Leave VISITED set to an empty iterable; it's used internally when recursing to
+        avoid getting caught in an infinite loop due to links, weird mountpoint setups,
+        etc.
+        """
+        assert isinstance(which_folder, Path)
+        assert which_folder.is_dir()
+        for i in exclude_dirs:
+            assert isinstance(i, Path)
+        for i in visited:
+            assert isinstance(i, Path)
+        if not recurse:
+            assert not exclude_dirs
+            assert not visited
+
+        # bail out immediately if we've already visited this directory.
+        for f in visited:
+            if which_folder.samefile(f):
+                return
+
+        # also bail out if WHICH_FOLDER matches any EXCLUDE_DIRS.
+        for f in exclude_dirs:
+            if which_folder.samefile(f):
+                return
+
+        l = list(which_folder.glob('*'))
+        if not l:
+            return
+
+        vid_exts, aud_exts = pref('known_video_types'), pref('known_audio_types')
+        for i, p in enumerate(l):
+            if (((i + 1) % 1000 == 0) and ((i + 1) > 0)) or (i >= (len(l) - 3)):
+                if not suppress_write:
+                    self.write_data()
+                print('populating metadata for file %d of %d' % (1 + i, len(l)))
+            if p.is_file():
+                if (p.suffix.lower().strip() in aud_exts) and not include_audio_files:
+                    continue
+                if (p.suffix.lower().strip() in vid_exts) and not include_video_files:
+                    continue
+                if (p.suffix.lower().strip() not in vid_exts) and (p.suffix.lower() not in aud_exts):
+                    if not include_other_files:
+                        continue
+                self.populate_original_date(p)
+                self.populate_filesystem_metadata(p)
+                self.populate_movie_metadata(p)
+            elif p.is_dir() and recurse:
+                self.populate_all_data(which_folder=p, recurse=True, include_video_files=include_video_files,
+                                       include_audio_files=include_audio_files, include_other_files=include_other_files,
+                                       exclude_dirs=exclude_dirs, visited=(visited + [which_folder]),
+                                       suppress_write=True)
+        if not suppress_write:
+            self.write_data()
+
+    @property
+    def _all_tracked_file_extensions(self) -> typing.Iterable[str]:
+        """Returns an iterable containing all file suffixes tracked by all files in SELF.
+        """
+        return set((Path(f).suffix for f in self))
+
+    def _any_extension_occurs(self, which_exts: typing.Iterable[str]) -> bool:
+        """Returns True if any extension listed in WHICH_EXTS occurs as the file suffix
+        for any file tracked in SELF, or False otherwise.
+        """
+        for e in [ext.strip().lower() for ext in self._all_tracked_file_extensions]:
+            if e in which_exts:
+                return True
+        return False
+
+    @property
+    def _tracks_audio_files(self) -> bool:
+        """Returns True if there are any audio files (as determined by the prefs key
+        'known_audio_types' tracked in SELF, or False if there are not.
+        """
+        return self._any_extension_occurs(pref('known_audio_types'))
+
+    @property
+    def _tracks_video_files(self) -> bool:
+        """Returns True if there are any video files (as determined by the prefs key
+        'known_audio_types' tracked in SELF, or False if there are not.
+        """
+        return self._any_extension_occurs(pref('known_video_types'))
+
+    @property
+    def _tracks_non_audio_non_video_files(self) -> bool:
+        """Returns True if there are any non-audio, non-video files (as determined by the
+        relevant prefs keys) tracked in SELF.
+        """
+        for e in [ext.lower().strip() for ext in self._all_tracked_file_extensions]:
+            if (e not in pref('known_video_types')) and (e not in pref('known_audio_types')):
+                return True
+        return False
+
+
+    def _is_ignorable_directory(self, p: Path) -> bool:
+        """Returns True if P is tracked in SELF and is beneath any ignore directories
+        for SELF.
+
+        Also returns True if P does not exist or is not a file. Returns False if P is
+        not tracked in SELF.
+        """
+        assert isinstance(p, Path)
+        if not p.is_file():
+            return True
+        if p not in self:
+            return False
+
+        par = p.parent.resolve()
+        for ignore in [Path(p).resolve() for p in self.settings['skipped_dirs']]:
+            if (ignore in par.parents) or (ignore.resolve() == par):
+                return True
+        return False
+
+    def _clean_ignored_files(self) -> None:
+        """Go through all files tracked in SELF, removing tracking information for any file
+        that is beneath a 'skipped directory.'
+        """
+        for f in [Path(p) for p in self]:
+            if self._is_ignorable_directory(f):
+                del self[f]
+
+    def scan_for_new_files(self) -> None:
+        """Scan for new media files in all of the directories containing media files that
+        this database knows about. Includes audio files if there are already any audio
+        files (of known types, checking the prefs configurations) in the database.
+        Includes video files (based on prefs-configured extensions) if there are already
+        any in the database. Includes "other" (non-audio, non-video) files if there are
+        already any in the database.
+
+        Descends through all of the known directories recursively. Checks first to
+        eliminate any subdirectories of directories that are already going to be
+        searched so that nothing is searched twice.
+
+        Takes steps to ensure that no files wind up in the database that are in (at any
+        level of remove) a directory we're supposed to skip scanning.
+        """
+        all_paths = dict()      # maps resolved  -> path as specified
+        for f in (Path(f) for f in self):
+            if f.exists():
+                if f.is_file():
+                    all_paths[f.resolve().parent] = f.parent
+                elif f.is_dir:
+                    if not self._is_ignorable_directory(f):
+                        all_paths[f.resolve()] = f
+
+        # OK, we've got a list of all directories mentioned, mapped to what directory the database thinks they are.
+        # Now build a new dict that maps in the same way, but doesn't include subdirectories of anything else in the list.
+        cleaned_paths = dict()
+        for f in sorted(all_paths.keys(), key=lambda i: len(i.parents)):        # iterate over shorter paths first.
+            dup = False
+            for cmp in cleaned_paths.keys():
+                if cmp.samefile(f) or cmp in f.parents:
+                    dup = True
+                    break
+            if not dup:
+                cleaned_paths[f] = all_paths[f]
+
+        # Now, recurse through each of the unique directories we've found, adding any new files.
+        oldlen = len(self)
+        has_video, has_audio, has_other = self.settings['include video'], self.settings['include audio'], self.settings['include others']
+        for p in cleaned_paths.keys():
+            self.populate_all_data(p, has_video, has_audio, has_other, recurse=True, suppress_write=False)
+
+        # Finally, ensure that nothing in the database is in a directory we're supposed to skip scanning.
+        self._clean_ignored_files()
+        print("Scanned %d directories, and added %d files!" % (len(cleaned_paths), len(self)-oldlen))
+
+    def prune_missing_files(self):
+        """Goes through all the files tracked in self.mapping, removing entries for files that
+        no longer exist. Writes the data store to disk after being done.
+
+        Also prunes any files that are beneath an any ignore directories.
+        """
+        orig_length = len(self)
+        for p in [Path(f) for f in self]:
+            pth = self.file_location.parent / p
+            if not pth.exists() or not pth.is_file():
+                del self[pth]
+        self._clean_ignored_files()
+        if len(self) != orig_length:
+            print("Pruned %d entries!" % (orig_length - len(self)))
+            self.write_data()
+
+    def rename_file(self, which_file: Path,
+                    new_name: Path,
+                    suppress_write: bool = False) -> None:
+        """Rename WHICH_FILE to NEW_NAME, while associating the data currently indexed in
+        SELF with NEW_NAME instead of the current name of WHICH_FILE.
+
+        Will happily overwrite an existing file at NEW_NAME with no warning.
+
+        Unless suppress_write is True, writes the updated SELF to disk.
+        """
+        assert isinstance(which_file, Path) and isinstance(new_name, Path)
+        if which_file.resolve() == new_name.resolve:
+            return      # Do nothing if old and new names are the same.
+
+        try:
+            which_file.rename(new_name)
+        except Exception as err:
+            print("ERROR: unable to rename %s, because %s!" % (shlex.quote(str(which_file)), err))
+            return
+        if not which_file in self:                      # If we have no mapping tracked, no more work is necessary!
+            return
+        self[new_name] = self[which_file]
+        del self[which_file]
+        if not suppress_write:
+            self.write_data()
+
+    def _disk_representation(self) -> typing.Dict[str, typing.Union[int, float, str, dict]]:
+        """Produce the on-disk representation of SELF, which is a dict that encodes the
+        data. This contains, and mostly but not entirely consists of, the SELF.mapping
+        underlying dictionary. It also includes a file-version number, which is not the
+        same as the version of VideoDataStore;
+        """
+        return {
+            'version': utils.file_version,
+            'metadata': self.metadata,
+            'data': self.mapping,
+            'settings': self.settings,
+        }
+
+    def write_data(self) -> None:
+        """Write the file metadata to disk. Or, rather, serialize it using the pickle
+        module and enqueue the data for writing.
+        """
+        if self.writer:
+            self.writer.queue_for_write(data=pickle.dumps(self._disk_representation(), protocol=3))
+            # Avoid race conditions: if self.writer has disappeared while we're adding the data to be queued, try again.
+            if not self.writer:
+                self.write_data()
+        else:
+            self.writer = MetadataWriter(parent=self, data=pickle.dumps(self._disk_representation(), protocol=3))
+            self.writer.start()
+
+    def export_metadata(self, export_location: typing.Optional[Path]=None) -> None:
+        """Export the data store in JSON format.
+
+        Currently, this exports only the file-related data, not any metadata or
+        settings stored in the VideoDataStore. As of now, there is no plan to change
+        this.
+        """
+        if export_location is None:
+            export_location = self.file_location.with_name('metadata_export.json')
+        else:
+            assert isinstance(export_location, Path)
+            assert not export_location.is_dir()
+        export_location.write_text(json.dumps(self.mapping, indent=2, default=str))
+
+    def import_metadata(self, import_location: typing.Optional[Path] = None,
+                        suppress_write: bool=False) -> None:
+        """Import a JSON file into the metadata store, supplementing but not replacing the
+        data already there. (Duplicate keys are overwritten, however.)
+        """
+        if import_location is None:
+            import_location = self.file_location.with_name('metadata_export.json')
+        else:
+            assert isinstance(import_location, Path)
+            assert not import_location.is_dir()
+
+        json_data = defaultdict(defaultdict, json.loads(import_location.read_text()))
+        if not isinstance(self.mapping, defaultdict):
+            self.mapping = defaultdict(defaultdict, self.mapping)
+        for i, f in enumerate(json_data):
+            if not isinstance(json_data[f], defaultdict):
+                json_data[f] = defaultdict(defaultdict, json_data[f])
+            if f in self:
+                self[f].update(json_data[f])
+            else:
+                self[f] = json_data[f]
+            if ((i + 1) % 1000) == 0:
+                print("Imported %d of %d entries!" % (i + 1, len(json_data)))
+        if not suppress_write:
+            self.write_data()
+
+    def add_tag(self, which_file: Path,
+                tag: str,
+                suppress_write: bool=False) -> None:
+        """Adds a tag to the stored tags for a file.
+
+        Writes the changed metadata to disk unless SUPPRESS_WRITE is True.
+        """
+        assert isinstance(which_file, Path)
+        which_file = which_file.resolve()
+        if 'tags' in self[which_file]:
+            if tag not in self[which_file]['tags']:
+                self[which_file]['tags'] += [tag]
+        else:
+            self[which_file]['tags'] = [tag]
+        if not suppress_write:
+            self.write_data()
+
+    def get_tags(self, which_file: Path) -> typing.List[str]:
+        """Returns a list of all tags associated with a given file."""
+        assert isinstance(which_file, Path)
+        which_file = which_file.resolve()
+        if 'tags' not in self[which_file]:
+            self[which_file]['tags'] = list()
+        return self[which_file]['tags']
+
+    def get_tags_starting_with(self, prefix: str) -> typing.List[str]:
+        """Get a list of all tags known by this object that begin with the string
+        PREFIX. This tag-searching comparison is performed without regard to case and
+        after all strings involved have leading and trailing whitespace stripped.
+        """
+        prefix = prefix.strip().lower()
+        return [t for t in self.all_tags if t.strip().lower().startswith(prefix)]
+
+    def auto_tag_by_file_name(self, directory_path: Path,
+                              tag_name: str,
+                              words_in_file_name: typing.List[str]) -> None:
+        """Searches NON-RECURSIVELY through the directory specified by DIRECTORY_PATH,
+        looking for files that have (case-insensitively) any of the words in the
+        WORDS_IN_FILE_NAME list in their name. Any files that do have any of these words
+        in their name get the tag TAG_NAME added to their entries in the metadata file.
+        """
+        assert isinstance(directory_path, Path)
+
+        for f in directory_path.glob('*'):
+            if f.is_file():
+                for w in words_in_file_name:
+                    if w.lower() in str(f).lower():
+                        self.add_tag(f, tag_name, suppress_write=True)
+        self.write_data()
+
+    def get_files_with_tag(self, which_tag: str) -> typing.List[Path]:
+        """Given a tag, return a list of all files known by the MetadataStore that have that
+        tag associated with them. Comparisons on tags, as always, are performed
+        without regard to case.
+        """
+        ret = list()
+        which_tag = which_tag.strip().lower()
+        for f in self:
+            if 'tags' in self[f]:
+                if which_tag in [t.strip().lower() for t in self[f]['tags']]:
+                    ret.append(Path(f))
+        return ret
+
+    def _ensure_next_processing(self, which_file: Path) -> None:
+        """Makes ABSOLUTELY SURE that self[which_file] has a 'next_processing' dictionary
+        entry.
+        """
+        assert isinstance(which_file, Path)
+        if ('next_processing' not in self[which_file]) or not isinstance(self[which_file]['next_processing'], list):
+            self[which_file]['next_processing'] = list()
+
+    def set_argument_parameter(self, which_file: Path,
+                               argument: str,
+                               argument_parameter: typing.Union[str, None],
+                               only_if_absent: bool = False) -> None:
+        """Sets the 'next_processing' argument and its parameter, as defined in
+        fu.set_argument_parameter(). If ONLY_IF_ABSENT is specified to be True, then the
+        function will do nothing instead of overwriting an existing value.
+        """
+        assert isinstance(which_file, Path)
+        if only_if_absent and (argument in self[which_file]['next_processing']):
+            return
+        self._ensure_next_processing(which_file)
+        self[which_file]['next_processing'] = fu.set_argument_parameter(self[which_file]['next_processing'], argument, argument_parameter)
+
+    def vf_filterchain_as_dict(self, which_file: Path) -> typing.Union[OrderedDict, dict]:
+        """Get an OrderedDict representing the filterchain for the currently specified
+        -vf options for WHICH_FILE, or an empty dictionary if none are currently
+        specified.
+        """
+        assert isinstance(which_file, Path)
+        self._ensure_next_processing(which_file)
+        return fu.get_video_filterchain(self[which_file]['next_processing'])
+
+    def af_filterchain_as_dict(self, which_file: Path) -> typing.Union[OrderedDict, dict]:
+        """Get an OrderedDict representing the filterchain for the currently specified
+        -af options for WHICH_FILE, or an empty dictionary if none are currently
+        specified.
+        """
+        assert isinstance(which_file, Path)
+        self._ensure_next_processing(which_file)
+        return fu.get_audio_filterchain(self[which_file]['next_processing'])
+
+    def clear_vf_option(self, which_file: Path,
+                        vf_key: str) -> None:
+        """Removes all references to VF_KEY from the filterchain list. If VF_KEY is not in
+        the filterchain list, silently does nothing.
+        """
+        self._ensure_next_processing(which_file)
+        params = fu.get_video_filterchain(self[which_file]['next_processing'])
+        if vf_key in params:
+            self[which_file]['next_processing'] = fu.set_argument_parameter(self[which_file]['next_processing'], '-vf', params.as_str())
+
+    def set_vf_option(self, which_file: Path,
+                      vf_key: str,
+                      vf_value: typing.Union[str, None],
+                      allow_repeated: bool = False,
+                      suppress_write: bool = False) -> None:
+        """Sets a filterchain option for the -vf switch for WHICH_FILE, which will be
+        used on the next processing run. If the -vf switch is not yet used, adds it to
+        the end of the 'next_processing' list. If the -vf switch is already used, adds
+        the new option to the end of the filterchain list if VF_KEY does not already
+        appear in the filterchain list; if VF_KEY does appear, VF_VALUE replaces the
+        previously used value while keeping the key-value pair in its current location
+        relative to the rest of the filterchain text.
+
+        In all cases, setting VF_VALUE to None will remove the relevant key-value
+        pair from the 'next_processing' list.
+
+        Writes the modified metadata to disk unless SUPPRESS_WRITE is True.
+        """
+        assert isinstance(which_file, Path)
+        self._ensure_next_processing(which_file)
+
+        f = fu.get_video_filterchain(self[which_file]['next_processing'])
+        f.set_key_value_pair(key=vf_key, value=vf_value, allow_repeated=allow_repeated)
+        self[which_file]['next_processing'] = fu.set_argument_parameter(self[which_file]['next_processing'], '-vf', f.as_str())
+
+        if not suppress_write:
+            self.write_data()
+
+    def set_noarg_vf_option(self, which_file: Path,
+                            which_option: str,
+                            allow_repeated: bool = False,
+                            suppress_write: bool = False) -> None:
+        """Just for the sake of being difficult, some ffmpeg options are flags that take
+        no arguments; their presence is the flag. This function adds WHICH_OPTION, a
+        flag of this type, to the current filterchain list for WHICH_FILE. If
+        WHICH_OPTION is already in the current filterchain list, does nothing, unless
+        ALLOW_REPEATED iw True.
+
+        If changes are made, writes metadata to disk unless SUPPRESS_WRITE is True.
+        """
+        if not isinstance(which_file, Path):
+            which_file = Path(which_file)
+        self._ensure_next_processing(which_file)
+
+        filterchain_str = fu.get_argument_parameter(self[which_file]['next_processing'], '-vf')
+
+        if allow_repeated:
+            if filterchain_str:
+                filterchain_str = filterchain_str.strip() + f",{which_option}"
+                self[which_file]['next_processing'] = fu.set_argument_parameter(self[which_file]['next_processing'], '-vf', filterchain_str)
+            else:
+                self[which_file]['next_processing'] = fu.set_argument_parameter(self[which_file]['next_processing'], f'-vf {which_option}')
+            return
+
+
+        if filterchain_str:     # FiXME: Rewrite this to get the filterchain as a dict!
+            if which_option in filterchain_str:     # string is already in filterchain, and we're not allowing duplicates? nothing to do.
+                return
+            filterchain_str = filterchain_str.strip() + f",{which_option}"
+            self[which_file]['next_processing'] = fu.set_argument_parameter(self[which_file]['next_processing'], '-vf', filterchain_str)
+        else:
+            self[which_file]['next_processing'] = ['-vf', which_option]
+        if not suppress_write:
+            self.write_data()
+
+    def clear_noarg_vf_option(self, which_file: Path,
+                              which_option: str) -> None:
+        pass    #FIXME!
+
+    def set_af_option(self, which_file: Path,
+                      af_key: str,
+                      af_value: typing.Union[str, None],
+                      suppress_write: bool=False):
+        """Sets a filterchain option for the -af switch for WHICH_FILE, which will be
+        used on the next processing run. Operates on the same principles and according
+        to the same caveats as set_vf_option, except of course that -af is used (to
+        specify audio filterchain options) instead of -vf (to specify video filterchain
+        options.)
+        """
+        assert isinstance(which_file, Path)
+        self._ensure_next_processing(which_file)
+        params = fu.get_audio_filterchain(self[which_file]['next_processing'])
+        if af_value is not None:
+            params[af_key] = af_value
+        elif af_key in params:
+            del params[af_key]
+        self[which_file]['next_processing'] = fu.set_argument_parameter(self[which_file]['next_processing'], '-af', params.as_str())
+        if not suppress_write:
+            self.write_data()
+
+    def _get_planned_audio_codec(self, which_file: Path) -> typing.Union[str, None]:
+        """Query the planned recompression for WHICH_FILE and determine which audio codec
+        will be used. If no plans have yet been made in this regard, returns None.
+        """
+        assert isinstance(which_file, Path)
+        self._ensure_next_processing(which_file)
+        try:
+            return fu.specified_audio_codec(self[which_file]['next_processing'])
+        except (KeyError,):
+            return None
+
+    def _get_planned_video_codec(self, which_file: Path) -> typing.Union[str, None]:
+        """Query the planned recompression for WHICH_FILE and determine which video codec
+        will be used. If no plans have yet been made in this regard, returns None.
+        """
+        assert isinstance(which_file, Path)
+        self._ensure_next_processing(which_file)
+        try:
+            return fu.specified_video_codec(self[which_file]['next_processing'])
+        except (KeyError,):
+            return None
+
+    def validate_codec_specs(self, which_file: Path) -> None:
+        """Makes sure that the codec options specified in the 'next_processing' list for
+        WHICH_FILE are valid, according to the criteria laid out above in
+        fu.validate_codec_specs(), to which function this function is merely a friendly
+        wrapper.
+        """
+        assert isinstance(which_file, Path)
+        if 'next_processing' in self[which_file]:
+            self[which_file]['next_processing'] = fu.validate_codec_specs(self[which_file]['next_processing'])
+        else:
+            self[which_file]['next_processing'] = list()
+
+    def schedule_audio_removal(self, which_file: Path,
+                               suppress_write: bool=False):
+        """Adds some parameters to the 'next_processing' list for WHICH_FILE that will
+        cause the WHICH_FILE's audio track to be removed when the next movie-processing
+        run happens.
+
+        Like all of the other schedule_* functions, this does not actually remove the audio
+        on its own; it just schedules audio removal for when a processing run occurs.
+        """
+        assert isinstance(which_file, Path)
+        self._ensure_next_processing(which_file)
+        self.validate_codec_specs(which_file)
+
+        self[which_file]['next_processing'].append('-an')
+        self.validate_codec_specs(which_file)
+        if '-ar' in self[which_file]['next_processing']:
+            self.set_argument_parameter(which_file, '-ar', None)
+        if '-acodec' in self[which_file]['next_processing']:
+            self.set_argument_parameter(which_file, '-acodec', None)
+        if not suppress_write:
+            self.write_data()
+
+    def schedule_audio_downsampling(self, which_file: Path,
+                                    bitrate: int = 44100,
+                                    audio_codec: typing.Optional[str] = None,
+                                    suppress_write: bool = False) -> None:
+        """Schedules audio downsampling for WHICH_FILE for the next processing run.
+
+        Writes the modified metadata store to disk unless SUPPRESS_WRITE is True. (This
+        is handy for quick single-file changes but very time-consuming when many files
+        are being updated at once.) The audio re-encoding will use AUDIO_CODEC if
+        specified, or the default audio encoder specified in the preferences chain
+        otherwise.
+
+        Does not actually do the downsampling, just schedules it for the next run.
+        """
+        assert isinstance(which_file, Path)
+        self._ensure_next_processing(which_file)
+        self.set_argument_parameter(which_file, "-acodec", audio_codec or pref('default_audio_codec'))
+        self.set_argument_parameter(which_file, "-ar", str(bitrate))
+        self.validate_codec_specs(which_file)
+        if not suppress_write:
+            self.write_data()
+
+    def schedule_video_resize(self, which_file: Path,
+                              new_width: int = None,
+                              new_height: int = None,
+                              suppress_write: bool = False) -> None:
+        """Schedules video resizing for the next processing run. If NEW_WIDTH and/or
+        NEW_HEIGHT are specified, uses those as the new height and width of the video,
+        after making sure that they meet the basic parameters for allowed video
+        dimensions: divisible by two, not too big or small. If neither is specified,
+        just checks that the current video size meets those basic requirements and
+        adjusts as necessary if not.
+
+        Writes the modified metadata store to disk unless SUPPRESS_WRITE is True.
+
+        Does not actually resize the video, just schedules resizing for the next run.
+        """
+        assert isinstance(which_file, Path)
+        if new_width is None: assert new_height is None
+        if new_height is None: assert new_width is None
+        self._ensure_next_processing(which_file)
+
+        metadata = self.get_movie_metadata(which_file, suppress_write=suppress_write)
+        if new_width is None:
+            new_width, new_height = int(metadata['frame width']), int(metadata['frame height'])
+            aspect_ratio = new_width / new_height
+            if new_width > pref('max_video_width'):
+                new_width = pref('max_video_width')
+                new_height = round(pref('max_video_width') / aspect_ratio)
+            if new_height > pref('max_video_height'):
+                new_height = pref('max_video_height')
+                new_width = round(pref('max_video_height') * aspect_ratio)
+        while new_height % pref('video_size_factor') != 0:
+            new_height -= 1
+        while new_width % pref('video_size_factor') != 0:
+            new_width -= 1
+        self.set_vf_option(which_file, 'scale', '%d:%d' % (new_width, new_height))
+        if not suppress_write:
+            self.write_data()
+
+    def schedule_video_rotation(self, which_file: Path,
+                                how_much: int,                           # FIXME: annotate type!
+                                soft_rotate: bool = False,
+                                suppress_write: bool = False):
+        """Schedules video rotation for WHICH_FILE on the next processing run. If
+        SOFT_ROTATE is True, just encodes the rotation into the video's metadata; if
+        False (the default), the video will actually be re-encoded with the new
+        orientation. (This is the default because not all video players respect the
+        video orientation stored in the metadata.)
+
+        HOW_MUCH indicates how many degrees clockwise the video is to be rotated. It
+        must be a multiple of 90 (degrees) and between 0 and 270. Notice that HOW_MUCH
+        is NOT the parameter that is ultimately passed to ffmpeg; it is used to
+        CALCULATE that parameter.
+
+        Writes the modified metadata store to disk unless SUPPRESS_WRITE is True.
+
+        Does not actually rotate the video; just schedules the rotation for the next
+        processing run.
+        """
+        assert (0 <= how_much < 360) and (how_much % 90 == 0), "Valid rotation amounts are 0, 90, 180, and 270 degrees"
+        if soft_rotate:
+            switch = 'rotate'
+            self.clear_vf_option(which_file, 'transpose')
+        else:
+            switch = 'transpose'
+            self.clear_vf_option(which_file, 'rotate')
+        for _ in range(how_much // 90):
+            self.set_vf_option(which_file, switch, "1", allow_repeated=True, suppress_write=True)
+        if not suppress_write:
+            self.write_data()
+
+    def schedule_video_flip(self, which_file: Path,
+                            horizontal: bool = False,
+                            vertical: bool = False,
+                            suppress_write: bool = False) -> None:
+
+        """Schedules a horizontal and/or vertical flip of the video image for the next
+        processing run. Unless SUPPRESS_WRITE is True, writes the changed metadata file
+        to disk when finished.
+        """
+        if (not horizontal and not vertical):       # Nothing to do? Bail out.
+            return
+        if horizontal:
+            self.set_noarg_vf_option(which_file, 'hflip', suppress_write=suppress_write)
+        if vertical:
+            self.set_noarg_vf_option(which_file, 'vflip', suppress_write=suppress_write)
+        if not suppress_write:
+            self.write_data()
+
+
+    def _handle_processing_error(self, which_file: Path,
+                                 ffmpeg_output: str) -> None:
+        """If processing with ffmpeg results in an error, try to adjust the ffmpeg
+        parameters for the next run so that the error does not occur again then.
+
+        #FIXME! Much of this could be re-written more elegantly and robustly in terms
+        of the accessor functions above.
+        """
+        assert isinstance(which_file, Path)
+        self._ensure_next_processing(which_file)
+        handled = False
+        low_output = ffmpeg_output.lower()
+        print('Attempting to adjust parameters to try to prevent errors for this file on next processing run ...')
+
+        if "too many packets buffered for output stream" in low_output:
+            # If ffmpeg can't detect the input format, the
+            if '-max_muxing_queue_size' in self[which_file]['next_processing']:
+                loc = self[which_file]['next_processing'].index('-max_muxing_queue_size')
+                next_size = 2 * int(self[which_file]['next_processing'][loc + 1])
+                print('   ... adjusted -max_muxing_queue_size to %s' % next_size)
+                self[which_file]['next_processing'][loc + 1] = str(next_size)
+            else:
+                self[which_file]['next_processing'].extend(['-max_muxing_queue_size', '1024'])
+                print('   ... specified -max_muxing_queue_size of 1024')
+            handled = True
+
+        if "opus in mp4 support is experimental" in low_output or "could not find tag for codec wmav2 in stream" in low_output or \
+                "could not find tag for codec pcm_s16le in stream" in low_output or \
+                "not find tag for codec wmav2 in stream" in low_output or \
+                "could not find tag for codec pcm_mulaw in stream" in low_output:
+            self[which_file]['next_processing'].extend(['-acodec', pref('default_audio_codec'), '-q:a', '2'])
+            self.validate_codec_specs(which_file)       # Remove any duplicate -acodec specifiers.
+            print('   ... specified -acodec ' + pref('default_audio_codec') + ' and a quality option!')
+            handled = True
+
+        if ('could not find tag for codec flv1 in stream' in low_output) or \
+                ('could not find tag for codec vp6f in stream' in low_output) or \
+                ('could not find tag for codec wmv3 in stream' in low_output) or \
+                (("unable to find a suitable output format for 'copy'" in low_output) and ('flv1' in low_output)):
+            self[which_file]['next_processing'].extend(['-vcodec', pref('default_video_codec')])
+            self.validate_codec_specs(which_file)       # Remove any duplicate -vcodec specifiers
+            print('   ... specified -vcodec ' + pref('default_video_codec'))
+            handled = True
+
+        if ('height not divisible by' in low_output):
+            # FIXME: we need to deal with -vf options more generally, including by splitting on commas.
+            # Currently, we assume that -vf is followed only by a single option.
+            print("   ... explicitly specifying allowable height and width!")
+            if '-vf' in self[which_file]['next_processing']:
+                last_index, removals = None, list()
+                for i in range(self[which_file]['next_processing'].count('-vf')):
+                    index = self[which_file]['next_processing'].index('-vf', last_index+1 if isinstance(last_index, int) else 0)
+                    if index < len(self[which_file]['next_processing']):
+                        last_index = index
+                        if self[which_file]['next_processing'][index + 1].startswith('scale='):
+                            removals.extend([index, index+1])
+                            new_width, new_height = [int(dim) for dim in self[which_file]['next_processing'][index+1][6:].split(':')]
+                        elif self[which_file]['next_processing'][index + 1].startswith('-'):
+                            removals.append(index)
+                    else:       # If -vf is the last option and has no parameters, mark it for removal.
+                        removals.append(index)
+                if removals:
+                    new_opts = list()
+                    for i, opt in enumerate(self[which_file]['next_processing']):
+                        if i not in removals:
+                            new_opts.append(opt)
+                    self[which_file]['next_processing'] = new_opts
+            else:
+                new_width = self[which_file]['movie_metadata']['frame width']
+                new_height = self[which_file]['movie_metadata']['frame height']
+            self.schedule_video_resize(which_file, new_width=new_width, new_height=new_height)
+            handled = True
+
+        if ("muxing mp3 at 11025hz is not standard" in low_output) or ("could not find tag for codec nellymoser in stream" in low_output) or \
+                ('could not find tag for codec adpcm_swf in stream' in low_output):
+            print("   ... specifying -acodec " + pref('default_audio_codec'))
+            self[which_file]['next_processing'].extend(['-acodec', pref('default_audio_codec')])
+            self.validate_codec_specs(which_file)   # Remove any duplicate -acodec specifiers
+            handled = True
+
+        if "unable to find a suitable output format format" in low_output:
+            print("   ... abandoning attempt to process file!")
+            self[which_file]['next_processing'] = list()
+            handled = True
+
+        if not handled:
+            print("   ... no strategy for handling this problem, sorry!")
+
+    def _report_ffmpeg_error(self, ffmpeg_output: str,
+                             return_code: int,
+                             which_file: Path,
+                             outfile: Path) -> None:
+        """When ffmpeg reports an error, pass the report on to the user, along with an
+        explanation of what it means for processing.
+        """
+        assert isinstance(which_file, Path)
+        assert isinstance(outfile, Path)
+        print("ERROR! -- reported by ffmpeg with return code %d" % return_code)
+        print("Command output:\n" + ffmpeg_output)
+        self._handle_processing_error(which_file=which_file, ffmpeg_output=ffmpeg_output)
+        if outfile.exists() and outfile.is_file():
+            outfile.unlink()
+        print()
+        time.sleep(1)
+        raise StopProcessingThisFile
+
+    def _simple_video_process(self, which_file: Path,
+                              initial_arguments: typing.List[str],
+                              outfile: Path) -> bool:
+        """Attempts a 'simple' video processing: just attempts to run the file through with
+        -crf 23 (or whatever the current value of single_CRF_value is). If this is
+        "good enough", replaces the file and returns True; otherwise, deletes the
+        intermediate file and returns False.
+
+        What "good enough" means is largely controlled by the constant
+        MAX_POSTCOMP_SIZE_RATIO.
+        """
+        assert isinstance(which_file, Path)
+        assert isinstance(outfile, Path)
+        metadata_location = self.file_location.parent if self.file_location else Path.cwd()
+        arguments, successful = initial_arguments[:], False
+
+        if not fu.is_only_copying_video(arguments):
+            arguments = fu.set_argument_parameter(arguments, '-crf', str(pref('single_CRF_value')))
+            print("\nPROCESSING: re-encoding %s at constant rate factor %s" % (which_file.absolute().relative_to(metadata_location), pref('single_CRF_value')))
+        else:
+            print("\nPROCESSING: copying data from %s to new container" % which_file.absolute().relative_to(metadata_location))
+        arguments.append(str(outfile))
+
+        completed_process = subprocess.run(arguments, stderr=subprocess.STDOUT, stdout=subprocess.PIPE, universal_newlines=True)
+        if completed_process.returncode:
+            self._report_ffmpeg_error(ffmpeg_output=completed_process.stdout, return_code=completed_process.returncode, which_file=which_file, outfile=outfile)
+        if not (outfile.exists() and outfile.is_file()):    # Seems unlikely if we made it this far, but check anyway.
+            print("ERROR! Unable to create file.")
+            if outfile.exists():
+                outfile.unlink()
+            return False
+
+        # Check for, and handle, success
+        # First, are we just re-containerizing? If we are, we're not concerned about file size.
+        if fu.is_only_copying(initial_arguments):
+            self[which_file]['next_processing'] = [][:]
+            successful = True
+
+        # If we've decreased the size enough, or we're just copying video (or re-containerizing Flash video) and we
+        # haven't increased the file size, declare success, remove processing instructions from the cache, and flag the
+        # file as 'recompressed'.
+        elif (outfile.stat().st_size <= (pref('max_postcomp_size_ratio') * self[which_file]['file_metadata']['st_size'])):
+            self[which_file]['next_processing'] = [][:]
+            successful = True
+            if not fu.is_only_copying_video(arguments):
+                self[which_file]['recompressed'] = True
+        if successful:
+            try:
+                st_data = which_file.stat()
+                outfile.replace(which_file)
+                os.utime(which_file, (st_data.st_atime, self[which_file]['original_mdate']))
+                _ = self.get_filesystem_metadata(which_file), self.get_movie_metadata(which_file)   # Force metadata update.
+            except (OSError,):
+                pass
+        else:
+            if (outfile.exists()) and (outfile.is_file()):
+                outfile.unlink()
+        return successful
+
+    def _two_pass_video_process(self, which_file: Path,
+                                initial_arguments: typing.List[str],
+                                outfile: Path) -> bool:
+        """Engages in two-pass video processing to hit a target bitrate. Returns True and
+        swaps in the new file if it is successful; returns False and deletes any
+        intermediate file if it is unable to process the file for some reason.
+        """
+        assert isinstance(which_file, Path)
+        assert isinstance(outfile, Path)
+        metadata_location = self.file_location.parent if self.file_location else Path.cwd()
+        assert outfile.suffix.lower().strip() == '.mp4'  # Currently, this assumption is baked in below. #FIXME
+
+        try:
+            bitrate = utils.kush_gauge(self[which_file]['movie_metadata']['frame width'], self[which_file]['movie_metadata']['frame height'])     #FIXME: what if resizing?
+
+            print("PROCESSING: first pass: %s at bitrate %s" % (which_file.absolute().relative_to(metadata_location.parent), bitrate))
+            first_pass = initial_arguments + ["-c:v", pref('default_video_codec'), "-b:v", str(bitrate), "-pass", "1", "-an", "-f", "mp4", "/dev/null"]
+
+            completed_process = subprocess.run(first_pass, stderr=subprocess.STDOUT, stdout=subprocess.PIPE, universal_newlines=True)
+            if completed_process.returncode:
+                self._report_ffmpeg_error(ffmpeg_output=completed_process.stdout, return_code=completed_process.returncode, which_file=which_file, outfile=outfile)
+
+            print("PROCESSING: second pass: %s at bitrate %s" % (which_file.absolute().relative_to(metadata_location.parent), bitrate))
+            second_pass = initial_arguments + ["-c:v", pref('default_video_codec'), "-b:v", str(bitrate), "-pass", "2", str(outfile)]
+            completed_process = subprocess.run(second_pass, stderr=subprocess.STDOUT, stdout=subprocess.PIPE, universal_newlines=True)
+            if completed_process.returncode:
+                self._report_ffmpeg_error(ffmpeg_output=completed_process.stdout, return_code=completed_process.returncode, which_file=which_file, outfile=outfile)
+            if not (outfile.exists() and outfile.is_file()):  # Seems unlikely if we made it this far, but check anyway.
+                print("ERROR! Unable to create file.")
+                if outfile.exists():
+                    outfile.unlink()
+                return False
+
+            # If we get this far, we've been successful at re-encoding the video, even if we don't keep the new version.
+            self[which_file]['next_processing'] = [][:]
+            try:
+                # Even if the video is larger, treat it as if it had been recompressed to prevent future attempts.
+                vcodec_index = initial_arguments.index('-vcodec')
+                if initial_arguments[1 + vcodec_index].lower().strip() != 'copy':
+                    self[which_file]['recompressed'] = True
+            except (ValueError, IndexError, KeyError):
+                pass
+            try:
+                if os.path.getsize(outfile) >= os.path.getsize(which_file):
+                    # If, despite everything, we've produced a larger (or same-but-recompressed) file, delete it and signal failure.
+                    outfile.unlink()
+                    print("ERROR! Recompressed file does not save any space! Keeping original ...")
+                    return False
+
+                st_data = which_file.stat()
+                outfile.replace(which_file)
+                os.utime(which_file, (st_data.st_atime, self[which_file]['original_mdate']))
+                _ = self.get_filesystem_metadata(which_file), self.get_movie_metadata(which_file)   # Force metadata update.
+
+                # OK, clean up the two-pass logfiles
+                for f in (list(Path(os.getcwd()).rglob('ffmpeg2pass*.log')) + list(Path(os.getcwd()).rglob('ffmpeg2pass*log.temp')) + list(Path(os.getcwd()).rglob('ffmpeg2*log.mbtree'))):
+                    try:
+                        os.unlink(f)
+                    except (OSError,):
+                        print("Warning! unable to delete the log file: %s" % f)
+            except (OSError,):
+                pass
+            return True
+
+        except Exception as errrr:
+            print("Unable to process! The system said: %s" % errrr)
+            try:
+                if outfile.exists():
+                    outfile.unlink()
+            except Exception:
+                pass
+            return False
+
+    def process_video(self, which_file: Path,
+                      suppress_write: bool=False) -> bool:
+        """Process a single video, using the parameters in the 'next_processing' field
+        of the stored metadata for the video. If processing is successful, empty the
+        'next_processing' list. If video was recompressed, set the 'recompressed' flag
+        in the metadata for the movie.
+
+        Unless SUPPRESS_WRITE is True, write out the changed metadata store to disk.
+
+        Returns True if the file was successfully processed, or False if something
+        prevented the video from being processed successfully.
+        """
+        assert isinstance(which_file, Path)
+        if which_file not in self:
+            print("ERROR: No stored metadata for %s!" % shlex.quote(str(which_file)))
+            return False
+        if 'next_processing' not in self[which_file]:
+            print("ERROR: no processing scheduled for %s!" % shlex.quote(str(which_file)))
+            return False
+        if not (which_file.exists() and which_file.is_file()):
+            print("ERROR: %s has disappeared from disk" % which_file)
+            del self[which_file]
+            return False
+
+        old_size = os.path.getsize(which_file)
+        success = False
+        try:
+            outfile = utils.clean_name(which_file.parent / (which_file.stem + '-processed' + which_file.suffix))
+            if (outfile.suffix.lower() != '.mp4'):      # FIXME! Currently, this assumption is baked into other code.
+                outfile = outfile.with_suffix('.mp4')
+            if pref('nice_loc') and pref('nice_value'):
+                initial_arguments = [pref('nice_loc'), '-n', str(pref('nice_value'))]
+            else:
+                initial_arguments = list()
+            initial_arguments.extend([pref('ffmpeg_loc'), '-y', '-threads', str(pref('num_ffmpeg_threads')), "-i", str(which_file)] + self[which_file]['next_processing'])
+
+            # Code that's about to be called makes a lot of assumptions that -acodec and -vcodec are only specified
+            # once. First, check to make sure that's true, then check to make sure they're specified at all.
+            initial_arguments = fu.validate_codec_specs(initial_arguments)
+            if '-vcodec' not in initial_arguments:
+                if '-vf' in initial_arguments:                              # FIXME: this detection is fragile!
+                    initial_arguments.extend(['-vcodec', pref('default_video_codec')])
+                else:
+                    initial_arguments.extend(['-vcodec', 'copy'])
+            if ('-acodec' not in initial_arguments):
+                if ('-ab' in initial_arguments) or ('-af' in initial_arguments):    # FIXME! this detection is fragile!
+                    initial_arguments.extend(['-acodec', pref('default_audio_codec')])
+                else:
+                    initial_arguments.extend(['-acodec', 'copy'])
+            if not fu.is_only_copying_video(initial_arguments):
+                if '-preset' not in initial_arguments:
+                    initial_arguments.extend(["-preset", pref('ffmpeg_preset')])
+            if self._simple_video_process(which_file, initial_arguments, outfile):
+                new_size = os.path.getsize(which_file)      # OUTFILE has already been removed-by-renaming at this point.
+                print("Re-encoding saved %d bytes, or %.3f%%\n" % ((old_size - new_size), 100 *  ((old_size - new_size) / old_size)))
+                success = True
+                return True
+            elif self._two_pass_video_process(which_file, initial_arguments, outfile):
+                new_size = os.path.getsize(which_file)
+                print("Re-encoding saved %d bytes, or %.3f%%\n" % ((old_size - new_size), (100 * (old_size - new_size) / old_size)))
+                success = True
+                return True
+            else:
+                return False
+
+        except StopProcessingThisFile:  # Silently stop processing this video and return False. Any errors are assumed
+            return False                # to have already been reported.
+
+        except Exception as err:
+            print("\tUnable to process! The system said: %s" % err)
+            try:
+                if outfile.is_file():
+                    outfile.unlink()
+            except NameError:           # If we somehow managed not to bind the name OUTFILE,
+                pass                          # never mind: no clean-up necessary.
+            return False
+
+        finally:
+            if success:
+                if which_file.suffix != outfile.suffix:
+                    new_name = which_file.with_suffix(outfile.suffix)
+                    self.rename_file(which_file, new_name)
+            self[which_file]['movie_metadata'] = _read_movie_metadata_from_file(which_file)
+            if not suppress_write:
+                self.write_data()
+
+    @property
+    def _raw_video_process_list(self) -> typing.List:
+        """Convenience function for the next two properties: gets the raw list of indexable
+        keys corresponding to files that need to be processed. Used primarily by other
+        properties that massage the data it returns.
+        """
+        return [f for f in self if ('next_processing' in self[f]) and (self[f]['next_processing'])]
+
+    @property
+    def _videos_to_process(self) -> typing.List[Path]:
+        """Returns the list of videos that need to be processed on the next processing run.
+        """
+        return [Path(f) for f in self._raw_video_process_list]
+
+    @property
+    def _num_videos_to_process(self) -> int:
+        """Returns the number of videos that need to be processed on the next run.
+        """
+        return len(self._raw_video_process_list)
+
+    def process_videos(self) -> None:
+        """Starts a processing run for all videos that need processing. Determines whether
+        a video needs processing based on whether there is a non-empty 'next_processing'
+        list stored in the video's metadata. For each video that needs processing, this
+        function processes it using the stored 'next_processing' parameters.
+        """
+        consecutive_errors = 0
+        videos_to_process = self._videos_to_process
+
+        if videos_to_process:
+            print("Beginning to process video queue at: " + datetime.datetime.now().isoformat())
+            for i, p in enumerate(videos_to_process):
+                if (i+1) % 5 == 0:
+                    print("\n\n\nProcessing %d of %d videos." % (i + 1, len(videos_to_process)))
+                    self.write_data()       # Just to be safe.
+                if self.process_video(p, suppress_write=False):
+                    consecutive_errors = 0
+                else:
+                    consecutive_errors += 1
+                    if consecutive_errors >= 20:
+                        pass # raise RuntimeError("Twenty consecutive unprocessable files!")
+            self.write_data()
+        else:
+            print("No videos queued for processing!")
+
+    def _select_videos_with_movie_metadata(self, field_name: str,
+                                           desired_type: type) -> typing.List[Path]:
+        """Convenience function: returns all files indexed in SELF that have metadata with
+        a 'movie_metadata' field, and whose 'movie_metadata' data includes a field
+        FIELD_NAME with data that can be interpreted as DESIRED_TYPE.
+        """
+        ret = list()
+        for i in self:
+            try:
+                _ = desired_type(self[i]['movie_metadata'][field_name])        # Try to index and convert
+                ret.append(i)                                                       # If successful, add to list of results.
+            except (KeyError, ValueError):
+                pass
+        return ret
+
+    def select_videos_from_movie_metadata(self,
+                                          filter_func: callable,
+                                          movie_field_name: str=None,
+                                          desired_type: type=None,
+                                          exclude_recompressed_files: bool=False) -> typing.List[Path]:
+        """Finds all videos matching the criteria operating in FILTER_FUNC. Returns a list
+        of all videos that satisfy FILTER_FUNC's criteria. That is, it passes the
+        necessary data about each file to FILTER_FUNC and passes back a list of all
+        files for which FILTER_FUNC returns True. If EXCLUDE_RECOMPRESSED_FILES is True,
+        files that have the 'recompressed' field set in their metadata, indicating that
+        they are already recompressed, are excluded from the set of files passed to
+        FILTER_FUNC, and therefore do not appear in the list returned by this function.
+
+        If either of DESIRED_TYPE or MOVIE_FIELD_NAME is specified, then both must be.
+        Specifying these parameters pre-filters the list of videos so that it only
+        includes videos whose 'movie_metadata' has a field MOVIE_FIELD_NAME that can
+        be coerced to DESIRED_TYPE.
+
+        This function only operates on cached metadata. It makes no attempt to check for
+        files that exist amongst the set but that have no metadata stored, nor does it
+        detect files whose metadata has become stale.
+
+        FILTER_FUNC is a function that takes two parameters: in order, a Path
+        representing the file, and the movie metadata dictionary containing the movie
+        metadata. It should return True if the file matches the criteria for which the
+        function searches, or False otherwise.
+        """
+        if desired_type: assert movie_field_name is not None
+        if movie_field_name: assert desired_type is not None
+
+        if desired_type:
+            available = self._select_videos_with_movie_metadata(field_name=movie_field_name, desired_type=desired_type)
+        else:
+            available = self.mapping.keys()
+        available = [i for i in available if 'movie_metadata' in self[i]]
+        if exclude_recompressed_files:
+            ret = [][:]
+            for i in available:
+                if 'recompressed' not in self[i]:
+                    ret.append(i)
+                elif not self[i]['recompressed']:
+                    ret.append(i)
+            available = ret
+        return list([Path(p) for p in available if filter_func(Path(p), self[p]['movie_metadata'])])
+
+    def empty_processing_queue(self, suppress_write: bool = False,
+                               confirm: bool = False) -> None:
+        """Set "next processing" plans for every video in the set to "no plans, thanks."
+        As a safety measure, CONFIRM must explicitly be True. Writes metadata when
+        finished unless SUPPRESS_WRITE is True.
+        """
+        if not confirm:
+            print("WARNING: did not empty processing queue because the CONFIRM argument to empty_processing_queue was not specified as True!")
+            return
+        for v in self:
+            self[v]['next_processing'] = list()
+        if not suppress_write:
+            self.write_data()
+
+
+force_test = False
+if __name__ == "__main__":
+    if force_test:
+        import sys
+        # debugging code goes here
+        sys.exit()
+
+    print("Sorry, no self-test code in this module!")

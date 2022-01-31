@@ -1,0 +1,426 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+""""Namespace for utilities used throughout the VideoDataStore code.
+"""
+
+
+import collections
+import functools
+import json
+import os
+import subprocess
+import unicodedata
+
+import typing
+from pathlib import Path
+
+
+from bs4 import UnicodeDammit       # https://www.crummy.com/software/BeautifulSoup/bs4/doc/
+
+
+# The metadata store itself, and other filesystem data that's necessary
+metadata_name = '.metadata.dat'
+
+
+__progname__ = 'VideoDataStore'
+__version__ = "alpha version"
+
+file_version = 1
+
+prefs_file_name = __progname__ + " preferences"
+
+website_URL = str(None)
+
+defaults = {
+    # Some constants that affect decision-making
+    'max_postcomp_size_ratio': 0.90,    # A ratio of 0.85, for instance, means a recompressed video may be at most 85% of its original size. If not, we try again.
+    'max_kush_gauge_leeway:': 1.1,      # 1.2 means: if a video's bitrate is more than 20% over what its Kush gauge value says the bitrate should be, it's a "high bitrate" video.
+    'kush_gauge_motion_prediction': 15, # How much to anticipate motion within a video when calculating upper bitrate?
+    'max_video_width': 1366,
+    'max_video_height': 676,
+    'video_size_factor': 2,             # Video height and width must be a multiple of this.
+    'num_ffmpeg_threads': 2,            # Number of threads ffmpeg is allowed to use.
+    'ffmpeg_preset': "slow",
+    'single_CRF_value': 23,             # What CRF value to use when making an attempt at one-pass encoding
+    'default_container_format': '.mp4', # Extension to use on re-encoded videos.
+    'default_video_codec': 'libx264',   # codec name (as understood by ffmpeg) to use when re-encoding video
+    'default_audio_codec': 'aac',       # codec name (as understood by ffmpeg) to use when re-encoding audio
+    'deprecated_containers': ['3gp', '480', '720', 'flv', 'mpg', 'avi', 'fid', 'mpeg', 'ms-wmv', 'webm', 'wmv'],
+    'strippable_separators': "-—",      # iterable of chars to strip when stripping prefixes and suffixes from files names.
+    'deprecated_audio_codecs': ['adpcm_', 'pcm_'],
+    'known_video_types': ['.3gp', '.3g2', '.avi', '.fid', '.flv', '.iso', '.m4v', '.mkv', '.mov', '.mp4', '.mpg',
+                          '.mpeg', '.ms-wmv', '.ogm', '.rmvb', '.sfv', '.swf', '.webm', '.wmv'],
+    'known_audio_types': ['.flac', '.m4a', '.mp3', '.wav', 'wma', ],
+    'never_process_types': ['.iso', ],
+    'ffmpeg_loc': None,                 # if not overriden in another config file, try to find it which Unix WHICH.
+    'ffprobe_loc': None,                # As above. Note that Unix WHICH doesn't work under stock Windows, of course.
+    'nice_loc': None,                   # As above, for the Unix `nice` program.
+    'nice_value': 15,                   # `nice` value to use when launching ffmpeg on systems with `nice` installed.
+
+    # Now, some preferences for the GUI
+    'window-geometry': "300x200+40+40",
+    'allow-tearoffs': False,
+    'right-click-mode': 0,              # 0 for auto-detect, 1 for X11/Windows, 2 for macOS/Aqua.
+    'statusbar-delay': 10,              # seconds that a message will be displayed in the GUI status bar before rotating to the next queued message, if there is one.
+    'statusbar-font': ('system', 8, 'italic'),                          # Font info for the status bar label.
+    'output-font': ('courier', 9, 'normal'),                            # Font info for functions printing to a text output window.
+    'column-weights': {'Name': -100, 'Tags': 0, 'Location': 100},       # Each column's affinity for the RIGHT side of the display.
+    'hidden-columns': [],               # columns to hide by default.
+    'media-viewer': 'vlc',              # viewer to open from GUI to view media.
+    'confirm_delete_db_entry': True,    # whether to confirm removing a file from the database
+    'delete_file_with_db_entry': True,  # whether to also delete the file represented by the DB entry
+    'confirm_file_deletion': True,      # whether to confirm before deleting a file
+    'auto-play-when-tagging': True,     # whether to automatically play new file when advancing during incremental tagging
+
+    'title-font': ('system', 14, 'bold'),  # Font for graphically significant titles, e.g. in about box.
+    'label-font': ('system', 10, 'bold'),  # Font info for GUI labels.
+    'small-label-font': ('system', 8, 'italic'),  # Font info for GUI labels.
+}
+
+
+config_directories = [                  # directories in which we search for configuration files.
+    Path('/etc') / __progname__,                                            # Unix
+    Path('/Library/Preferences') / __progname__,                            # macOS
+    Path(__file__).resolve().parent.parent,                                       # application installation directory
+    Path(os.path.expanduser('~')),                                                # any
+    Path(os.path.expanduser('~')) / 'Library/Preferences' / __progname__,   # macOS
+    Path(os.path.expanduser('~')) / ('.' + __progname__),                   # Unix
+    Path(os.path.expanduser('~')) / '.config' / __progname__,               # Unix
+    Path(os.environ['XDG_CONFIG_HOME']) / __progname__ if os.environ.get('XDG_CONFIG_HOME') else None,  # Unix
+    Path(os.environ['LOCALAPPDATA']) / __progname__ if os.environ.get('LOCALAPPDATA') else None,        # Windoze
+]
+
+
+#FIXME! we need a constant representing /dev/null, because on Windows, of course, it's just NUL to ffmpeg.
+
+
+def blank_settings_template() -> collections.defaultdict:
+    """Create an empty settings template to track the settings for a new VideoDataStore.
+    """
+    return collections.defaultdict(collections.defaultdict, {
+        'skipped_dirs': list(),
+        'include video': True,
+        'include audio': False,
+        'include others': False,
+    })
+
+
+def blank_metadata_template() -> collections.defaultdict:
+    return collections.defaultdict(collections.defaultdict, {
+        'program': __progname__,
+        'URL': website_URL,
+    })
+
+
+# Next, some utility functions.
+def _flatten_list(l: typing.Iterable[typing.Any]) -> typing.Generator[typing.Any, None, None]:
+    """Regardless of how deep the list L is, return a list that has the non-list atoms
+    that compose the list L and its sublists, if any. If L contains any lists, the
+    returned list will contain the ELEMENTS of those sublists, rather than the
+    sublists themselves. No matter how deeply nested L is, the returned list will
+    not contain any lists, but only the atoms of those lists.
+
+    Treats all iterables (other than string-like iterables) as "lists" for purposes
+    of the description above: it will also flatten tuples, etc.
+
+    Note that this actually returns a generator expression, not a list; the
+    similarly named convenience wrapper flatten_list, below, may be a better choice
+    if an actual list is desired (i.e., usually).
+    """
+    for elem in l:
+        if isinstance(elem, collections.Iterable) and not isinstance(elem, (str, bytes)):
+            for sub in _flatten_list(elem):
+                yield sub
+        else:
+            yield elem
+
+
+def flatten_list(l: typing.Iterable[typing.Any]) -> typing.Iterable[typing.Any]:
+    """Convenience function to wrap _flatten_list and return an actual list. More often
+    than not, this is what's desired.
+    """
+    return list(_flatten_list(l))
+
+
+def kush_gauge(width, height) -> int:
+    """Return the 'Kush Gauge' value for what the bitrate of a video of dimensions
+    WIDTH x HEIGHT 'should be'. MOTION_PREDICTION is a value indicating how much to
+    account for motion in the calculation. Common values for streaming are 1, 2, and
+    4.
+    """
+    return int(width * height * pref('kush_gauge_motion_prediction') * 0.07)
+
+
+def clean_name(suggested_name: Path,
+               fixes_to_strip: typing.Optional[typing.List[str]]=None) -> Path:
+    """Given SUGGESTED NAME, returns a unique Path to a file in the same directory
+    specified, but that does not exist and whose name is based on SUGGESTED_NAME.
+    If SUGGESTED_NAME does not exist, appends (1), (2), (3) ... to SUGGESTED NAME
+    until it finds a unique name. Keeps the same prefix as SUGGESTED_NAME.
+
+    If FIXES_TO_STRIP is not None, then, before a unique name is found,
+    SUGGESTED_NAME is modified by repeatedly (and case-insensitively) stripping each
+    item from both the beginning and end of the file until none of them are found.
+    Whitespace is also removed from the beginnings and ends of files, and so are any
+    strings in STRIPPABLE_SEPARATORS, a constant defined elsewhere.
+    """
+    new_name, suffix = suggested_name.name, suggested_name.suffix
+    if fixes_to_strip:
+        changed = True  # Go through the strips-comparison loop at least once
+        while changed:
+            changed = False
+            for strip in fixes_to_strip:
+                if new_name.lower().startswith(strip.lower()):
+                    new_name = new_name[len(strip):].strip().strip(pref('strippable_separators')).strip()
+                    changed = True
+                if new_name.lower().endswith(strip.lower()):
+                    new_name = new_name[:len(new_name) - len(strip)].strip().strip(pref('strippable_separators')).strip()
+                    changed = True
+    count = 0
+    while suggested_name.with_name(new_name + suffix).exists():  # Vulnerable to race conditions, but what else can we do?
+        new_name = "%s%s" % (new_name, " (%s)" % count if count else "")
+        count += 1
+    return suggested_name.with_name(new_name)
+
+
+_channel_textual_descriptions = {'mono': 1, 'stereo': 2, "5.1": 6}
+
+
+def float_channels_from_textdesc(textdesc: str) -> typing.Union[float, None]:
+    """ffmpeg describes audio channels in a human-friendly form, as in 'mono' or
+    'stereo,' etc. But what we really want to know is a floating-point number: 1,
+    2, 6, or something. (Note that 5.1 really means 6, so we return 6.)
+
+    If we cannot determine a channel number from a textual description, return None.
+    """
+    try:
+        return _channel_textual_descriptions[textdesc.lower().strip()]
+    except (KeyError,):
+        return None
+
+
+def unicode_of(what: typing.Union[str, bytes]) -> str:
+    """Just force WHAT to be a Unicode string, as much as we can possibly automate
+    that.
+    """
+    return UnicodeDammit(what).unicode_markup
+
+
+def strip_diacritics(the_input: str) -> str:
+    """Strip diacritical marks and convert to ASCII text by decomposing the Unicode
+    string passed in, then removing non-spacing marks.
+    """
+    return ''.join([c for c in unicodedata.normalize('NFKD', the_input) if unicodedata.category(c) != 'Mn'])
+
+
+@functools.lru_cache(maxsize=None)
+def default_sort(the_input: str) -> str:
+    """The default sorting transformation algorithm when we need to sort text. This
+    strips Unicode diacritics and lowercases the input.
+    """
+    return strip_diacritics(the_input).lower()
+
+
+def path_of(what: str) -> typing.Union[str, None]:
+    """Given WHAT, the name of an executable, try to find that executable and return the
+    filesystem path to it as a string. If we cannot determine the filesystem path,
+    return WHAT unmodified, in the hope that it represents an executable in the
+    system $PATH.
+    """
+    try:
+        result = subprocess.run(['which', what], stdout=subprocess.PIPE, check=True).stdout
+        return unicode_of(result).strip()
+    except (subprocess.CalledProcessError,) as err:
+        return what
+    except Exception as err:
+        return None
+
+
+def relative_to(from_where: Path,
+                to_where: Path) -> str:
+    """Describe the path leading from the file or directory FROM_WHERE to the file or
+    directory TO_WHERE, even if FROM_WHERE is not an ancestor of TO_WHERE.
+
+    Relies largely on os.path.relpath(), but that's not *quite* what we want here;
+    if FROM_WHERE is a file, we don't want the initial '../' that means "move up
+    from that file to its parent directory"; users expect '../' to mean "'"move up
+    fromone directory to another," not "take the parent of this file," which is a
+    rather pedantic interpretation from a UI perspective even if it's perfectly
+    correct from a path-operation perspective
+    """
+    assert isinstance(from_where, Path)
+    assert isinstance(to_where, Path)
+
+    if from_where.is_file():
+        from_where = from_where.parent
+
+    return os.path.relpath(to_where, from_where)
+
+
+class PrefsTracker(collections.abc.MutableMapping):
+    """A set of routines to manage the global preferences store, bound up with data
+    about that store's state.
+
+    The global prefs store is built from any appropriate config files found in any
+    of the possible locations for config files (defined above). The global prefs
+    store also tracks which prefs file we are currently writing to when the user
+    updates preferences. It manages to only update the necessary (changed) bits
+    during a run by keeping the changed-on-this-run bits of the preferences in the
+    front mapping of the ChainMap that it uses to track the multiple files; ChainMaps
+    are by default always updated by writing changes to the front ChainMap in the list.
+
+    Code which may update the preferences is responsible for manually writing changes
+    when it's done making them. This object assumes that changes have already been
+    written by the time it is destroyed.
+    """
+    def __init__(self, *args, **kwargs):
+        """Go through the list of possible locations for preferences files, reading
+        any that are found and assembling them into a ChainMap. Start the ChainMap with
+        the embedded defaults so we have the hard-coded fallback if there are no prefs
+        files anywhere along the search path.
+        """
+
+        self.data = collections.ChainMap(defaults)  # The furthest-back map is the hardcoded application defaults.
+        for p in [loc for loc in config_directories if loc]:  # Filter out any Nones from the list
+            this_config = p / prefs_file_name
+            if this_config.exists():
+                try:
+                    self.data = self.data.new_child(json.loads(this_config.read_text(encoding='utf-8')))
+                except (OSError, json.JSONDecodeError) as errrr:
+                    print("WARNING! Unable to open prefs file {}. The system said: {}".format(this_config, errrr))
+
+        # The frontmost map in the ChainMap is a new empty dict, which will catch all assignments to the preferences
+        # structure. This means that we can track just what's changed and write just the changes to an on-disk
+        # preferences file that integrates into our preferences file hierarchy.
+        self.changed_data = dict()                  # This is the frontmost map
+        self.data = self.data.new_child(self.changed_data)
+
+        self.writeable_prefs_dir = None             # Or a Path, once we discover one.
+
+        # Next, write some summary data to the backmost map in the chain, so it's not written out in a prefs file
+        # (and therefore -- intentionally -- has to be recalculated on every run).
+        all_known_types = self['known_video_types'] + self['known_audio_types']
+        all_processable_types = [i for i in all_known_types if not i in self['never_process_types']]
+        self.data.maps[-1].update({'all_processable_types': all_processable_types})
+        if not self.data['ffmpeg_loc']:
+            self.data.maps[-1]['ffmpeg_loc'] = path_of('ffmpeg') or 'ffmpeg'
+        if not self.data['ffprobe_loc']:
+            self.data.maps[-1]['ffprobe_loc'] = path_of('ffprobe') or 'ffprobe'
+        if not self.data['nice_loc']:
+            self.data.maps[-1]['nice_loc'] = path_of('nice')
+
+        # Finally, if we're passed any dict-type constructor arguments, update us.
+        self.update(dict(*args, **kwargs))
+
+    def __getitem__(self, key: typing.Hashable) -> typing.Any:
+        """Makes the object indexable by key so we don't have to keep referring to
+        [object].data['something']
+        """
+        return self.data[key]
+
+    def __setitem__(self, key: typing.Hashable,
+                    value: typing.Any) -> None:
+        self.data[key] = value
+
+    def __delitem__(self, key: typing.Hashable) -> None:
+        del self.data[key]
+
+    def __iter__(self) -> typing.Iterator:
+        return iter(self.data)
+
+    def __len__(self) -> int:
+        return len(self.data)
+
+    def save_preferences(self) -> None:
+        """Goes backwards through the list of CONFIG_DIRECTORIES, trying to create a
+        preferences file in any existing directory that it finds. When it finds a
+        location to which it can write a preferences file, it writes the first map from
+        the PREFERENCES ChainMap -- those key-value pairs that have been assigned or
+        changed just during this run -- to the location it found.
+
+        If there is already a preferences file in that location, the preferences file
+        that overwrites it incorporates any data in the prefs file being overwritten,
+        except (of course) for those things that have changed during this run.
+        """
+        if not self.changed_data:           # No changes made? No work needs be done.
+            return
+
+        saved = False
+        dirs_to_check = ([self.writeable_prefs_dir] if self.writeable_prefs_dir else [][:]) + config_directories[::-1]
+
+        while not saved and dirs_to_check:
+            dir = dirs_to_check.pop(0)
+            if not dir:
+                continue  # Skip everything else if dir is None, i.e. doesn't exist on this machine.
+            if not dir.exists():                    # If the directory doesn't exist on this system, try to create it.
+                try:
+                    dir.mkdir(parents=True)
+                except (OSError,):                  # Trap errors, including the frequent PermissionError.
+                    continue
+            if not dir.exists():                    # If we didn't manage to create it, move along.
+                continue
+            p = dir / prefs_file_name
+            old_data = dict()
+            if p.exists():
+                try:
+                    old_data = json.loads(p.read_text(encoding='utf-8'))
+                except (IOError, json.JSONDecodeError):
+                    pass
+            try:
+                data_to_write = dict(collections.ChainMap(self.changed_data, old_data))
+                p.write_text(json.dumps(data_to_write, ensure_ascii=False, indent=4, default=repr), encoding='utf-8')
+                saved = True
+                self.writeable_prefs_dir = dir      # Keep track of where we last saved prefs.
+
+            except (IOError,):
+                pass
+
+        if not saved:
+            print('Warning! unable to save preferences anywhere!')
+
+    def change_column_visibility(self, column_name: str,
+                                 visible: bool) -> None:
+        """Record a change in the visibility of the data columns. This should always be
+        called instead of assigning directly to the underlying ChainMap.
+
+        COLUMN_NAME is the name of the column being shown or hidden. VISIBLE indicates
+        whether the column is being shown (True) or hidden (False).
+        """
+        if visible:
+            if column_name in self['hidden-columns']: self['hidden-columns'].remove(column_name)
+        else:
+            if column_name not in self['hidden-columns']: self['hidden-columns'].append(column_name)
+
+    def change_column_position_weight(self, column_name: str, delta_weight: float):
+        """Record the change in the column's affinity for the right side of the window.
+        Columns are identified solely by their name, so every column with the same name
+        in every part of the UI shares the same affinity value; this generally makes
+        sense, given how the program actually uses columns. Moving a column to the left
+        in the UI *decreases* its weight, whereas moving it to the right *increases* it.
+        (We track the columns' affinity for the *right* side because this makes the math
+        work out in a way that is consistent with a standard 'number line'
+        visualization.)
+
+        COLUMN_NAME specifies the name of the column whose weight to change.
+        DELTA_WEIGHT is the amount to change the weight of the column.
+        """
+        try:
+            self['column-weights'][column_name] += delta_weight
+        except (KeyError,):
+            self['column-weights'][column_name] = delta_weight
+
+
+prefs = PrefsTracker()
+
+
+def pref(key: typing.Hashable) -> typing.Any:
+    """Given KEY, a by-name prefs index, return the data that the PrefsTracker has
+    indexed under that KEY.
+
+    Just a convenience function to make referring to preferences by name more
+    easily.
+    """
+    return prefs[key]
+
+
+prefs_path = Path(os.getcwd())

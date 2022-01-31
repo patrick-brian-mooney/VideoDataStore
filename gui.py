@@ -1,0 +1,2253 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+""""Provides basic GUI functionality for the VideoDataStore project.
+"""
+import random
+
+import pyximport; pyximport.install()           # FIXME! decide whether we actually want to do this
+
+
+import collections
+import datetime
+import os
+from pathlib import Path
+import platform
+import random
+import shlex
+import subprocess
+import sys
+import typing
+
+
+import tkinter as tk
+from tkinter import ttk
+import tkinter.messagebox as tk_msgbox
+import tkinter.filedialog as filedialog
+from tkinter.dialog import Dialog
+from tkinter.scrolledtext import ScrolledText
+
+
+import metadata_handling as mh
+import processing
+import utils
+from utils import pref              # Used frequently enough that the short alias is worthwhile
+
+
+# Utility decorators
+def only_if_DB_loaded(func: typing.Callable) -> typing.Callable:
+    """A decorator for methods of the MainWindow class. It checks to see whether the
+    MainWindow has a video database associated with it; if not, it prints a warning
+    to stdout and returns without doing anything visible other than printing that
+    warning.
+
+    If multiple decorators are applied to a method, this should be the outermost:
+    eventually, menu items will be auto-enabled and -disabled when decorated with
+    this decorator. #FIXME: make that happen.
+    """
+    def on_call(inst: 'MainWindow', *args, **kwargs) -> typing.Any:
+        assert isinstance(inst, MainWindow)
+        if inst.displayed_database is not None:
+            return func(inst, *args, **kwargs)
+        else:
+            inst.status_bar.set_text("WARNING! %s called when no database was loaded! Doing nothing ..." % func.__name__, immediate=True)
+            inst.status_bar.queue_default_text()
+    return on_call
+
+
+def trap_and_report_errors(func: typing.Callable) -> typing.Callable:
+    """A decorator for methods (primarily of the MainWindow class, but should be useful
+    for other classes as well). It runs the FUNC method call, trapping any uncaught
+    errors and reporting them by popping up a dialog box.
+
+    This is a rough way to report errors, but it's better than nothing.
+    """
+    def on_call(inst: object, *args, **kwargs) -> typing.Any:
+        try:
+            func(inst, *args, **kwargs)
+        except Exception as errrr:
+            error_message_box("Unable to complete task!", errrr)
+    return on_call
+
+
+# small and medium utility functions next
+def error_message_box(explanatory_text: str, system_error: typing.Union[Exception, None]) -> None:
+    """Show an error message box, reporting the system error as well.
+    #FIXME: ugly dialog box.
+    """
+    tk_msgbox.showwarning('Error', '{}\n\nThe system said:\n{}.'.format(explanatory_text, system_error or "error not caught"))
+
+
+def confirm_prompt(message: str, title: str = "Confirm") -> bool:
+    """Ask the user to conform the action.
+    """
+    return tk_msgbox.askokcancel(title=title, message=message)
+
+
+def not_implemented_GUI() -> None:
+    """Complains that a function is not yet implemented in code.
+    """
+    tk_msgbox.showwarning('Sorry', 'That function is not implemented yet.')
+
+
+def do_about_box() -> None:
+    """Display an about box.
+    """
+    box = tk.Toplevel()
+
+    title_label = tk.Label(box, text='{} ({})'.format(utils.__progname__, utils.__version__))
+    title_label.config(font=utils.prefs['title-font'])
+    title_label.grid(columnspan=5, row=0)
+    URL_label = tk.Label(box, text=utils.website_URL + '\n', fg='blue', font=utils.prefs['statusbar-font'])
+    URL_label.bind('<1>', func=lambda *e: open_program_website)
+    URL_label.grid(columnspan=5, row=1)
+
+    subheading = tk.Message(box, text='Metadata tracker and batch-processing utility for video files.\n\nCopyright ©'
+                                      ' 2021 by Patrick Mooney. This program is released under the GNU GPL, either'
+                                      ' version 3 or (at your option) any later version. See the file LICENSE.txt'
+                                      ' for details.',
+                            width=500, justify=tk.LEFT, padx=10, pady=5)
+    subheading.grid(row=2, column=0, columnspan=5, sticky=tk.W)
+
+    tk.Label(box, text='\nDetails:').grid(row=3, columnspan=2, sticky=tk.E)
+
+    this_label = tk.Label(box, text='Python version:')
+    this_label.grid(sticky=tk.E, columnspan=2, row=4)
+    this_label.config(font=utils.prefs['label-font'])
+    tk.Label(box, text='{} ({}; {})'.format(platform.python_implementation(), platform.python_version(),
+                                            platform.python_build())).grid(row=4, column=2, columnspan=3, sticky=tk.W)
+
+    this_label = tk.Label(box, text='Tcl/Tk version:')
+    this_label.grid(sticky=tk.E, columnspan=2, row=5, column=0)
+    this_label.config(font=utils.prefs['label-font'])
+    tk.Label(box, text='{} / {}'.format(tk.TclVersion, tk.TkVersion)).grid(row=5, column=2, columnspan=3, sticky=tk.W)
+
+    this_label = tk.Label(box, text='Platform:')
+    this_label.grid(sticky=tk.E, columnspan=2, row=6, column=0)
+    this_label.config(font=utils.prefs['label-font'])
+    tk.Label(box, text='{}'.format(platform.platform(aliased=True))).grid(row=6, column=2, columnspan=3, sticky=tk.W)
+
+    this_label = tk.Label(box, text='Windowing system:')
+    this_label.grid(sticky=tk.E, columnspan=2, row=7, column=0)
+    this_label.config(font=utils.prefs['label-font'])
+    tk.Label(box, text="{}".format(box.tk.call('tk', 'windowingsystem'))).grid(row=7, column=2, columnspan=3, sticky=tk.W)
+
+    next_row = 8
+    if any(utils.flatten_list(platform.java_ver())):
+        tk.Label(box, text='Java version:').grid(sticky=tk.E, columnspan=2, row=next_row, column=0)
+        tk.Label(box, text='{}'.format(platform.java_ver())).grid(row=next_row, columnspan=3, sticky=tk.W, column=2)
+        next_row += 1
+    if any(utils.flatten_list(platform.win32_ver())):
+        tk.Label(box, text='Windows version:').grid(sticky=tk.E, columnspan=2, row=next_row, column=0)
+        tk.Label(box, text='{}'.format(platform.win32_ver())).grid(columnspan=3, sticky=tk.W, row=next_row, column=2)
+        next_row += 1
+    if any(utils.flatten_list(platform.mac_ver())):
+        tk.Label(box, text='macOS version:').grid(sticky=tk.E, columnspan=2, row=next_row, column=0)
+        tk.Label(box, text='{}'.format(platform.mac_ver())).grid(columnspan=3, sticky=tk.W, row=next_row, column=2)
+        next_row += 1
+
+    tk.Button(box, text="Got it", command=box.destroy).grid(sticky=tk.E, column=3, columnspan=2)
+    box.columnconfigure(0, weight=0)
+    box.columnconfigure(1, weight=1)
+    box.columnconfigure(2, weight=3)
+    box.columnconfigure(3, weight=1)
+    box.columnconfigure(4, weight=0)
+
+    box.bind('<Return>', lambda *e: box.destroy())
+    box.bind('<Escape>', lambda *e: box.destroy())
+
+    box.lift()
+    box.focus_set()
+    box.grab_set()
+    box.wait_window()
+
+
+def open_program_website() -> None:
+    """Open the the program's website in the user's default web browser."""
+    not_implemented_GUI()       #FIXME!
+    # webbrowser.open(globs.website_URL)
+
+
+def right_click_bind(w: tk.Widget, callback: typing.Callable) -> None:
+    """Bind an appropriate callback to the 'right-click' event on a widget, taking into
+    account that macOS has special needs here: local convention there is to use
+    button 2, not 3, and to also bind the menu popup to Ctrl-click, for people with
+    a one-button mouse.
+
+    #FIXME: we need to test this under both Windows and macOS.
+    """
+    def honor_macOS_customs():
+        """Determine whether we're following macOS conventions on "right-clicking".
+        """
+        if pref('right-click-mode') == 2:     # prefs specify macOS-type behavior, explicitly
+            return True
+        elif pref('right-click-mode') == 1:  # prefs specify Windows/X11-type bevhior, explicitly.
+            return False
+        else:                                       # auto-detect
+            return (w.tk.call('tk', 'windowingsystem') == 'aqua')
+
+    if honor_macOS_customs():
+        w.bind('<2>', callback)
+        w.bind('<Control-1>', callback)
+    else:
+        w.bind('<3>', callback)
+
+
+@trap_and_report_errors
+def view_media(which_files: typing.List[typing.Union[str, Path]]) -> None:
+    """Open the files in WHICH_FILES using the editor configured in the preferences
+    chain.
+
+    Files listed in WHICH_FILES must either be absolute paths or relative to the
+    current working directory.
+    """
+    for p in which_files:
+        assert isinstance(p, (str, Path))
+    files = [str(p) for p in which_files]
+    subprocess.Popen([pref('media-viewer')] + files)
+
+
+# Utility functions that provide an abstract interface to database functionality that's still more friendly and
+# GUI-centric than directly calling database functions.
+def delete_video(which_database: mh.MetadataStore,
+                 which_file: Path,
+                 suppress_write: bool = False) -> None:
+    """Delete the entry with NODE_ID as its ID from the database, permanently
+    (after confirming, if we are allowed to confirm).
+    """
+    assert isinstance(which_file, Path)
+    try:
+        if which_file not in which_database:
+            return
+        if pref('confirm_delete_db_entry'):
+            if not confirm_prompt("Do you really want to to delete this entry from the database?"):
+                return
+        del which_database[which_file]       # FIXME: offer to re-add if delete fails
+        if not pref('delete_file_with_db_entry'):
+            return
+        if pref('confirm_file_deletion'):
+            if not confirm_prompt("Do you also want to delete the file %s from disk ?" % which_file):
+                return
+        which_file.unlink()
+    finally:
+        if not suppress_write:
+            which_database.write_data()
+
+
+def rename_video(old_name: Path,
+                 which_database: mh.MetadataStore) -> typing.Union[Path, bool]:
+    """Handle a "rename video" event.
+    """
+    new_name = filedialog.asksaveasfilename(title=f"Rename {old_name.name} to ...", initialfile=str(old_name),
+                                            initialdir=old_name.resolve().parent)
+    if new_name:
+        which_database.rename_file(Path(old_name), Path(new_name))
+        return Path(new_name)
+    else:
+        return False
+
+def schedule_video_resize(which_database: mh.MetadataStore,
+                          which_file: Path) -> None:
+    """Friendly GUI-centered interface to video-resizing-scheduling operations that's
+    more abstract than the function actually called directly from various GUI
+    elements, but more configurable than the methods directly on the MetadataStore.
+    """
+    data = get_data_from_user(data_needed={
+                'height': {
+                    'kind': int,
+                    'validator': positive_integer_validator_func,
+                    'initial': which_database[which_file]['movie_metadata']['frame height']
+                },
+                'width': {
+                    'kind': int,
+                    'validator': positive_integer_validator_func,
+                    'initial': which_database[which_file]['movie_metadata']['frame width']
+                }}, window_title=f"New video dimensions for {utils.relative_to(which_database.file_location, which_file)}")
+    if data:
+        which_database.schedule_video_resize(which_file, new_height=data['height'], new_width=data['width'], suppress_write=True)
+
+
+def schedule_audio_downsampling(which_database: mh.MetadataStore,
+                                which_file: Path,
+                                suppress_write: bool = False) -> None:
+    """Friendly, GUI-centric interface to scheduling audio downsampling.
+    """
+    data = get_data_from_user(data_needed={'bitrate':
+                                               {'kind': int,
+                                                'validator': acceptable_audio_bitrate_validator_func,
+                                                'initial': which_database[which_file]['movie_metadata']['audio sample rate']}
+                                           },
+                              window_title=f'New audio bitrate for {utils.relative_to(which_database.file_location, which_file)}')
+    if data:
+        which_database.schedule_audio_downsampling(which_file, bitrate=data['bitrate'], suppress_write=suppress_write)
+
+
+def generic_add_ffmpeg_parameters(which_database: mh.MetadataStore,
+                                  which_file: Path) -> None:
+    """Prompt the user to free-enter parameters to be passed to ffmpeg on the next
+    processing run. Does no validation.
+    """
+    already_sched_params = which_database[which_file]['next_processing'] if ('next_processing' in which_database[which_file]) else list()
+    data = get_data_from_user(data_needed={
+        'parameters':
+            {'kind': str,
+             'validator': None,
+             'initial': shlex.join(already_sched_params) or ""},
+        'Warning':
+            {'kind': 'text',
+             'validator': None,
+             'initial': 'Incorrect parameters will prevent ffmpeg from processing this file!'},
+    }, window_title=f'Add raw ffmpeg parameters for {which_file.name} to next processing run')
+    if data:
+        which_database[which_file]['next_processing'] = shlex.split(data['parameters'])
+
+
+# Wrapper classes to make Tkinter controls have a consistent interface so they can be called abstractly.
+class WrappedCheckbutton(tk.Checkbutton):
+    """Wrapper for the TK Checkbutton class that automatically creates the necessary
+    Tkinter variable to track its state and provides a .get() method to get that state.
+    """
+    def __init__(self, *pargs, **kwargs):
+        assert 'variable' not in kwargs, "The WrappedCheckbutton constructor cannot take a VARIABLE parameter! Use a standard Tkinter Checkbutton if you want to do that."
+        self.underlying_variable = tk.IntVar()
+        tk.Checkbutton.__init__(self, variable=self.underlying_variable, *pargs, **kwargs)
+
+    def _getval(self) -> bool:
+        """Get the value of the widget. Annoyingly, Tkinter widgets don't all have a
+        unified name for the routine that gets the current value of the control, and
+        though several use .get(), at least one control widget uses that name to mean
+        something else, and at least one doesn't have a .get() method at all.
+        """
+        return bool(self.underlying_variable.get())
+
+
+class WrappedListbox(tk.Listbox):
+    """Just a wrapper for a Listbox that presents a consistent interface for use with
+    a DataGetter frame.
+    """
+    def _getval(self) -> str:
+        """Get the value of the widget. Annoyingly, Tkinter widgets don't all have a
+        unified name for the routine that gets the current value of the control, and
+        though several use .get(), at least one control widget uses that name to mean
+        something else, and at least one doesn't have a .get() method at all.
+        """
+        return self.get(self.curselection())
+
+
+class WrappedEntry(tk.Entry):
+    """Just a wrapper for an Entry field that presents a consistent interface for use
+    with a DataGetter frame.
+    """
+    def _getval(self) -> str:
+        """Get the value of the widget. Annoyingly, Tkinter widgets don't all have a
+        unified name for the routine that gets the current value of the widget, and
+        though several use .get(), at least one control widget uses that name to mean
+        something else, and at least one doesn't have a .get() method at all.
+        """
+        return self.get()
+
+
+class WrappedLabel(tk.Label):
+    """Just a wrapper for a Label widget that presents a consistent interface for use
+    with a DataGetter frame.
+    """
+    def _getval(self) -> str:
+        """Get the value of the widget. Annoyingly, Tkinter widgets don't all have a
+        unified name for the routine that gets the current value of the widget, and
+        though several use .get(), at least one control widget uses that name to mean
+        something else, and at least one doesn't have a .get() method at all.
+        """
+        return self.cget('text')
+
+
+# GUI tools for redirecting output streams to a text box, based on Mark Lutz, *Programming Python*, pp. 624-25.
+class GuiOutput(object):
+    """Wraps a TKinter ScrolledText object to manage output from a function printing to
+    stdout/stderr.
+    """
+    def __init__(self, parent: typing.Optional[typing.Union[tk.Toplevel, tk.Frame]] = None):
+        self.text = None
+        if parent:
+            self.popupnow(parent)
+
+    def popupnow(self, parent: typing.Optional[typing.Union[tk.Toplevel, tk.Frame]] = None) -> None:
+        if self.text:
+            return
+        self.text = ScrolledText(parent or tk.Toplevel())
+        self.text.config(font=pref('output-font'))
+        self.text.pack(expand=True, fill=tk.BOTH)
+
+    def write(self, text: str) -> None:
+        self.popupnow()
+        self.text.insert(tk.END, text)
+        self.text.see(tk.END)
+        self.text.update()
+
+    def writelines(self, lines: typing.List[str]) -> None:
+        for line in lines:
+            self.write(line)
+
+
+def redirected_gui_func(func: typing.Callable, *pargs, **kwargs) -> typing.Any:
+    """Call a function, re-routing stdout and stderr to a GuiOutput object. Note that,
+    unlike in Lutz's example code and perhaps counter-intuitively, stdin is not
+    rerouted here.
+    """
+    save_streams = sys.stdout, sys.stderr
+    try:
+        sys.stdout = GuiOutput()
+        sys.stderr = sys.stdout
+        return func(*pargs, **kwargs)
+    finally:
+        sys.stdout, sys.stderr = save_streams
+
+
+# special-purpose dialogs
+def edit_data(which_file: Path) -> None:
+    """Display the metadata for WHICH_FILE and allow it to be edited.
+    """
+    assert isinstance(which_file, Path)
+    metadata_store = mh.find_metadata_file(which_file)
+    if not metadata_store:      # If nothing was found, create a new metadata store in the directory containing WHICH_FILE
+        metadata_store = which_file.with_name(utils.metadata_name).resolve()
+    the_metadata = mh.MetadataStore(file_location=metadata_store)
+    root = tk.Tk()
+    root.title(which_file.name)
+    tk.Label(root, text="Path to file:").pack(side=tk.TOP, expand=tk.NO)
+    tk.Label(root, text=str(which_file.resolve())).pack(side=tk.TOP, expand=tk.YES, fill=tk.X)
+    tk.Label(root, text="").pack(side=tk.TOP, expand=tk.YES)
+    tk.Label(root, text="Tags:").pack(side=tk.TOP, expand=tk.NO)
+    tk.Label(root, text=", ".join(the_metadata.get_tags(which_file)) + " \n")
+    tk.Label(root, text="").pack(side=tk.TOP, expand=tk.YES)
+
+    # FIXME: we're not done here!
+
+    root.mainloop()         # FIXME: that's not what we're after, either!
+
+
+# General-purpose dialog for requesting user input, and utility functions, including a friendly interface that creates,
+# handles, and destroys a data-requesting dialog and returns the requested data.
+def sample_validator_func(value: typing.Any) -> bool:
+    """Accepts any VALUE passed to it. By the time this has been called, VALUE will
+    already be known to be of the appropriate type. Returns True if the value is
+    acceptable, or False if it is not.
+    """
+    return True
+
+
+def acceptable_audio_bitrate_validator_func(value: typing.Any) -> bool:
+    """Determines whether VALUE can be legitimately passed to ffmpeg as a plausible
+    audio bitrate for resampling.
+
+    Currently just uses a large list of acceptable values reported by the aac
+    encoder for one version of ffmpeg. #FIXME: we should be parsing ffmpeg's own
+    self-reported audio bitrates, but we're not.
+    """
+    allowed_values = (96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350)
+    try:
+        val = int(value)
+        assert abs(val - float(value)) < 0.000001, "The audio bitrate must be an integer."
+    except (ValueError, AssertionError, TypeError):
+        error_message_box(f"The audio bitrate must be an integer.", None)
+        return False
+    if val in allowed_values:
+        return True
+    else:
+        error_message_box(f"The only legal values for audio bitrates are {allowed_values}.", None)
+        return False
+
+
+def positive_integer_validator_func(value: typing.Any) -> bool:
+    """Determines whether VALUE is a positive integer, or can be type-coerced into
+    a positive integer.
+    """
+    try:
+        assert int(value) > 0
+        assert abs(float(value) - int(value)) < 0.00000001
+        return True
+    except (ValueError, AssertionError):
+        return False
+
+
+class DataGetter(tk.Frame):
+    """A Frame full of widgets that make up a dialog box for getting information from
+    the user. Needs to be put into a dialog window, of course; get_data_from_user(),
+    below, does that and handles the resulting user actions.
+    """
+    def __init__(self, parent: tk.Frame,
+                 data_needed: typing.Dict[str, typing.Any],
+                 *pargs, **kwargs):
+        """A Frame containing widgets that, together, prompt the user for the data_needed.
+        A PARENT Frame must be passed in, and a data_needed dictionary, which has the same
+        structure as is documented in the helper function get_data_from_user(), below.
+        """
+        assert data_needed, "No data requested from DataGetter.__init__()!"
+        tk.Frame.__init__(self, parent, *pargs, **kwargs)
+        self.data_needed = data_needed
+        self.make_widgets()
+
+    def make_widgets(self):
+        """Iterates over the (key, data) pairs in self.data_needed and constructs a form
+        requesting that information.
+
+        #FIXME! Currently, the supplied default values are validated. This is a bad
+        idea, though I'm leaving it in place during development: I want to catch any of
+        my own errors in this regard. But there are times when the database stores, for
+        instance, "???" instead of an integer because ffmpeg or os.stat() can't
+        determine a real value, and we need the dialog-box UI to not barf at the data
+        when this happens.
+        """
+        for row_num, (name, constraints) in enumerate(self.data_needed.items()):
+            left_label = tk.Label(self, text=name + ": ")
+            left_label.grid(column=0, row=row_num, sticky=tk.E)
+            if constraints['kind'] == 'text':
+                right_field = WrappedLabel(self, text=constraints['initial'])
+            elif constraints['kind'] == list:
+                assert ('validator' not in constraints) or (constraints['validator'] is None), f"Item {name} requested from DataGetter is a ListBox, but was passed a VALIDATOR function, which is not allowed!"
+                assert isinstance(constraints['initial'], typing.Iterable), f"Item {name} requested from DataGetter is supposed to be a ListBox, but specified ListBox options don't make sense"
+                assert len(constraints['initial']) > 1, f"Item {name} is supposed to be a ListBox, but fewer than two options were provided to the constructor!"
+                l = [str(l) for l in constraints['initial']]
+                opts = tk.StringVar(value=l)
+                right_field = WrappedListbox(self, listvariable=opts, height=min(5, len(l)), selectbackground='Black', selectforeground='White', activestyle='none')
+                right_field.selection_set(0)
+            elif constraints['kind'] in (float, int):
+                right_field = WrappedEntry(self, relief=tk.SUNKEN, width=16)
+            elif constraints['kind'] == str:
+                right_field = WrappedEntry(self, relief=tk.SUNKEN, width=40)
+                if constraints['initial']:
+                    right_field.insert(0, constraints['initial'])
+            elif constraints['kind'] == bool:
+                right_field = WrappedCheckbutton(self, anchor=tk.W, relief=tk.SUNKEN)
+            else:
+                raise RuntimeError(f"make_widgets() was requested to get data of type {constraints['kind']} for field "
+                                   f"{name}; no idea how to comply!")
+            right_field.grid(column=1, row=row_num, sticky=tk.W)
+            if ('initial' in constraints) and (not isinstance(constraints['initial'], str)):            # FIXME! 'initial' values for type 'str' are never set!
+                try:
+                    _ = constraints['kind'](constraints['initial'])
+                except (ValueError,):
+                    raise RuntimeError(f'make_widgets() was requested to get data of type {constraints["kind"]} for '
+                                       f'label {name} but passed incompatible initial value {constraints["initial"]}!')
+                if (constraints['validator']) and (not constraints['validator'](constraints['initial'])):
+                    raise RuntimeError(f"make_widgets() was passed default value {constraints['initial']} for label "
+                                       f"{name}, but that value doesn't validate!")
+                if constraints['kind'] == bool:
+                    right_field.underlying_variable.set(int(constraints['initial']))
+                elif constraints['kind'] == list:
+                    right_field.selection_set(0)
+                else:
+                    right_field.insert(0, str(constraints['initial']))
+            constraints['widget'] = right_field                # keep a reference to the created widget
+
+    def validate_data(self) -> bool:
+        """Validates that the data in the dialog constitutes an acceptable response. If it
+        is, returns True. If it isn't, displays a message to the user and returns False.
+        """
+        for name, constraints in self.data_needed.items():
+            try:
+                if constraints['kind'] not in (bool, list, 'text'):
+                    _ = constraints['kind'](constraints['widget']._getval())
+            except (ValueError,) as errrr:
+                error_message_box(f"Parameter {name} needs to be of type {constraints['kind'].__name__}!", errrr)
+                return False
+            if constraints['validator']:
+                if not constraints['validator'](constraints['widget']._getval()):
+                    return False
+        return True
+
+    def extract_data(self) -> typing.Dict[str, typing.Any]:
+        """Extract the data encoded in the SELF pane and return it. By the time this
+        function is called, the entered data has already been validated as acceptable
+        by self.validate_daa().
+        """
+        ret = dict()
+        for name, constraints in self.data_needed.items():
+            if constraints['kind'] in [list, 'text']:
+                data = constraints['widget']._getval()      # The list type has a special meaning: _getval() doesn't RETURN a list, it returns a string.
+            else:
+                data = constraints['kind'](constraints['widget']._getval())
+            ret[name] = data
+        return ret
+
+
+def get_data_from_user(data_needed: typing.Dict[str, dict],
+                       window_title: typing.Optional[str] = "Parameters") -> typing.Union[bool, typing.Dict[str, typing.Any]]:
+    """Get some information from the user. This is a general routine that assembles a
+    query pane specifying what information is needed and how to present it; the
+    structure of the data is described below. It assembles a general dialog box,
+    shows it to the user, validates it, and then returns the requested data. It also
+    handles user interactions along the way. Returns False if the user cancels the
+    operation.
+
+    Structure of the data_needed dictionary:
+        { 'label':
+            { 'kind': type,         # currently allowed: float, int, str, bool, list, and the string "text".
+              'validator': func,    # described below; None is also a valid option.
+              'initial': value,     # initial value for this label. Need not be specified.
+            }
+        }
+
+    The function assembles a pane to request the data and validates that it is of
+    the requested type, or can be coerced to the specified type, before returning it
+    (after type coercion, if necessary).
+
+    If 'kind' is the list type, then the 'initial' key *must* be specified, and must
+    be a list. A listbox showing stringified versions of the elements of that list
+    will be presented to the user, who will be made to choose exactly one item. The
+    returned value will be a string regardless of the types of the items originally
+    in the list. Validator functions (see below) are not allowed for list items.
+
+    If 'kind" is the (case-sensitive) string "text", then there will be a non-
+    editable label created instead of a control or text-entry field. In this case,
+    'validator' must be None, and 'initial' must be the text of the label to be
+    displayed. The displayed label will still have a two-column setup, like the rest
+    of the dialog box, alongn the form of [text of 'label']: [text of 'initial'].
+    The return value for the 'text' label will be the contents of the 'initial'
+    field.
+
+    If the VALIDATOR key is specified, that function will be called to validate the
+    user's selection when the user presses OK and passed the value entered by the
+    user; it should return True if the value is acceptable, or False if it is not.
+    Validator functions are not allowed for list-type items; all options in the list
+    are assumed to be valid selections.
+
+    If 'initial' is isn't specified, the default value for the type's constructor is
+    used (zero, False, empty string). If it is, must pass validation according to
+    the 'validator' parameter. Note that 'initial' has a different meaning of 'kind'
+    is the list type: it specifies the options in the listbox presented.
+    """
+    assert data_needed, "No data requested in request to get_data_from_user()!"
+    data_form_window = tk.Toplevel()
+    returned_data = None
+
+    def handle_OK():
+        """Handle the OK button: destroy the window and, if there have been any changes,
+        set the nonlocal EDIT_SUCCESSFUL flag so the new info can be integrated into the
+        database.
+        """
+        nonlocal returned_data
+        if data_form_window.data_input_frame.validate_data():
+            returned_data = data_form_window.data_input_frame.extract_data()
+            data_form_window.destroy()
+
+    def handle_cancel():
+        """Handle window-closing events that don't constitute "successful editing that
+        results in changed information."
+        """
+        data_form_window.destroy()
+
+    data_form_window.title(window_title)
+    data_form_window.data_input_frame = DataGetter(parent=data_form_window, data_needed=data_needed)
+    data_form_window.data_input_frame.pack(expand=tk.YES, fill=tk.BOTH)
+    tk.Button(data_form_window, text="OK", command=handle_OK).pack(side=tk.RIGHT)
+    tk.Button(data_form_window, text="Cancel", command=handle_cancel).pack(side=tk.RIGHT)
+    data_form_window.bind('<Escape>', lambda e: handle_cancel())
+    data_form_window.bind('<Return>', lambda e: handle_OK())
+    data_form_window.lift()
+    data_form_window.focus_set()
+    data_form_window.grab_set()
+    data_form_window.wait_window()
+
+    if returned_data:                           # User entered valid data, then hit OK!
+        return returned_data
+    else:                                       # User canceled!
+        return False
+
+
+# Next, definitions of tKinter-based classes used to construct the main window.
+class FlexibleTreeview(ttk.Treeview):
+    """A Treeview with a set of methods to help implement flexible column behavior.
+    """
+    def __init__(self, master = None, *pargs, **kwargs):
+        ttk.Treeview.__init__(self, master=master, selectmode='extended', *pargs, **kwargs)
+        self.default_sort = None
+        self.filtered = list()
+        self.make_popups()
+
+    def get_children(self, item=None) -> typing.Tuple[str]:
+        """Gatekeeper function, checking that we are in fact dealing with a Treeview
+        having the expected zero-depth tree-hidden structure, or at least that the
+        caller is not trying to do something incompatible with that assumption, before
+        delegating to the superclass.
+        """
+        assert item is None
+        return ttk.Treeview.get_children(self, item)
+
+    def _children(self, item = None) -> typing.List:      #FIXME: what type?
+        """Returns all children of the Treeview, including those currently filtered out.
+        Mimics the syntax of get_children, but makes sure the user isn't trying to get
+        the children of an individual item.
+        """
+        assert item is None
+        return list(ttk.Treeview.get_children(self, item)) + self.filtered      # FIXME: annotate return type
+
+    def filter(self, filter_proc: typing.Optional[typing.Callable] = None) -> None:
+        """Filter this Treeview using FILTER_PROC, a function which takes a Node and
+        returns False if the Node should appear in the Treeview's visible list (i.e., if
+        if should not be filtered out), or True if the Node should not appear (i.e, if
+        it should be filtered out). Nodes that are filtered out are detached from the
+        tree and saved in the FlexibleTreeView's .filtered list.
+
+        This function filters the top-level list by applying FILTER_PROC to ALL Nodes
+        including those that have previously been filtered out: calling .filter() on an
+        already-filtered list applies a new filter to the whole list, not a secondary
+        filter to a list that has already been filtered. There is no need to call
+        .filter(None) manually before re-filtering, because this function already looks
+        at all elements of the list, even if they're disconnected.
+
+        If FILTER_PROC is None (the default), all Nodes are restored to the top level
+        of the list, i.e. the list is now entirely unfiltered.
+
+        #FIXME: re-write docstring! There are no Nodes!
+        """
+        if not filter_proc:
+            for i in self.filtered:
+                self.reattach(i, '', -1)
+            self.filtered = list()
+            self.re_sort_list()
+            return
+
+        # If we're actually filtering things out, start by clearing the list.
+        for i in self.get_children():
+            if filter_proc(i):
+                self.detach(i)
+                self.filtered.append(i)
+
+        self.re_sort_list()
+
+    def re_sort_list(self, new_sort: typing.Optional[typing.Tuple[str, bool]]=None) -> None:
+        """Method that re-sorts the TreeView. If NEW_SORT is None, the previous default
+        sort is used again; if there has never been a previous default sort, a sensible
+        one is chosen and becomes the default sort for the future. If NEW_SORT *is*
+        specified, that sorting method is used, and it also becomes the default sort for
+        future sorts.
+
+        If specified, NEW_SORT should be a 2-tuple: (column name, True or False),
+        where the second parameter is a bool that is passed to the REVERSE parameter
+        of the underlying list's .sort() method.
+        """
+        if len(self['columns']) < 1:                # If there are no columns, there no data loaded: no point sorting.
+            return
+        if new_sort:                                # If a new sort is specified, use it (and make it the default)
+            assert isinstance(new_sort, tuple)
+            assert len(new_sort) == 2
+            assert isinstance(new_sort[0], str)
+            assert isinstance(new_sort[1], bool)
+            self.sort_by_column(col=new_sort[0], reverse=new_sort[1])
+        elif self.default_sort:                     # Otherwise, use the default sort, if there is one.
+            self.sort_by_column(col=self.default_sort[0], reverse=self.default_sort[1])
+        else:                                       # Otherwise, figure out a sensible default: first displayed column.
+            try:
+                new_sort = self['displaycolumns'][0]
+            except (IndexError,):                   # Nothing displayed? Yeesh. Use first column found.
+                new_sort = self['columns'][0]
+            self.sort_by_column(col=new_sort, reverse=False)
+
+    def sort_by_column(self, col: str, reverse: bool=False) -> None:
+        """Sort the Treeview in COL order. If REVERSE is True, sort it in reversed COL
+        order. Based partly on https://stackoverflow.com/a/1967793/5562328.
+        """
+        try:
+            assert col in self['displaycolumns']
+        except AssertionError:
+            if len(self['displaycolumns']) > 0:
+                col = self['displaycolumns'][0]
+            else:
+                col = self['columns'][0]
+        self.default_sort = (col, reverse)              # Make this the new default sort for the list.
+
+        l = [(self.set(k, col), k) for k in self.get_children()]
+        if not l:           # If we're dealing with an empty database, don't bother trying to sort, which will throw errors anyway.
+            return
+        l.sort(key=lambda t: utils.default_sort(t[0]), reverse=reverse)
+
+        for index, (_, k) in enumerate(l):                                                  # rearrange items in sorted positions
+            self.move(k, '', index)
+
+        self.heading(col, command=lambda *args: self.sort_by_column(col, not reverse))      # next time, reverse sort
+
+    def move_left(self) -> None:
+        """Move the selected column to the left. Since this callback function doesn't get
+        passed the column number, it relies on that number being stuffed into the
+        Treeview widget as an attribute.
+        """
+        col_name = self.column(self._last_selected_column)['id']
+        try:
+            col_num = self['displaycolumns'].index(col_name)
+            new_columns = list(self['displaycolumns'])
+        except (ValueError,):
+            new_columns = list(self['columns'])
+            col_num = new_columns.index(col_name)
+        if not col_num:     # If we can't find it, or it's column zero, do nothing
+            return
+        new_columns[col_num], new_columns[col_num-1] = new_columns[col_num-1], new_columns[col_num]
+        self.config(displaycolumns=new_columns)
+        utils.prefs.change_column_position_weight(col_name, -1)
+
+    def move_right(self) -> None:
+        """Move the selected column to the right. Since this callback function doesn't get
+        passed the column number, it relies on that number being stuffed into the
+        Treeview widget as an attribute.
+        """
+        col_name = self.column(self._last_selected_column)['id']
+        try:
+            col_num = self['displaycolumns'].index(col_name)
+            new_columns = list(self['displaycolumns'])
+        except (ValueError,):
+            new_columns = list(self['columns'])
+            col_num = new_columns.index(col_name)
+        if col_num + 1 == len(new_columns):
+            return              # If we got None, or were at the end of the list, do nothing.
+        new_columns[col_num], new_columns[col_num+1] = new_columns[col_num+1], new_columns[col_num]
+        self.config(displaycolumns=new_columns)
+        utils.prefs.change_column_position_weight(col_name, 1)
+
+    def hide_column(self, col_name: str) -> None:
+        """Hide the column named COL_NAME. Also adjust column widths accordingly.
+        """
+        # First, get current widths of columns, and calculate total.
+        widths = {c: self.column(c, 'width') for c in self['displaycolumns']}
+        old_width = sum(widths.values())
+
+        # change which columns are displayed.
+        self['displaycolumns'] = [c for c in self['displaycolumns'] if c != col_name]
+
+        # now enlarge each column, using new auto-width of widget to calculate enlargement ratio.
+        new_width = sum([self.column(c, "width") for c in self['displaycolumns']])
+        for c in self['displaycolumns']:
+            self.column(c, width=round(widths[c] * (old_width/new_width)), stretch=True)
+        utils.prefs.change_column_visibility(col_name, False)
+
+    def show_column(self, col_name: str) -> None:
+        """Show the column named COL_NAME, and adjust widths as appropriate.
+        """
+        # First, get current widths of columns, and calculate total.
+        widths = {c: self.column(c, "width") for c in self['displaycolumns']}
+        old_width = sum(widths.values())
+        widths[col_name] = round(old_width / len(widths))
+
+        self.column(col_name, width=widths[col_name])
+
+        # change which columns are displayed
+        self['displaycolumns'] = list(self['displaycolumns']) + [col_name]
+
+        # now shrink each column, calculating shrink ratio.
+        new_width = self.winfo_width()
+        for c in self['displaycolumns']:
+            self.column(c, width=round(widths[c] / (new_width/old_width)), stretch=True)
+        utils.prefs.change_column_visibility(col_name, True)
+
+    def toggle_column_visibility(self, col_name: str) -> None:
+        """Show or hide the chosen column.
+
+        The value in the StringVar associated with the column will already have been
+        updated to indicate the current state of the menu item by the time this callback
+        is executed.
+        """
+        if (self.column_header_popup.column_status[col_name].get() == '0'):
+            self.hide_column(col_name)
+        else:
+            self.show_column(col_name)
+
+    def rebuild_column_heading_popup_menu(self) -> None:
+        """Build the varying part of the menu from the column labels in the Treeview."""
+        if self.column_header_popup.index("end") >= 3:      # If we have existing column entries, remove them.
+            self.column_header_popup.delete(3, "end")
+
+        self.column_header_popup.column_status = {}
+        for col in self['columns']:
+            colvar = tk.StringVar()
+            self.column_header_popup.column_status[col] = colvar
+            self.column_header_popup.add_checkbutton(label=col, variable=colvar, onvalue=True, offvalue=False,
+                                                     command=lambda _col=col: self.toggle_column_visibility(_col))
+            self.column_header_popup.column_status[col].set(int(col in self['displaycolumns']))
+
+    def make_popups(self) -> None:
+        """Make a popup Menu associated with the column header of the Treeview, and save
+        a reference to it in the Treeview's .column_header_popup attribute.
+
+        If other popups are needed, this method should be overriden, and the overriding
+        method should call this method to ensure that the column header popup is
+        properly built and bound to the right-button event.
+        """
+        self.column_header_popup = tk.Menu(self, tearoff=False)
+        self.column_header_popup.add_command(label="Move column left", command=self.move_left)
+        self.column_header_popup.add_command(label="Move column right", command=self.move_right)
+        self.column_header_popup.add_separator()
+        self.rebuild_column_heading_popup_menu()
+        self.column_header_popup.bind("<FocusOut>", lambda *args: self.column_header_popup.unpost())
+        right_click_bind(self, self.popup)
+
+    def popup(self, event) -> None:
+        """Handle popping up the column header menu if the click was in the column header.
+        Otherwise, do nothing. Note that un-popping the menu is a separate task handled
+        when the menu loses focus. #FIXME: we really need to test this on a non-Linux
+        system. (All of the popup menu code needs to be tested on another OS, really.)
+        """
+        region = self.identify("region", event.x, event.y)
+        if region == "heading":
+            self._last_selected_column = self.identify_column(event.x)          # FIXME: stuffing the column number into a widget attribute is kind of hacky. There has to be a better way to do this.
+            self.rebuild_column_heading_popup_menu()
+            self.column_header_popup.post(event.x_root, event.y_root)
+            self.column_header_popup.focus_set()
+
+
+class FileTaggerPane(tk.Frame):
+    """A frame containing widgets asking for tags to be applied to multiple files. Note
+    that this is not itself a dialog box -- it does not contain OK/Cancel buttons or
+    have a title bar -- but rather a pane that goes in a window.
+    """
+    def __init__(self, parent: typing.Optional[tk.Frame] = None, *pargs, **kwargs):
+        """A Frame containing widgets that, together, prompt the user for the data_needed.
+           A PARENT Frame must be passed in, and a data_needed dictionary, which has the same
+           structure as is documented in the helper function get_data_from_user(), below.
+           """
+        tk.Frame.__init__(self, parent, *pargs, **kwargs)
+        self.make_widgets()
+
+    def make_widgets(self):
+        """Sets up the frame.
+        """
+        tk.Label(self, text="Tags:").grid(row=0, column=0, sticky=tk.E)
+        self.tags_field = tk.Entry(self, width=80)
+        self.tags_field.grid(row=0, column=1, sticky=tk.W+tk.E)
+        this_label = tk.Label(self, text="Separate tags with spaces. Shell-style quoting or escaping allows tags to contain whitespace.")
+        this_label.config(font=pref('small-label-font'))
+        this_label.grid(row=1, column=1, sticky=tk.W)
+        self.columnconfigure(1, weight=1)
+
+
+class MultiFileTaggingWindow(tk.Toplevel):
+    """Window that presents a UI for incrementally tagging files, one by one, handling
+    user actions and putting changes into the underlying database.
+    """
+    def __init__(self, files_to_tag: typing.Iterable[typing.Union[str, Path]],
+                 database_to_modify: mh.MetadataStore,
+                 num_already_tagged_files: int,
+                 parent_window: typing.Union[tk.Tk, tk.Toplevel], *pargs, **kwargs):
+        tk.Toplevel.__init__(self, *pargs, **kwargs)
+        self.protocol("WM_DELETE_WINDOW", self.done_tagging)
+        self.title(f"Tagging {database_to_modify.file_location.name}")
+        self.files_to_tag = [f if (isinstance(f, Path)) else Path(f) for f in files_to_tag]
+        self.database_to_modify = database_to_modify
+        self.current_file = None
+        self.num_already_tagged_files = num_already_tagged_files
+        self.parent_window = parent_window
+        self.make_widgets()
+        self.display_next_file()
+
+    def make_widgets(self) -> None:
+        """Set up the widgets in the dialog box.
+        """
+        top_pane = tk.Frame(self)
+        self.make_window_menus()
+        self.completion_label = tk.Label(top_pane)
+        self.completion_label.grid(row=0, column=0, sticky=tk.W)
+        self.current_file_name_label = tk.Label(top_pane)
+        self.current_file_name_label.grid(row=1, column=0, sticky=tk.W)
+        self.columnconfigure(0, weight=1)
+        top_pane.pack(side=tk.TOP, expand=True, fill=tk.BOTH)
+
+        self.tags_pane = FileTaggerPane(self)
+        self.tags_pane.pack(side=tk.TOP, expand=tk.YES, fill=tk.BOTH)
+        bottom_pane = tk.Frame(self)
+        self.next_file_button = tk.Button(bottom_pane, text="Next file", command=self.display_next_file)
+        self.next_file_button.pack(side=tk.RIGHT)
+        self.skip_this_file_button = tk.Button(bottom_pane, text="Skip this file", command=self.skip_this_file)
+        self.skip_this_file_button.pack(side=tk.RIGHT)
+        self.stop_button = tk.Button(bottom_pane, text="Done tagging", command=self.done_tagging)
+        self.stop_button.pack(side=tk.RIGHT)
+        self.view_button = tk.Button(bottom_pane, text="View file", command=self.view_current_file_button_handler)
+        self.view_button.pack(side=tk.LEFT)
+        bottom_pane.pack(side=tk.BOTTOM, expand=True, fill=tk.BOTH)
+
+    def make_window_menus(self) -> None:
+        """Add utility menus to the top of the dialog, so the user can do various
+        things with the file while in the middle of the tagging process.
+        """
+        base_menu = tk.Menu(self)
+        self.config(menu=base_menu)
+
+        file_menu = tk.Menu(base_menu, tearoff=pref('allow-tearoffs'))
+        file_menu.add_command(label="Rename file ...", command=self.do_rename)
+        file_menu.add_command(label="Delete file", command=self.do_delete)
+        base_menu.add_cascade(label="File", menu=file_menu)
+
+        schedule_menu = tk.Menu(base_menu, tearoff=pref('allow-tearoffs'))
+        schedule_menu.add_command(label="Schedule audio removal ...", command=self.schedule_audio_removal)
+        schedule_menu.add_command(label="Schedule audio downsampling ...", command=self.schedule_audio_downsampling)
+        schedule_menu.add_command(label="Schedule video resize ...", command=lambda: schedule_video_resize(self.database_to_modify, self.current_file))
+
+        menu_resize = tk.Menu(schedule_menu, tearoff=pref('allow-tearoffs'))
+        schedule_menu.add_cascade(menu=menu_resize, label="Rotate and flip")
+
+        menu_resize.add_command(label=" 90° clockwise", command=lambda: self.schedule_video_rotation(how_much=90))
+        menu_resize.add_command(label="180° clockwise", command=lambda: self.schedule_video_rotation(how_much=180))
+        menu_resize.add_command(label="270° clockwise", command=lambda: self.schedule_video_rotation(how_much=270))
+        menu_resize.add_separator()
+        menu_resize.add_command(label="Flip horizontally", command=lambda: self.schedule_video_flip(horizontal=True, vertical=False))
+        menu_resize.add_command(label="Flip vertically", command=lambda: self.schedule_video_flip(horizontal=False, vertical=True))
+        menu_resize.add_separator()
+        menu_resize.add_command(label="Add raw FFmpeg parameters ...", command=self.schedule_raw_ffmpeg_params)
+        base_menu.add_cascade(label="Schedule processing", menu=schedule_menu)
+
+    @trap_and_report_errors
+    def schedule_audio_removal(self) -> None:
+        """Friendly wrapper for database functionality.
+        """
+        self.database_to_modify.schedule_audio_removal(self.current_file, suppress_write=True)
+
+    @trap_and_report_errors
+    def schedule_audio_downsampling(self) -> None:
+        """Wrapper for friendly interface to audio-downsampling code above.
+        """
+        schedule_audio_downsampling(self.database_to_modify, self.current_file, suppress_write=False)
+
+    @trap_and_report_errors
+    def schedule_video_rotation(self, how_much: int) -> None:
+        """Wrapper for friendly interface to video-rotation code above.
+        """
+        self.database_to_modify.schedule_video_rotation(self.current_file, how_much=how_much, suppress_write=False)
+
+    @trap_and_report_errors
+    def schedule_video_flip(self, horizontal: bool = False,
+                            vertical: bool = False) -> None:
+        """Wrapper for friendly interface to video-flipping code above.
+        """
+        self.database_to_modify.schedule_video_flip(self.current_file, horizontal=horizontal, vertical=vertical, suppress_write=False)
+
+    @trap_and_report_errors
+    def schedule_raw_ffmpeg_params(self) -> None:
+        """Wrapper for friendly interface to "add raw FFmpeg parameters" dialog, above.
+        """
+        generic_add_ffmpeg_parameters(self.database_to_modify, self.current_file)
+        self.database_to_modify.write_data()
+
+    @trap_and_report_errors
+    def do_rename(self) -> None:
+        """Rename the file we're currently tagging.
+        """
+        new_name = rename_video(self.current_file, self.database_to_modify)
+        if new_name:
+            try:
+                if len(self.files_to_tag) > 0:
+                    if self.files_to_tag[0] == self.current_file:
+                        self.files_to_tag[0] = new_name
+                else:
+                    self.files_to_tag = [new_name]
+            except (TypeError,):
+                pass
+            self.current_file = new_name        # CHECKME: is it a Path?
+            self.update_status_labels()
+
+    @trap_and_report_errors
+    def do_delete(self, suppress_write: bool = False) -> None:
+        """Delete the file we're currently tagging, then move on to the next file.
+        """
+        delete_video(self.database_to_modify, self.current_file, suppress_write=suppress_write)
+        # Now move on to the next video that needs to be tagged: no point in tagging a video that doesn't exist any more.
+        self.skip_this_file()
+
+    def update_status_labels(self) -> None:
+        """Update the counts of tagged/untagged files in the dialog box, and also the
+        name of the file currently being edited.
+        """
+        if self.current_file:
+            self.current_file_name_label['text'] = f"Currently tagging: {self.current_file}"
+        self.completion_label['text'] = f"Tagged / Remaining: {self.num_already_tagged_files} / {len(self.files_to_tag)}"
+
+    def _populate_tags(self, tags: typing.List[str]) -> None:
+        """Put the tags from TAGS into SELF's tags pane's editable tags field.
+        """
+        if tags:
+            self.tags_pane.tags_field['text'] = shlex.join(tags)
+        else:
+            self.tags_pane.tags_field.delete(0, tk.END)
+
+    def _extract_tags(self) -> typing.List[str]:
+        """Extract the text from the tags field of SELF and turn it into a list of tags.
+        """
+        return shlex.split(self.tags_pane.tags_field.get())
+
+    def wrap_up(self) -> None:
+        """Do any finalization that needs to happen, then destroy the window.
+        """
+        self.parent_window.rebuild_list()
+        self.parent_window.subwindows['incremental tag'] = None
+        self.destroy()      # FIXME! Does anything else need to happen here?
+
+    @trap_and_report_errors
+    def _approve_current_tags(self) -> None:
+        """Apply the currently entered tags to the file currently being tagged.
+
+        If there are no tags, instead pretend that we'd hit the "Skip this file" button.
+        If there is no current reference to a file that's being tagged, just silently do
+        nothing.
+        """
+        if (self.current_file):
+            if self._extract_tags():        # Only treat this file as tagged if we've actually tagged it.
+                self.database_to_modify[self.current_file]['tags'] = self._extract_tags()
+                if self.current_file in self.files_to_tag:
+                    self.files_to_tag.remove(self.current_file)
+                self.database_to_modify[self.current_file]['incrementally tagged'] = True
+                self.num_already_tagged_files += 1
+                self.database_to_modify.write_data()
+            else:                           # Otherwise, if tags field is empty, act as if we're skipping this file.
+                self.skip_this_file()
+
+    def display_next_file(self) -> None:
+        """Set up the dialog box for the next file to be edited. This involves populating
+        self.current_file with the next file to be tagged, updating the stuff handled by
+        update_status_labels(), and populating the tagging field with any existing tags
+        for the new file. If there's already a current file, then we first need to apply
+        the tags in the tagging field to that file and mark that file as 'incrementally
+        tagged'.
+        """
+        self._approve_current_tags()
+        if self.files_to_tag:
+            self.current_file = self.files_to_tag[0]
+            self._populate_tags(self.database_to_modify[self.current_file]['tags'])
+            self.update_status_labels()
+        else:
+            self.wrap_up()
+        self.view_current_file_button_handler()
+
+    def skip_this_file(self) -> None:
+        """Do not modify the tags for this file. Ignore any data entry that has occurred.
+        Put it at the end of the list of files to be tagged, and move on to the next file,
+        setting up the dialog box for that file.
+        """
+        skipped_file = self.current_file
+        if skipped_file in self.files_to_tag:
+            self.files_to_tag.remove(skipped_file)
+        self.files_to_tag.append(skipped_file)
+        self.current_file = None
+        self.display_next_file()
+
+    def done_tagging(self) -> None:
+        """Confirm that the user is done tagging, then call the final wrap-up routines.
+        """
+        if (self._extract_tags()):
+            if not (confirm_prompt(f"Save changes to tags for {Path(self.current_file).name} and stop tagging?")):
+                return
+            self._approve_current_tags()
+        self.wrap_up()
+
+    def view_current_file_button_handler(self) -> None:
+        """Handle the 'view' button.
+        """
+        view_media([self.current_file])
+
+
+class TagsInDatabaseWindow(tk.Toplevel):
+    """A window that displays all of the tags in the current database
+    """
+    def __init__(self, database_to_display: mh.MetadataStore,
+                 parent_window: typing.Union[tk.Tk, tk.Toplevel], *pargs, **kwargs):
+        tk.Toplevel.__init__(self, *pargs, **kwargs)
+        self.parent_window = parent_window
+        self.title(f"Tags in {database_to_display.file_location.name}")
+        self.database_to_display = database_to_display
+        self.protocol("WM_DELETE_WINDOW", self.do_close)
+        self.make_widgets()
+
+    def do_close(self) -> None:
+        """Handle cleanup and destroy the window. Most notably, mark the 'tags in database'
+        window as None for the parent window.
+        """
+        self.parent_window.subwindows['tags in database'] = None
+        self.destroy()
+
+    def rebuild_tags_list(self) -> None:
+        """Rebuild the textual list of tags displayed in the window.
+        """
+        self.tags_text.delete("1.0", tk.END)
+        tags = sorted(self.database_to_display.all_tags, key=str.casefold)
+        for t in tags:
+            self.tags_text.insert(tk.END, t.strip() + '\n')
+
+    def make_widgets(self) -> None:
+        """Put together the widgets for the window.
+        """
+        self.refresh_button = tk.Button(self, text="Refresh", command=self.rebuild_tags_list)
+        self.refresh_button.pack(side=tk.BOTTOM)
+        self.vscrollbar = tk.Scrollbar(self)
+        self.vscrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        self.tags_text = tk.Text(self, width=60, height=15, wrap=tk.NONE, yscrollcommand=self.vscrollbar.set)
+        self.tags_text.pack(side=tk.TOP, expand=tk.YES, fill=tk.BOTH)
+        self.vscrollbar.config(command=self.tags_text.yview)
+        self.rebuild_tags_list()
+
+
+def get_incremental_tag_mode(which_store: mh.MetadataStore) -> typing.Iterable[typing.Union[str, Path]]:
+    """Presents the user with a dialog box asking the order in which they want to see
+    files listed as those files are being incrementally tagged. Returns a function
+    that sorts a list of those files.
+
+    The function must take a single parameter, a MetaDataStore; it must return a list of
+    items to be examined, sorted in whatever way it needs to be sorted.
+    """
+    options = get_data_from_user(data_needed={
+        'Video order': {
+            'kind': list,
+            'validator': None,
+            'initial': ['Alphabetic', 'Random', 'By file date'],
+        },
+        'Reverse order': {
+            'kind': bool,
+            'validator': None,
+            'initial': False,
+        }
+    })
+    if options['Video order'] == 'By file date':
+        ret = sorted([i for i in which_store], key=lambda item: which_store[item]['file_metadata']['st_mtime'])
+    elif options['Video order'] == "Alphabetic":
+        ret = sorted([i for i in which_store], key=lambda item: Path(item).resolve().name)
+    elif options['Video order'] == "Random":
+        ret = [i for i in which_store]
+        random.shuffle(ret)
+    else:
+        raise RuntimeError("user somehow selected invalid option from 'how to sort?' Listbox!")
+    if options['Reverse order']:
+        ret = ret[::-1]
+    return ret
+
+
+def do_tag_files(which_files: typing.Iterable[Path],
+                 which_database: mh.MetadataStore) -> typing.Union[typing.List[str], bool, None]:
+    """Assemble a dialog box to ask for tags that will be applied to each file in
+    WHICH_FILES. The tags are entered in a single text field, space-separated;
+    POSIX-shell-like quoting allows whitespace inside of tags.
+
+    If the user enters tags and clicks OK, returns a list of strings; these strings
+    are the tags that should be applied to each file.
+
+    If the user clicks Cancel, or leaves the field blank and clicks OK, returns
+    False. (The function *never* returns the boolean value True.)
+
+    If WHICH_FILES is empty, returns None, as a special case.
+    """
+    if not which_files:         # Passed an empty list? Silently do nothing.
+        return
+
+    tags_window = tk.Toplevel()
+    entered_tags = list()
+
+    def handle_OK():
+        """Handle the OK button: destroy the window and, if there have been any changes,
+        set the nonlocal EDIT_SUCCESSFUL flag so the new info can be integrated into the
+        database.
+        """
+        nonlocal entered_tags
+        entered_tags = shlex.split(tags_window.data_input_frame.tags_field.get().strip())
+        tags_window.destroy()
+
+    def handle_cancel():
+        """Handle window-closing events that don't constitute "successful editing that
+        results in changed information."
+        """
+        tags_window.destroy()
+
+    window_title = "Enter tags for "
+    if len(which_files) == 1:
+        window_title += f"{which_files[0].name}"
+    else:
+        window_title = f"these {len(which_files)} files"
+    tags_window.title(window_title)
+    tags_window.data_input_frame = FileTaggerPane(parent=tags_window)
+    tags_window.data_input_frame.pack(expand=tk.YES, fill=tk.BOTH)
+    tk.Button(tags_window, text="OK", command=handle_OK).pack(side=tk.RIGHT)
+    tk.Button(tags_window, text="Cancel", command=handle_cancel).pack(side=tk.RIGHT)
+    tags_window.bind('<Escape>', lambda e: handle_cancel())
+    tags_window.bind('<Return>', lambda e: handle_OK())
+    tags_window.lift()
+    tags_window.focus_set()
+    tags_window.grab_set()
+    tags_window.wait_window()
+
+    if entered_tags:                           # User entered valid data, then hit OK!
+        return entered_tags
+    else:                                       # User canceled!
+        return False
+
+
+class MainTreeview(FlexibleTreeview):
+    """A FlexibleTreeview customized to be the main display of the video list.
+    """
+    def delete_video(self, which_file: Path,
+                     suppress_write: bool = True) -> None:
+        """Delete the entry with NODE_ID as its ID from the database, permanently
+        (after confirming, if we are allowed to confirm).
+        """
+        delete_video(which_database=self.master.master.master.displayed_database,
+                     which_file=which_file, suppress_write=suppress_write)
+
+    @trap_and_report_errors
+    def handle_delete(self, suppress_write: bool = False) -> None:
+        """Handle the 'delete video' command by getting the ID of the currently
+        selected video and passing that off to self.delete_video().
+        """
+        for id in self.master.master.master.yield_current_selection():
+            self.delete_video(id, suppress_write=True)
+        self.master.master.master.rebuild_list()
+        if not suppress_write:
+            self.master.master.master.displayed_database.write_data()
+
+    def do_view_media(self) -> None:
+        """Just route the event to the parent's method.
+        """
+        view_media(self.master.master.master.entire_current_selection())
+
+    @trap_and_report_errors
+    def handle_rename(self) -> None:
+        """Ask for a new name for the selected file, then rename it, keeping track of
+        the file's old information under the new name.
+        """
+        for id in self.master.master.master.entire_current_selection():
+            rename_video(id, self._root().displayed_database)
+        self.master.master.master.rebuild_list()
+
+    @trap_and_report_errors
+    def handle_tag(self) -> None:
+        """Handle the 'Tag files ...' right-click command.
+
+        Currently, we should maybe scan all selected videos and pre-populate the
+        displayed entry field, but we don't. (#FIXME?)
+        """
+        sel = self.master.master.master.entire_current_selection()
+        tags = do_tag_files(sel)
+        if tags:
+            for f in sel:
+                for tag in [t.strip() for t in tags]:
+                    if tag not in self.master.master.master.displayed_database[f]['tags']:
+                        self.master.master.master.displayed_database[f]['tags'].append(tag)
+            self.master.master.master.rebuild_list()
+            self.master.master.master.displayed_database.write_data()
+
+    @trap_and_report_errors
+    def clear_tags(self) -> None:
+        """Handle the 'Remove tags ...' right-click command.
+        """
+        sel = self.master.master.master.entire_current_selection()
+        if confirm_prompt(f"Really clear tags from {len(sel)} file(s)?"):
+            for p in sel:
+                self.master.master.master.displayed_database[p]['tags'] = list()
+                self.master.master.master.displayed_database[p]['incrementally tagged'] = False
+            self.master.master.master.rebuild_list()
+
+    @trap_and_report_errors
+    def schedule_audio_removal(self) -> None:
+        """Schedule removal of audio from this video on the next processing run.
+        """
+        for f in self._root().yield_current_selection():
+            self._root().displayed_database.schedule_audio_removal(f, suppress_write=True)
+        self._root().displayed_database.write_data()
+
+    @trap_and_report_errors
+    def schedule_audio_downsampling(self) -> None:
+        """Schedule the downsampling of audio to prefs-specified maximums, to happen on the
+        next processing run.
+        """
+        for f in self.master.master.master.yield_current_selection():
+            schedule_audio_downsampling(self._root().displayed_database, f, suppress_write=True)
+        self._root().displayed_database.write_data()
+
+    @trap_and_report_errors
+    def schedule_video_resize(self) -> None:
+        """Schedule the resizing of the video for the next processing run, based on
+        settings configured in user preferences.
+        """
+        for f in self.master.master.master.yield_current_selection():
+            pass        #FIXME!
+        self.master.master.master.displayed_database.write_data()
+
+    @trap_and_report_errors
+    def schedule_video_rotation(self, how_much: int) -> None:
+        """Schedule a video rotation by HOW_MUCH degrees, with the same meaning and
+        constraints as in the underlying function it's passed to.
+        """
+        for f in self._root().yield_current_selection():
+            self._root().displayed_database.schedule_video_rotation(f, how_much=how_much, suppress_write=True)
+        self._root().displayed_database.write_data()
+
+    @trap_and_report_errors
+    def schedule_video_flip(self, horizontal: bool = False,
+                            vertical: bool = False) -> None:
+        """Schedule a horizontal and/or vertical flip of the video(s) selected for the
+        next processing run.
+        """
+        for f in self.master.master.master.yield_current_selection():
+            self.master.master.master.displayed_database.schedule_video_flip(f, horizontal=horizontal,
+                                                                             vertical=vertical, suppress_write=True)
+        self.master.master.master.displayed_database.write_data()
+
+    @trap_and_report_errors
+    def clear_scheduled_processing(self) -> None:
+        """Clear the scheduled processing plans for all selected files.
+        """
+        for f in self.master.master.yield_current_selection():
+            self.master.master.displayed_database.schedule_video_resize[f] = list()
+        self.master.master.displayed_database.write_data()
+
+    @trap_and_report_errors
+    def schedule_raw_ffmpeg_params(self) -> None:
+        """Wrapper for routine that adds free-entry parameters to the FFmpeg invocation on
+        the next processing run.
+        """
+        for f in self._root().yield_current_selection():
+            generic_add_ffmpeg_parameters(self._root().displayed_database, f)
+        self._root().displayed_database.write_data()
+
+    def make_popups(self) -> None:
+        """Make the popup menu that's held in reserve for right-clicks.
+        """
+        self.column_body_popup = tk.Menu(self, tearoff=False)
+        self.column_body_popup.add_command(label="Play video(s)", command=self.do_view_media)
+        self.column_body_popup.add_separator()
+        self.column_body_popup.add_command(label="Delete video(s) ...", command=self.handle_delete)
+        self.column_body_popup.add_command(label="Rename video(s) ...", command=self.handle_rename)
+        self.column_body_popup.add_separator()
+        self.column_body_popup.add_command(label="Tag video(s) ...", command=self.handle_tag)
+        self.column_body_popup.add_command(label="Clear tags ...", command=self.clear_tags)
+
+        menu_schedule = tk.Menu(self.column_body_popup, tearoff=pref('allow-tearoffs'))
+        self.column_body_popup.add_cascade(menu=menu_schedule, label="Schedule processing")
+        menu_schedule.add_command(label="Schedule audio removal ...", command=self.schedule_audio_removal)
+        menu_schedule.add_command(label="Schedule audio downsampling ...", command=self.schedule_audio_downsampling)
+        menu_schedule.add_command(label="Schedule video resize ...", command=self.schedule_video_resize)
+
+        menu_resize = tk.Menu(menu_schedule, tearoff=pref('allow-tearoffs'))
+        menu_schedule.add_cascade(menu=menu_resize, label="Rotate and flip")
+        menu_resize.add_command(label=" 90° clockwise", command=lambda: self.schedule_video_rotation(how_much=90))
+        menu_resize.add_command(label="180° clockwise", command=lambda: self.schedule_video_rotation(how_much=180))
+        menu_resize.add_command(label="270° clockwise", command=lambda: self.schedule_video_rotation(how_much=270))
+        menu_resize.add_separator()
+        menu_resize.add_command(label="Flip horizontally", command=lambda: self.schedule_video_flip(horizontal=True, vertical=False))
+        menu_resize.add_command(label="Flip vertically", command=lambda: self.schedule_video_flip(horizontal=False, vertical=True))
+        menu_resize.add_separator()
+        menu_resize.add_command(label="Add raw FFmpeg parameters ...", command=self.schedule_raw_ffmpeg_params)
+        self.column_body_popup.add_separator()
+
+        self.column_body_popup.add_command(label="Clear scheduled processing ...", command=self.clear_scheduled_processing)
+        self.column_body_popup.bind("<FocusOut>", lambda *args: self.column_body_popup.unpost())
+        FlexibleTreeview.make_popups(self)
+
+    def popup(self, event: tk.Event):
+        """Pop up the popup menu.
+        """
+        region = self.identify("region", event.x, event.y)
+        if region == "heading":
+            FlexibleTreeview.popup(self, event)     # headings are handled by the superclass!
+        else:
+            self.column_body_popup.post(event.x_root, event.y_root)
+            self.column_body_popup.focus_set()
+
+    def filter(self, filter_proc: typing.Optional[typing.Callable] = None):
+        """Override the superclass's method: we inherit, then update the status bar after
+        filtering is done.
+        """
+        if not self.master.master.master.displayed_database:        # If we're not yet displaying a database, nothing needs to be filtered.
+            return
+        FlexibleTreeview.filter(self, filter_proc)
+
+        s, p = len(self.get_children()), len(self.master.master.master.displayed_database)
+        if s < p:
+            self.master.master.master.status_bar.set_text("Showing {} of {} media in this database".format(s, p), immediate=True)
+        else:
+            self.master.master.master.status_bar.set_text("Showing {} media in this database".format(s), immediate=True)
+
+
+class VideoFilter(tk.Frame):
+    """A filter box for the top of the database window, to help find items quickly.
+    """
+    def __init__(self,
+                 parent: tk.Frame,
+                 *pargs, **kwargs):
+        tk.Frame.__init__(self, parent, *pargs, **kwargs)
+        self.config(background="#eee")
+        self.make_widgets()
+
+    def _list_filter(self, what_filter: str, id: str) -> bool:
+        """Loosely matches the items in the MainTreeView against the string WHAT_FILTER.
+        More specifically, WHAT_FILTER matches an item with ID if WHAT_FILTER case-
+        insensitively and without considering diacritics appears in the name of that
+        item, or if that string appears in a tag attached to that item. If it matches,
+        then _list_filter() returns FALSE, meaning that the item *should not be
+        filtered out* (because it matches); otherwise, it returns True, indicating that
+        the item *should be filtered out* (because it does not match). This is perhaps
+        counterintuitive: it is the boolean inverse of the question "should this item
+        be in the list?"
+        """
+        assert id in self.master.master.displayed_database
+        comparator = utils.default_sort(what_filter).strip()
+        if comparator in id:
+            return False
+        for t in self.master.master.displayed_database[id]['tags']:
+            if comparator in utils.default_sort(t).strip():
+                return False
+        return True
+
+    def handle_entry_change(self, event: tk.Event) -> None:
+        """Handle the keystroke event inside the VideoFilter's entry field by displaying
+        a newly filtered list of videos.
+        """
+        # First: avoid re-filtering a full list to full based on an empty filter.
+        scroller = self.master.master.video_list.scroller.the_list
+        if not self.entry_text.get().strip():   # if the text field is empty ...
+            if not scroller.filtered:           # and the list of entries that have been filtered out is also empty ...
+                return                          # we need not do anything.
+
+        try:
+            old_sel = scroller.selection()
+        except (IndexError,):
+            old_sel = None
+
+        if self.entry_text.get().strip():
+            scroller.filter(filter_proc=lambda item: self._list_filter(self.entry_text.get().strip(), item))
+        else:
+            scroller.filter(None)
+
+        if old_sel and (old_sel in scroller.get_children()):
+            scroller.selection_set(old_sel)
+            scroller.see(old_sel)
+
+    def clear_filter(self, event: tk.Event) -> None:
+        """Handle events (e.g., the Esc key) that clear the quick filter list by clearing
+        the quick filter.
+        """
+        self.entry_text.delete(0, 'end')
+        self.handle_entry_change(event)
+
+    def make_widgets(self):
+        self.filter_label = tk.Label(self, text="Quick filter: ")
+        self.filter_label.pack(side=tk.LEFT, expand=tk.NO)
+        self.entry_text = tk.Entry(self)
+        self.entry_text.pack(side=tk.RIGHT, expand=tk.YES, fill=tk.X)
+        self.entry_text.bind('<Key>', func=lambda e: self.after(500, self.handle_entry_change, e))
+        self.entry_text.bind('<Escape>', func=lambda e: self.after(500, self.clear_filter, e))
+        self.pack(side=tk.TOP, expand=tk.NO, fill=tk.X)
+
+
+class VideoScroller(tk.Frame):
+    """A Frame that implements the list of known media known in the currently displayed
+    database. It includes references to the Treeview and Scrollbar widgets that it
+    initializes.
+    """
+    def __init__(self, parent=None, *pargs, **kwargs):
+        """Create the Frame, then populate it with subordinate widgets."""
+        tk.Frame.__init__(self, parent, *pargs, **kwargs)
+        self.config(height=8, width=60, background="white")
+        self.make_widgets()
+        self.pack(side=tk.BOTTOM, expand=tk.YES, fill=tk.BOTH)
+
+    def re_sort_list(self, new_sort=None) -> None:
+        """Method that re-sorts the VideoList.
+
+        This just delegates the call to the list widget's own method for handling this
+        action, and it's always safe to just call the lower-level function directly
+        instead. See that docstring for an explanation of the NEW_SORT tuple.
+        """
+        self.the_list.re_sort_list(new_sort=new_sort)
+
+    def view_media(self, event: tk.Event) -> None:
+        """Handle a double-click on an item in the Treeview by identifying which media
+        file is being double-clicked, then opening it in the configured external editor.
+        """
+        if not event:
+            return
+
+        region = self.the_list.identify("region", event.x, event.y)
+        if region == "heading":                 # Double-clicking on a column heading should do nothing but sort twice.
+            return
+        try:
+            view_media(self.master.master.entire_current_selection())
+        except (IndexError,):                                   # nothing selected? nothing to do.
+            pass
+
+    def make_widgets(self) -> None:
+        """Handle widget creation for the VideoScroller. Creates a Treeview and a
+        Scrollbar that's linked to it.
+        """
+        the_list = MainTreeview(self)
+        the_list['show'] = 'headings'
+
+        sbar = tk.Scrollbar(self)
+        sbar.config(command=the_list.yview)
+        the_list.config(yscrollcommand=sbar.set)
+        sbar.pack(side=tk.RIGHT, fill=tk.Y)
+        sbar = tk.Scrollbar(self, orient='horizontal')
+        sbar.config(command=the_list.xview)
+        the_list.config(xscrollcommand=sbar.set)
+        sbar.pack(side=tk.BOTTOM, fill=tk.X)
+        the_list.pack(side=tk.LEFT, expand=tk.YES, fill=tk.BOTH)
+        the_list.bind('<Double-1>', self.view_media)
+        the_list.bind('<Return>', self.view_media)
+        self.the_list = the_list
+
+    def do_delete(self) -> None:
+        """Pass this on to the embedded widget that handles it.
+        """
+        self.the_list.handle_delete()
+
+    def empty_list(self) -> None:
+        """Empty the underlying Treeview, probably before rebuilding it.
+        """
+        self.the_list.filter(None)
+        self.the_list.filtered = list()
+        self.the_list.columns = tuple()
+        self.the_list.config(displaycolumns=tuple())
+        self.the_list.delete(*self.the_list.get_children())
+
+    def rebuild_list(self) -> None:
+        """Rebuild the list, based on the contents of the global data store in
+        dt.Node._all_nodes.
+
+        # FIXME: preserve the current selection.
+        """
+        self.empty_list()
+
+        columns = ['Name', 'Duration', 'Tags', 'Last Modified', 'File Size', 'Location']      # FIXME: mo' columns, mo' info
+        columns.sort(key=lambda k: pref('column-weights')[k] if k in pref('column-weights') else 0)
+
+        self.the_list.configure(columns=columns)
+
+        display_cols = [c for c in columns if c not in pref('hidden-columns')]
+        self.the_list['displaycolumns'] = display_cols
+
+        for col in columns:
+            self.the_list.column(col, anchor="w", stretch=True)
+            self.the_list.heading(col, text=col, command=lambda _col=col: self.the_list.sort_by_column(_col))
+
+        for key, value in self.master.master.displayed_database.items():
+            item_values = [Path(key).name,]
+            try:
+                item_values.append(str(self.master.master.displayed_database[key]['movie_metadata']['length']).strip())
+            except(KeyError,):
+                item_values.append('')
+            except(Exception,) as errrr:
+                pass
+            if 'tags' in value:
+                item_values.append(', '.join(value['tags']))
+            else:
+                item_values.append('')
+            try:                        # file last modified time
+                item_values.append(str(datetime.datetime.fromtimestamp(value['file_metadata']['st_mtime'])))
+            except Exception as errrr:
+                item_values.append('')
+            try:                        # file size
+                item_values.append(str(value['file_metadata']['cache_size']))
+            except Exception as errrr:
+                item_values.append('')
+            item_values.append(str(Path(key).parent) + os.path.sep)         # Add the file location.
+            self.the_list.insert('', 'end', iid=key, text=str(value), values=item_values)
+
+        self.re_sort_list()
+
+
+class VideoList(tk.Frame):
+    """A Frame that handles the interaction between a Treeview and a Scrollbar.
+    """
+    def __init__(self, parent: tk.Frame, *pargs, **kwargs):
+        """Create the new VideoList, pack it, and create its subordinate widgets.
+        """
+        tk.Frame.__init__(self, parent, *pargs, **kwargs)
+        self.pack(side=tk.RIGHT, expand=tk.YES, fill=tk.BOTH)
+        self.make_widgets()
+
+    def make_widgets(self) -> None:
+        """Create a subordinate Frame that handles the data display, and a subordinate
+        Frame that allows the display to be filtered.
+        """
+        self.entry_filter = VideoFilter(self)
+        self.scroller = VideoScroller(self)
+
+    def do_view_media(self) -> None:
+        """Route a request to view the selected media to the embedded scroller.
+        """
+        self.scroller.view_media()
+
+    def re_sort_list(self, new_sort=None) -> None:
+        """Method that re-sorts the VideoList.
+
+        This just delegates the call to the list widget's own method for handling this
+        action, and it's always safe to just call the lower-level function directly
+        instead. See that docstring for an explanation of the NEW_SORT tuple.
+        """
+        self.scroller.re_sort_list(new_sort=new_sort)
+
+    def empty_list(self) -> None:
+        """Empty the VideoList's data by emptying its underlying Treeview. Called when
+        creating a new database, and before loading an existing database.
+        """
+        self.scroller.empty_list()
+
+    def rebuild_list(self) -> None:
+        """Rebuild the list. Just delegates to the specific widget's function.
+        """
+        self.scroller.rebuild_list()
+
+    def do_delete(self):
+        """Pass this on to the embedded widget that handles it.
+        """
+        self.scroller.do_delete()
+
+
+class StatusBar(tk.Label):
+    def __init__(self, parent, *pargs, **kwargs):
+        tk.Label.__init__(self, parent, *pargs, **kwargs, anchor='w', relief=tk.SUNKEN)
+        self.config(font=pref('statusbar-font'))
+        self.receptive = True
+        self.message_queue = collections.deque(['no file open'])
+        self.rotate_text_queue()
+
+    def rotate_text_queue(self) -> None:
+        """If there's any text waiting to be displayed in the status bar, display the next
+        bit of text and schedule the next rotation. If there's no text waiting to be
+        displayed, leave any existing text where it is.
+        """
+        if len(self.message_queue) == 0:
+            self.receptive = True
+            return
+        self.config(text=self.message_queue.popleft())
+        self.receptive = False
+        self.after(1000 * int(pref('statusbar-delay')), self.rotate_text_queue)
+
+    def set_text(self, what_text: str,
+                 immediate: bool = False) -> None:
+        """Set the text in the window's status bar to WHAT_TEXT. If IMMEDIATE is True,
+        the text is displayed immediately, pre-empting any other messages that are
+        waiting to be displayed, and emptying the queue of waiting status messages;
+        otherwise, it is queued, and will roll in when other messages have cycled
+        through already.
+        """
+        if immediate:
+            self.config(text='')
+            self.message_queue.clear()
+            self.receptive = True
+        self.message_queue.append(what_text)
+        if self.receptive:
+            self.rotate_text_queue()
+        self.update_idletasks()
+
+    def set_default_text(self, immediate=False) -> None:
+        """Set the status bar text to its default value."""
+        text = '%s media files in this database.' % (len(self.master.displayed_database) if self.master.displayed_database else "No")
+        self.set_text(text, immediate=immediate)
+
+    def queue_default_text(self) -> None:
+        """Convenience function: more self-documenting code.
+        """
+        self.set_default_text(False)
+
+
+class MainWindow(tk.Tk):
+    """A top-level window that displays a MetadataStore object.
+    """
+    def __init__(self, *pargs, **kwargs):
+        tk.Tk.__init__(self, *pargs, **kwargs)
+        self.minsize(150, 100)          # FIXME: is this good enough?
+        self.wm_geometry(pref('window-geometry'))
+        self.displayed_database = None  # Or a references to a MetadataStore.
+        self.dirty = False              # True if unsaved changes have been made.
+        self.subwindows = {'incremental tag': None, 'tags in database': None}
+        self.set_title()
+        self.make_top_level_menu()
+        self.status_bar = StatusBar(self)
+        self.status_bar.pack(side=tk.BOTTOM, fill=tk.X)
+        self.video_list = VideoList(self)
+        self.video_list.bind_all("<Delete>", self.video_list.do_delete)
+        self.video_list.pack(side=tk.BOTTOM, expand=tk.YES, fill=tk.BOTH)
+        self.protocol("WM_DELETE_WINDOW", self.quit)
+
+    def _destroy_subwindows(self) -> None:
+        """Destroy any sub-windows for the MainWindow, in preparation for opening a new
+        file.
+        """
+        for w in self.subwindows:
+            if self.subwindows[w]:
+                self.subwindows[w].destroy()
+                self.subswindows[w] = None
+
+    def yield_current_selection(self) -> typing.Generator[Path, None, None]:
+        """Generator function that yields index-IDs for the currently selected rows in
+        SELF's scrolling listbox.
+        """
+        for ret in self.video_list.scroller.the_list.selection():
+            yield Path(ret)
+
+    def entire_current_selection(self) -> typing.List[Path]:
+        """Returns a list of all index-IDs for the currently selected rows in a main
+        window's scrolling listbox. This is the same as yield_current_selection(), above,
+        except that it returns a list of all IDs all at once instead of yielding them one
+        by one.
+        """
+        return list(self.yield_current_selection())
+
+    def re_sort_list(self, new_sort=None) -> None:
+        """Method that re-sorts the VideoList. NEW_SORT is a new sort type, as explained
+        in the underlying list object's method docstring.
+
+        This just delegates the call to the list widget's own method for handling this
+        action, and it's always safe to just call the lower-level function directly
+        instead.
+        """
+        self.video_list.re_sort_list(new_sort=new_sort)
+
+    def rebuild_list(self) -> None:
+        """Rebuilds the main Video-displaying list in the window. Just a convenience
+        function to make this visible from the level of the main application window:
+        it delegates to the lower-level underlying list object.
+        """
+        self.video_list.rebuild_list()
+
+    def set_title(self) -> None:
+        """Set the window title based on document title and whether the current data needs
+        to be saved.
+        """
+        title = "* " if (self.dirty) else ""
+        title += ((self.displayed_database.file_location.name + " ﹘ " ) if (self.displayed_database and self.displayed_database.file_location) else "")
+        title += "{} ({})".format(utils.__progname__, utils.__version__)
+        self.title(title)
+
+    def tarnish(self) -> None:
+        """Mark the window's data as having changed in a way that requires saving.
+        """
+        if not self.dirty:
+            self.dirty = True
+            self.set_title()
+
+    def untarnish(self) -> None:
+        """Mark the window's data as being "clean", in the sense of not needing to be saved.
+        """
+        if self.dirty:
+            self.dirty = False
+            self.set_title()
+
+    def update_GUI_prefs(self) -> None:
+        """Handle updates to volatile UI preferences, like window position; then save the
+        current user preferences to whatever prefs file is appropriate.
+        """
+        utils.prefs['window-geometry'] = self.wm_geometry()
+        utils.prefs.save_preferences()
+
+    def confirm_close(self) -> bool:
+        """Confirm that unsaved data should be dumped before a close-type operation (e.g.,
+        before loading a new file, or creating a new database). Returns True if the
+        operation causing the close should continue, i.e. if the user agrees to save,
+        or chooses to discard changes; it returns False if the user chooses to cancel
+        the operation.
+        """
+        try:
+            filename = self.displayed_database.file_location.name or "{untitled file}"
+        except (AttributeError,):
+            filename = "{untitled file}"
+        ans = Dialog(self, title="Dischard changes?",
+                     text="Save changes to {} before closing?".format(filename),
+                     bitmap='questhead',
+                     default=0,
+                     strings=('Save', 'Discard', 'Cancel'))
+        if ans.num == 0:
+            self.do_save()
+            return True
+        elif ans.num == 1:
+            self.status_bar.set_text('Changes discarded.', immediate=True)
+            return True
+        elif ans.num == 2:
+            self.status_bar.set_text('Canceled.', immediate=True)
+            return False
+
+    def quit(self, event=None) -> None:
+        """Handle the QUIT event by overriding the superclass's .quit() method to do some
+        processing. Checks to see if we need to save. Saves any changed preferences,
+        then inherits from the superclass to destroy the application.
+        """
+        if self.dirty and not self.confirm_close():
+            return
+        self.update_GUI_prefs()
+        try:
+            self.displayed_database.writer.join()
+        except (AttributeError,):           # If displayed_database.writer is None, or becomes None, never mind: we don't need to wait for the writer to finish.
+            pass
+        tk.Tk.quit(self)
+
+    def do_quit(self, *pargs) -> None:
+        """Friendly interface to the Tkinter .quit() method for nomenclatural consistency.
+        """
+        self.quit(*pargs)
+
+    @trap_and_report_errors
+    def do_new(self, event = None) -> None:
+        """Handle the File/New command by closing the current document (saving first if
+        necessary), emptying the displayed list, and resetting file-based information
+        about the current save file.
+        """
+        if self.dirty and not self.confirm_close():        # Unsaved data? check with user first to see if we want to proceed!
+            return
+        loc = filedialog.askdirectory()
+        if not loc:
+            return
+        self.displayed_database = mh.MetadataStore(file_location=Path(loc), ignore_existing_and_overwrite=True)
+        options = get_data_from_user({
+            'Search subdirectories': {'kind': bool, 'validator': None, 'initial': False},
+            'Include video files': {'kind': bool, 'validator': None, 'initial': True},
+            'Include audio files': {'kind': bool, 'validator': None, 'initial': False},
+            'Include other files': {'kind': bool, 'validator': None, 'initial': False},},
+            window_title="Add files to new database")
+        if options:
+            recurse = options['Search subdirectories']
+            self.displayed_database.settings['include video'] = options['Include video files']
+            self.displayed_database.settings['include audio'] = options['Include audio files']
+            self.displayed_database.settings['include others'] = options['Include other files']
+            self.displayed_database.populate_all_data(Path(loc), recurse=recurse,
+                                                      include_video_files=self.displayed_database.settings['include video'],
+                                                      include_audio_files=self.displayed_database.settings['include audio'],
+                                                      include_other_files=self.displayed_database.settings['include others'])
+            self.displayed_database.write_data()
+        self.video_list.rebuild_list()
+        self.set_title()
+        self.untarnish()
+        self.status_bar.set_text('New empty file created.', immediate=True)
+
+    @trap_and_report_errors
+    def do_save(self, event=None) -> None:
+        """Handle the File/Save command (and other pathways that do the same thing) by
+        writing the database to disk. Unlike very early versions, this
+        """
+        if not self.displayed_database:
+            self._save_as()           # We'll wind up back here after the file dialog ...
+            return                      # ... so by the time that call returns, we will have already saved.
+        try:
+            self.displayed_database.write_data()
+            self.untarnish()
+            self.status_bar.set_text('Saved.', immediate=False)
+            self.update_GUI_prefs()
+        except (Exception,) as errrr:
+            error_message_box("Unable to save file!", errrr)
+
+    def _save_as(self) -> None:
+        """Handle the File/Save As command by asking the user where to save the
+        currently displayed data, setting the relevant attributes in the object's
+        instance to point to data-storage parameters, then issuing a do_save() call.
+
+        Note that there is currently no GUI interface directly to this function: there
+        should be no direct File/Save As ... command, because moving the MetadataStore
+        to a new location requires a full File / Move ... operation.
+        """
+        filename = filedialog.asksaveasfilename()
+        if filename:
+            self.displayed_database.file_location = Path(filename)
+            self.dirty = True
+            self.do_save()
+            self.set_title()
+        else:
+            self.status_bar.set_text('Canceled.', immediate=True)
+
+    @trap_and_report_errors
+    def do_open(self, *event) -> None:
+        """Handle the File/Open command by choosing a new file and opening it.
+        """
+        if self.dirty and not self.confirm_close():
+            return                                  # Unsaved data? check with user first to see if we want to proceed!
+        filename = filedialog.askopenfilename()
+        if filename:
+            self._destroy_subwindows()              # Destroy any existing subwindows for the previous document.
+            self._load_file(Path(filename))
+
+    def _load_file(self, which_file: Path) -> None:
+        """Load WHICH_FILE into the main window and rebuild the main window list.
+        """
+        assert isinstance(which_file, Path)
+        try:
+            old_size = self.wm_geometry()
+            self.video_list.empty_list()
+            self.video_list.entry_filter.entry_text.delete(0, 'end')
+            self.displayed_database = mh.MetadataStore(file_location=which_file)
+            self.video_list.rebuild_list()
+            self.wm_geometry(old_size)
+            self.untarnish()
+            self.status_bar.set_text('File opened. %d media files in this database.' % len(self.displayed_database), immediate=False)
+            self.set_title()
+        except (BaseException,) as errrr:
+            error_message_box("Unable to open file!", errrr)
+
+    @only_if_DB_loaded
+    @trap_and_report_errors
+    def do_revert(self) -> None:
+        """Handle the Revert command."""
+        if confirm_prompt("Discard all changes and revert to saved version?"):
+            self._load_file(self.displayed_database.file_location)
+
+    @only_if_DB_loaded
+    @trap_and_report_errors
+    def edit_database_info(self, event=None) -> None:
+        """Display a "database info" informative box.
+        """
+        not_implemented_GUI()       # FIXME!
+
+    @only_if_DB_loaded
+    @trap_and_report_errors
+    def do_move_database(self) -> None:
+        """Relocate the database to a new location, adjusting the internal references
+        to external files to match their new relative location.
+        """
+        not_implemented_GUI()       # FIXME!
+
+    @only_if_DB_loaded
+    @trap_and_report_errors
+    def do_recontainerize_deprecated(self) -> None:
+        """Schedule recontainerization of all files in "deprecated" formats, a decision
+        made by looking at the 'deprecated_containers' prefs key.
+        """
+        redirected_gui_func(processing.schedule_deprecated_recontainerizing, self.displayed_database)
+
+    @only_if_DB_loaded
+    @trap_and_report_errors
+    def do_schedule_large_downsizing(self) -> None:
+        """Schedule resizing of known videos that exceed the prefs-configured maximum
+        size.
+        """
+        redirected_gui_func(processing.schedule_large_downsizing, self.displayed_database)
+
+    @only_if_DB_loaded
+    @trap_and_report_errors
+    def do_schedule_hi_bitrate_downsizing(self) -> None:
+        """Schedule re-encoding of "high bitrate" videos, a determination made based on
+        the Kush-gauge characteristics defined in the preferences.
+        """
+        redirected_gui_func(processing.schedule_hi_bitrate_downsizing, self.displayed_database)
+
+    @only_if_DB_loaded
+    @trap_and_report_errors
+    def do_schedule_spurious_stream_elimination(self) -> None:
+        """Find videos with more streams than expected and check with the user to see which
+        streams to keep when the next processing run happens.
+        """
+        redirected_gui_func(processing.schedule_spurious_stream_elimination, self.displayed_database)
+
+    @only_if_DB_loaded
+    @trap_and_report_errors
+    def do_incremental_tag(self) -> None:
+        """Display the Incremental Tagging window: create one if there isn't yet one, or
+        bring the existing one to the top, if there is an exisint one.
+        """
+        if self.subwindows['incremental tag']:
+            self.subwindows['incremental tag'].lift()
+        else:
+            files_to_tag = get_incremental_tag_mode(self.displayed_database)
+            pruned_files = [f for f in files_to_tag if ('incrementally tagged' not in self.displayed_database[f]) or (not self.displayed_database[f]['incrementally tagged'])]
+            self.subwindows['incremental tag'] = MultiFileTaggingWindow(files_to_tag=pruned_files,
+                                                                        database_to_modify=self.displayed_database,
+                                                                        num_already_tagged_files=len(files_to_tag) - len(pruned_files),
+                                                                        parent_window=self)
+
+    @only_if_DB_loaded
+    @trap_and_report_errors
+    def display_tags_window(self) -> None:
+        """Display the "tags in database" window, creating a new one if it doesn't exist,
+        or lifting it to the top of the window list if it does.
+        """
+        if self.subwindows['tags in database']:
+            self.subwindows['tags in database'].lift()
+        else:
+            self.subwindows['tags in database'] = TagsInDatabaseWindow(self.displayed_database, self)
+
+    @only_if_DB_loaded
+    @trap_and_report_errors
+    def do_clear_processing_queue(self) -> None:
+        """Clear the processing queue, so that we no longer have any plans to process any
+        videos.
+        """
+        if confirm_prompt("Are you sure you want to empty the processing queue and forget all plans to reprocess videos?", "Really Empty Queue?"):
+            self.displayed_database.empty_processing_queue(confirm=True)
+            self.status_bar.set_text("Processing queue emptied.", immediate=True)
+            self.status_bar.queue_default_text()
+
+    @only_if_DB_loaded
+    @trap_and_report_errors
+    def do_process_videos(self) -> None:
+        """Go ahead and start the video-processing process.
+        """
+        redirected_gui_func(self.displayed_database.process_videos)
+        self.status_bar.set_text("All videos processed!", immediate=True)
+        self.rebuild_list()
+        self.status_bar.queue_default_text()
+
+    @only_if_DB_loaded
+    @trap_and_report_errors
+    def do_scan_for_new_files(self) -> None:
+        """Go ahead and scan known directories to see if new files have appeared. Also
+        remove any files in the database that are beneath any ignore directories.
+        """
+        oldlen = len(self.displayed_database)
+        redirected_gui_func(self.displayed_database.scan_for_new_files)
+        self.rebuild_list()
+        self.status_bar.set_text("Added %d files!" % (len(self.displayed_database) - oldlen), immediate=True)
+        self.status_bar.queue_default_text()
+
+    @only_if_DB_loaded
+    @trap_and_report_errors
+    def do_prune_missing_files(self) -> None:
+        """Go ahead and prune files that have disappeared from the database. Also remove
+        files in the database that are beneath any ignore directories.
+        """
+        oldlen = len(self.displayed_database)
+        redirected_gui_func(self.displayed_database.prune_missing_files)
+        self.rebuild_list()
+        self.status_bar.set_text("Pruned %d entries!" % (oldlen - len(self.displayed_database)), immediate=True)
+        self.status_bar.queue_default_text()
+
+    @only_if_DB_loaded
+    @trap_and_report_errors
+    def do_add_ignore_directory(self) -> None:
+        """Add a directory to the "directories to ignore" list for this database.
+        """
+        dir = filedialog.askdirectory()
+        if not dir:
+            return
+        dir = Path(dir)
+        if not (dir.exists() and dir.is_dir()):
+            return
+        dir = dir.resolve()
+        if dir not in self.displayed_database.settings['skipped_dirs']:
+            self.displayed_database.settings['skipped_dirs'].append(dir)
+        self.displayed_database.prune_missing_files()
+        self.displayed_database.write_data()
+        self.status_bar.set_text(f"Added {dir} to list of directories to ignore")
+        self.status_bar.queue_default_text()
+
+    @only_if_DB_loaded
+    @trap_and_report_errors
+    def do_edit_ignore_directories(self) -> None:
+        """View the list of "directories to ignore" for this database.
+        """
+        if not self.displayed_database.settings['skipped_dirs']:
+            assert False, "There are no directories currently in the ignore list!"
+            return
+        directories = {str(Path(p).resolve()): {'kind': bool, 'validator': None, 'initial': True} for p in sorted(self.displayed_database.settings['skipped_dirs'])}
+        validated_dirs = get_data_from_user(directories, 'View/Edit Ignore Directories')
+        if validated_dirs:
+            self.displayed_database.settings['skipped_dirs'] = [key for key in validated_dirs if validated_dirs[key]]
+        self.displayed_database.write_data()
+
+    @only_if_DB_loaded
+    @trap_and_report_errors
+    def do_scan_new_directory(self) -> None:
+        """Ask the user for a directory to scan recursively for files, then scan it
+        recursively, adding files found to the database
+        """
+        dir = filedialog.askdirectory()
+        if dir:
+            oldlen = len(self.displayed_database)
+            redirected_gui_func(self.displayed_database.populate_all_data, Path(dir))
+            self.rebuild_list()
+            self.status_bar.set_text("Added %d files!" % (len(self.displayed_database) - oldlen))
+            self.status_bar.queue_default_text()
+
+    @only_if_DB_loaded
+    @trap_and_report_errors
+    def do_export_JSON(self) -> None:
+        """Export the database in JSON format.
+        """
+        file_to_save = filedialog.asksaveasfilename()
+        if file_to_save:
+            self.displayed_database.export_metadata(Path(file_to_save))
+            self.status_bar.set_text("Exported database to %s" % file_to_save)
+            self.status_bar.queue_default_text()
+
+    @only_if_DB_loaded
+    @trap_and_report_errors
+    def do_merge_exported_JSON(self) -> None:
+        """Merge an exported JSON file into the database.
+        """
+        file_to_merge = filedialog.askopenfilename()
+        if file_to_merge:
+            oldlen = len(self.displayed_database)
+            self.displayed_database.import_metadata(Path(file_to_merge))
+            self.status_bar.set_text("Added %d files by merging %s" % (len(self.displayed_database) - oldlen, file_to_merge))
+            self.status_bar.queue_default_text()
+
+    def make_top_level_menu(self) -> None:
+        """Set up the top-level menus, linking them to callback handlers.
+
+        #FIXME: we need to handle platform-specific menus better: https://tkdocs.com/tutorial/menus.html#platformmenus
+        """
+        top_level_menu = tk.Menu(self)
+        self.config(menu=top_level_menu)
+
+        file_menu = tk.Menu(top_level_menu, tearoff=pref('allow-tearoffs'))
+        file_menu.add_command(label="New", command=self.do_new, accelerator="Ctrl+N")
+        file_menu.bind_all("<Control-n>", self.do_new)
+        file_menu.add_command(label="Open...", command=self.do_open, accelerator="Ctrl+O")
+        file_menu.bind_all("<Control-o>", self.do_open)
+        file_menu.add_command(label="Save", command=self.do_save, accelerator="Ctrl+S")
+        file_menu.bind_all("<Control-s>", self.do_save)
+        file_menu.add_separator()
+        file_menu.add_command(label="Revert", command=self.do_revert)
+        file_menu.add_command(label="Export metadata as JSON ...", command=self.do_export_JSON)
+        file_menu.add_command(label="Merge exported metadata ...", command=self.do_merge_exported_JSON)
+        file_menu.add_separator()
+        file_menu.add_command(label="Re-scan known directories for new files ...", command=self.do_scan_for_new_files)
+        file_menu.add_command(label="Prune metadata from missing files ...", command=self.do_prune_missing_files)
+        file_menu.add_separator()
+
+        tracked_dirs_menu = tk.Menu(top_level_menu, tearoff=pref('allow-tearoffs'))
+        tracked_dirs_menu.add_command(label="Track new directory, adding files ...", command=self.do_scan_new_directory)
+        tracked_dirs_menu.add_separator()
+        tracked_dirs_menu.add_command(label="Add new ignore directory ...", command=self.do_add_ignore_directory)
+        tracked_dirs_menu.add_command(label="View/remove ignore directories ...", command=self.do_edit_ignore_directories)
+        file_menu.add_cascade(label="Track/ignore directories ...", menu=tracked_dirs_menu)
+        file_menu.add_separator()
+
+        file_menu.add_command(label="Move database ...", command=self.do_move_database)
+
+        file_menu.add_command(label='Database info ...', command=self.edit_database_info, accelerator='Ctrl+I')
+        file_menu.bind_all('<Control-i>', self.edit_database_info)
+        file_menu.add_separator()
+        file_menu.add_command(label="Quit", command=self.do_quit, accelerator="Ctrl+Q")
+        file_menu.bind_all("<Control-q>", self.do_quit)
+        top_level_menu.add_cascade(label="File", menu=file_menu)
+
+        edit_menu = tk.Menu(top_level_menu, tearoff=pref('allow-tearoffs'))
+        edit_menu.add_command(label="Cut", command=not_implemented_GUI)
+        edit_menu.add_command(label="Copy", command=not_implemented_GUI)
+        edit_menu.add_command(label="Paste", command=not_implemented_GUI)
+        edit_menu.add_separator()
+        edit_menu.add_command(label="Preferences ...", command=not_implemented_GUI)    # FIXME: macOS handling?
+        top_level_menu.add_cascade(label="Edit", menu=edit_menu)
+
+        tracked_dirs_menu = tk.Menu(top_level_menu, tearoff=pref('allow-tearoffs'))
+        tracked_dirs_menu.add_command(label="Process scheduled files", command=self.do_process_videos)
+        tracked_dirs_menu.add_command(label="Show processing queue ...", command=not_implemented_GUI)
+        tracked_dirs_menu.add_command(label="Clear processing queue...", command=self.do_clear_processing_queue)
+        tracked_dirs_menu.add_separator()
+        tracked_dirs_menu.add_command(label="Re-containerize deprecated formats ...", command=self.do_recontainerize_deprecated)
+        tracked_dirs_menu.add_command(label="Schedule large-size downsizing ...", command=self.do_schedule_large_downsizing)
+        tracked_dirs_menu.add_command(label="Schedule high-bitrate downsizing ...", command=self.do_schedule_hi_bitrate_downsizing)
+        tracked_dirs_menu.add_command(label="Schedule extra stream elimination ... [#FIXME]", command=self.do_schedule_spurious_stream_elimination)
+        top_level_menu.add_cascade(label="Processing", menu=tracked_dirs_menu)
+
+        utils_menu = tk.Menu(top_level_menu, tearoff=pref('allow-tearoffs'))
+        utils_menu.add_command(label="Incremental tagging ...", command=self.do_incremental_tag)
+        utils_menu.add_command(label="Tags in database ...", command=self.display_tags_window)
+        top_level_menu.add_cascade(label="Utilities", menu=utils_menu)
+
+        help_menu = tk.Menu(top_level_menu, tearoff=pref('allow-tearoffs'))
+        help_menu.add_command(label='About {} ...'.format(utils.__progname__), command=do_about_box)
+        help_menu.add_command(label=utils.__progname__ + ' website ...', command=open_program_website)
+        top_level_menu.add_cascade(label="Help", menu=help_menu)        # FIXME: additional handling on macOS?
+
+
+def setup() -> MainWindow:
+    """Do all required setup before the main program runs.
+    """
+    ret = MainWindow()
+    # any other setup goes here!
+    return ret
+
+
+if __name__ == "__main__":
+    force_test = False
+    if force_test:
+        print(get_data_from_user({'name': {'kind': str, 'validator': None}, 'age': {'kind': int, 'validator': None}, 'is awesome?': {'kind': bool, 'validator': None}}))
+        sys.exit(0)
+    # FIXME! Parse the command line
+    setup().mainloop()
