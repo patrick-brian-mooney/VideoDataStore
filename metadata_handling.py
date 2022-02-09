@@ -7,6 +7,7 @@ editing that metadata.
 
 
 import bz2
+import collections
 import datetime
 import json
 import os
@@ -56,14 +57,15 @@ def _update_version_zero_to_version_one(data: typing.Dict) -> typing.Dict:
 
 def read_and_validate_database(from_where: Path) -> MutableMapping:
     """Read in a stored database file and make sure that it passes basic sanity checks.
-    Return the stored structure that was created by the MetaDataStore's
+    Returns the stored structure that was created by the MetaDataStore's
     _disk_representation() method. Note that this includes not only data stored in
     the database (which is metadata about media files) but also the databases's own
     metadata (about itself) and its settings, plus a file version number.
 
     Basic sanity checks are rather anemic here, but it does make some effort to
     update the structure from older versions, and it tries to correct problems that
-    have arisen in the past while debugging if that can be done automatically
+    have arisen in the past while debugging if that can be done automatically, and
+    also tries to foresee a few possible problems that could conceivably arise.
     """
     assert isinstance(from_where, Path)
     with bz2.open(from_where, 'rb') as metadata_file:
@@ -74,14 +76,22 @@ def read_and_validate_database(from_where: Path) -> MutableMapping:
     assert file_data['version'] <= utils.file_version, f"Cannot open {from_where.name}! It was produced by a newer version of {utils.__progname__}"
 
     for p in file_data['data']:
+        if 'file_metadata' not in file_data['data'][p]:
+            file_data['data'][p]['file_metadata'] = _read_filesystem_metadata(Path(p))
+        for field in ('cache_time', 'st_size', 'cache_size', 'st_mtime'):
+            if field not in file_data['data'][p]['file_metadata']:
+                file_data['data'][p]['file_metadata'] = _read_filesystem_metadata(Path(p))
+                break
         if 'next_processing' not in file_data['data'][p]:
             file_data['data'][p]['next_processing'] = list()
         if 'tags' not in file_data['data'][p]:
             file_data['data'][p]['tags'] = list()
-        if ('incrementally tagged' in file_data['data'][p]) and (file_data['data'][p]['incrementally tagged']):
+        else:           # eliminate duplicates while preserving order
+            file_data['data'][p]['tags'] = list(collections.OrderedDict.fromkeys(file_data['data'][p]['tags']).keys())
+        if ('incrementally_tagged' in file_data['data'][p]) and (file_data['data'][p]['incrementally_tagged']):
             if not file_data['data'][p]['tags']:
-                file_data['data'][p]['incrementally tagged'] = False
-    for field in ('include video', 'include audio', 'include others'):
+                file_data['data'][p]['incrementally_tagged'] = False
+    for field in ('include video', 'include audio', 'include others', 'holding directory', 'strip phrases'):
         if field not in file_data['settings']:
             file_data['settings'][field] = utils.blank_settings_template()[field]
     return file_data
@@ -221,10 +231,11 @@ def _read_filesystem_metadata(from_where: Path) -> dict:
 
     ret = dict()
     ret['cache_time'] = time.time()
-    fs_data = from_where.stat()
-    ret['st_size'] = fs_data.st_size
-    ret['cache_size'] = ret['st_size']              # These may not REMAIN in sync, but they start that way.
-    ret['st_mtime'] = fs_data.st_mtime
+    try:
+        fs_data = from_where.stat()
+        ret.update({'st_size': fs_data.st_size, 'cache_size': fs_data.st_size, 'st_mtime': fs_data.st_mtime})
+    except (OSError,):
+        ret.update({'st_size': 0, 'cache_size': 0, 'st_mtime': 0})
     return ret
 
 
@@ -308,7 +319,7 @@ class MetadataWriter(threading.Thread):
 #                               happens.
 #   'file_metadata'         : dict: cached metadata from the filesystem.
 #   'original_mdate'        : Unix timestamp for when the file was first indexed.
-#   'incrementally tagged'  : boolean: has video been tagged incrementally through the incremental tagging process?
+#   'incrementally_tagged'  : boolean: has video been tagged incrementally through the incremental tagging process?
 
 
 class MetadataStore(MutableMapping):
@@ -322,7 +333,7 @@ class MetadataStore(MutableMapping):
     in a write, so it's a FANTASTIC idea to explicitly write when all changes have
     been made.
     """
-    def __init__(self, file_location: Path = None,
+    def __init__(self, file_location: typing.Optional[Path] = None,
                  data: typing.Union[dict, typing.Iterable] = (),
                  ignore_existing_and_overwrite: bool = False,):
         """Sets up the data store object. Reads data from disk, if present, unless
@@ -381,11 +392,15 @@ class MetadataStore(MutableMapping):
     def __repr__(self) -> str:
         ret = "file metadata store"
         try:
-            ret = ret.strip() + " (for %d objects) " % len(self)
+            ret = ret.strip() + f" (for {len(self)} objects) "
         except Exception:
             pass
         try:
-            ret = ret.strip() + " (stored at %s) " % self.file_location
+            ret = ret.strip() + f" (with {len(self.all_tags)} unique tags) "
+        except Exception:
+            pass
+        try:
+            ret = ret.strip() + f" (stored at {self.file_location}) "
         except Exception:
             pass
         return "< %s >" % ret.strip()
@@ -413,7 +428,7 @@ class MetadataStore(MutableMapping):
         self.mapping[self._normalize_index(key)] = value
 
     def __iter__(self):     # Make sure we iterate over the object in alphabetical order.
-        return iter(sorted(self.mapping))
+        return iter(sorted(self.mapping, key=str.casefold))
 
     def __len__(self):
         return len(self.mapping)
@@ -475,11 +490,14 @@ class MetadataStore(MutableMapping):
         data on disk.
         """
         assert isinstance(which_file, Path)
-        if which_file in self:
-            if 'file_metadata' in self[which_file]:
-                if 'cache_size' in self[which_file]['file_metadata']:
-                    if self[which_file]['file_metadata']['cache_size'] == which_file.stat().st_size:
-                        return self.validate_filesystem_metadata(which_file, self[which_file]['file_metadata'], suppress_write=suppress_write)
+        try:
+            if which_file in self:
+                if 'file_metadata' in self[which_file]:
+                    if 'cache_size' in self[which_file]['file_metadata']:
+                        if self[which_file]['file_metadata']['cache_size'] == which_file.stat().st_size:
+                            return self.validate_filesystem_metadata(which_file, self[which_file]['file_metadata'], suppress_write=suppress_write)
+        except (AttributeError,):
+            pass
         ret = _read_filesystem_metadata(which_file)
         if which_file in self:
             self[which_file]['file_metadata'] = ret
@@ -516,21 +534,21 @@ class MetadataStore(MutableMapping):
             self.write_data()
         return ret
 
-    def populate_filesystem_metadata(self, p: Path) -> None:
+    def _populate_filesystem_metadata(self, p: Path) -> None:
         """Populate the data in SELF with filesystem metadata for the file P.
         """
         assert isinstance(p, Path)
         if p.is_file():
             _ = self.get_filesystem_metadata(p, suppress_write=True)
 
-    def populate_movie_metadata(self, p: Path) -> None:
+    def _populate_movie_metadata(self, p: Path) -> None:
         """Populate the data in SELF with movie metadata for the files P.
         """
         assert isinstance(p, Path)
         if p.is_file():                     # Otherwise, silently skip it.
             _ = self.get_movie_metadata(p, suppress_write=True)
 
-    def populate_original_date(self, p: Path) -> None:
+    def _populate_original_date(self, p: Path) -> None:
         """Populate the data in SELF with original mtimes for the file P.
         """
         assert isinstance(p, Path)
@@ -539,6 +557,17 @@ class MetadataStore(MutableMapping):
                 self[p] = defaultdict(defaultdict, {'original_mdate': p.stat().st_mtime})
             elif ('original_mdate' not in self[p]):
                 self[p]['original_mdate'] = p.stat().st_mtime
+
+    def add_file_to_database(self, p: Path) -> None:
+        """Add data for P to the SELF database, reading in its metadata from the filesystem
+        and parsing its video information.
+        """
+        self._populate_original_date(p)
+        self._populate_filesystem_metadata(p)
+        self._populate_movie_metadata(p)
+        self[p]['tags'] = list()
+        self[p]['recompressed'] = False
+        self[p]['next_processing'] = list()
 
     def populate_all_data(self, which_folder: Path,
                           include_video_files: bool = True,
@@ -608,9 +637,7 @@ class MetadataStore(MutableMapping):
                 if (p.suffix.lower().strip() not in vid_exts) and (p.suffix.lower() not in aud_exts):
                     if not include_other_files:
                         continue
-                self.populate_original_date(p)
-                self.populate_filesystem_metadata(p)
-                self.populate_movie_metadata(p)
+                self.add_file_to_database(p)
             elif p.is_dir() and recurse:
                 self.populate_all_data(which_folder=p, recurse=True, include_video_files=include_video_files,
                                        include_audio_files=include_audio_files, include_other_files=include_other_files,
@@ -658,6 +685,19 @@ class MetadataStore(MutableMapping):
                 return True
         return False
 
+    def add_strip_phrase(self, which_str: str,
+                         suppress_write: bool = False) -> None:
+        """Adds a "strip phrase" tracked by the database. "Strip phrases" are strings that
+        can (optionally) be removed from the beginning and end of filenames when files
+        are moved in from holding directories.
+
+        Writes SELF to disk when done unless SUPPRESS_WRITE is True.
+        """
+        which_str = which_str.strip()
+        if which_str not in self.settings['strip phrases']:
+            self.settings['strip phrases'].append(which_str)
+        if not suppress_write:
+            self.write_data()
 
     def _is_ignorable_directory(self, p: Path) -> bool:
         """Returns True if P is tracked in SELF and is beneath any ignore directories
@@ -858,7 +898,8 @@ class MetadataStore(MutableMapping):
             self.write_data()
 
     def get_tags(self, which_file: Path) -> typing.List[str]:
-        """Returns a list of all tags associated with a given file."""
+        """Returns a list of all tags associated with a given file.
+        """
         assert isinstance(which_file, Path)
         which_file = which_file.resolve()
         if 'tags' not in self[which_file]:

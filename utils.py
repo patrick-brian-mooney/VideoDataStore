@@ -29,7 +29,7 @@ file_version = 1
 
 prefs_file_name = __progname__ + " preferences"
 
-website_URL = str(None)
+website_URL = "https://bitbucket.org/patrick-brian-mooney/videodatastore/"
 
 defaults = {
     # Some constants that affect decision-making
@@ -49,8 +49,8 @@ defaults = {
     'strippable_separators': "-—",      # iterable of chars to strip when stripping prefixes and suffixes from files names.
     'deprecated_audio_codecs': ['adpcm_', 'pcm_'],
     'known_video_types': ['.3gp', '.3g2', '.avi', '.fid', '.flv', '.iso', '.m4v', '.mkv', '.mov', '.mp4', '.mpg',
-                          '.mpeg', '.ms-wmv', '.ogm', '.rmvb', '.sfv', '.swf', '.webm', '.wmv'],
-    'known_audio_types': ['.flac', '.m4a', '.mp3', '.wav', 'wma', ],
+                          '.mpeg', '.ms-wmv', '.ogm', '.rmvb', '.sfv', '.swf', '.webm', '.wmv', ],
+    'known_audio_types': ['.flac', '.m4a', '.mp3', '.wav', 'wma', '.ogg', '.aa', '.m4p', '.ape'],
     'never_process_types': ['.iso', ],
     'ffmpeg_loc': None,                 # if not overriden in another config file, try to find it which Unix WHICH.
     'ffprobe_loc': None,                # As above. Note that Unix WHICH doesn't work under stock Windows, of course.
@@ -71,6 +71,7 @@ defaults = {
     'delete_file_with_db_entry': True,  # whether to also delete the file represented by the DB entry
     'confirm_file_deletion': True,      # whether to confirm before deleting a file
     'auto-play-when-tagging': True,     # whether to automatically play new file when advancing during incremental tagging
+    'helper-apps': dict(),              # helper applications displayed in the Open With ... right-click menu. Format of dict is name: path to executable.
 
     'title-font': ('system', 14, 'bold'),  # Font for graphically significant titles, e.g. in about box.
     'label-font': ('system', 10, 'bold'),  # Font info for GUI labels.
@@ -102,6 +103,8 @@ def blank_settings_template() -> collections.defaultdict:
         'include video': True,
         'include audio': False,
         'include others': False,
+        'holding directory': None,
+        'strip phrases': list(),
     })
 
 
@@ -152,7 +155,8 @@ def kush_gauge(width, height) -> int:
 
 
 def clean_name(suggested_name: Path,
-               fixes_to_strip: typing.Optional[typing.List[str]]=None) -> Path:
+               fixes_to_strip: typing.Optional[typing.List[str]] = None,
+               auto_rename: bool = True) -> Path:
     """Given SUGGESTED NAME, returns a unique Path to a file in the same directory
     specified, but that does not exist and whose name is based on SUGGESTED_NAME.
     If SUGGESTED_NAME does not exist, appends (1), (2), (3) ... to SUGGESTED NAME
@@ -164,7 +168,8 @@ def clean_name(suggested_name: Path,
     Whitespace is also removed from the beginnings and ends of files, and so are any
     strings in STRIPPABLE_SEPARATORS, a constant defined elsewhere.
     """
-    new_name, suffix = suggested_name.name, suggested_name.suffix
+    assert auto_rename is True, "ERROR! Passing False for AUTO_RENAME to utils.clean_name is not yet supported!"
+    new_name, suffix = suggested_name.stem, suggested_name.suffix
     if fixes_to_strip:
         changed = True  # Go through the strips-comparison loop at least once
         while changed:
@@ -180,7 +185,7 @@ def clean_name(suggested_name: Path,
     while suggested_name.with_name(new_name + suffix).exists():  # Vulnerable to race conditions, but what else can we do?
         new_name = "%s%s" % (new_name, " (%s)" % count if count else "")
         count += 1
-    return suggested_name.with_name(new_name)
+    return suggested_name.with_name(new_name).with_suffix(suffix)
 
 
 _channel_textual_descriptions = {'mono': 1, 'stereo': 2, "5.1": 6}
@@ -295,6 +300,16 @@ class PrefsTracker(collections.abc.MutableMapping):
         self.changed_data = dict()                  # This is the frontmost map
         self.data = self.data.new_child(self.changed_data)
 
+        # Now copy references to mutable objects to the frontmost map to make sure that, when they are modified,
+        # the modifications are saved. (__getitem__() lookups will find items deeper in the ChainMap than the frontmost
+        # map; altering those items won't result in changes to the frontmost map and therefore won't be saved. We
+        # avoid this by copying all mutable data to the frontmost map every single time we load the preferences from
+        # on-disk files.)
+
+        for key, value in self.data.items():
+            if isinstance (value, (dict, list)):
+                self.changed_data[key] = value
+
         self.writeable_prefs_dir = None             # Or a Path, once we discover one.
 
         # Next, write some summary data to the backmost map in the chain, so it's not written out in a prefs file
@@ -391,7 +406,7 @@ class PrefsTracker(collections.abc.MutableMapping):
         else:
             if column_name not in self['hidden-columns']: self['hidden-columns'].append(column_name)
 
-    def change_column_position_weight(self, column_name: str, delta_weight: float):
+    def change_column_position_weight(self, column_name: str, delta_weight: float) -> None:
         """Record the change in the column's affinity for the right side of the window.
         Columns are identified solely by their name, so every column with the same name
         in every part of the UI shares the same affinity value; this generally makes
@@ -408,6 +423,13 @@ class PrefsTracker(collections.abc.MutableMapping):
             self['column-weights'][column_name] += delta_weight
         except (KeyError,):
             self['column-weights'][column_name] = delta_weight
+
+    def set_helper_app(self, executable_path: typing.Union[Path, str],
+                       executable_description: str) -> None:
+        """Add a new helper application to the list of helper applications.
+        """
+        assert isinstance(executable_path, (str, Path))
+        self['helper-apps'][executable_description] = Path(executable_path).resolve()
 
 
 prefs = PrefsTracker()
