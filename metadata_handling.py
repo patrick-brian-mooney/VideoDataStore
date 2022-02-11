@@ -328,7 +328,7 @@ class MetadataStore(MutableMapping):
     the location.
 
     Calling WRITE_METADATA before the object is destroyed is NECESSARY; the object
-    does not attempt to update automatically on close. Many convenience functions
+    does not attempt to update automatically on close_window. Many convenience functions
     write on metadata change by default, but not every change automatically results
     in a write, so it's a FANTASTIC idea to explicitly write when all changes have
     been made.
@@ -565,9 +565,12 @@ class MetadataStore(MutableMapping):
         self._populate_original_date(p)
         self._populate_filesystem_metadata(p)
         self._populate_movie_metadata(p)
-        self[p]['tags'] = list()
-        self[p]['recompressed'] = False
-        self[p]['next_processing'] = list()
+        if 'tags' not in self[p]:
+            self[p]['tags'] = list()
+        if 'recompressed' not in self[p]:
+            self[p]['recompressed'] = False
+        if 'next_processing' not in self[p]:
+            self[p]['next_processing'] = list()
 
     def populate_all_data(self, which_folder: Path,
                           include_video_files: bool = True,

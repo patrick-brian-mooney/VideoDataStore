@@ -5,15 +5,14 @@
 
 
 import collections
+import datetime
 import functools
 import json
 import os
-import subprocess
-import unicodedata
-
-import typing
 from pathlib import Path
-
+import subprocess
+import typing
+import unicodedata
 
 from bs4 import UnicodeDammit       # https://www.crummy.com/software/BeautifulSoup/bs4/doc/
 
@@ -52,7 +51,7 @@ defaults = {
                           '.mpeg', '.ms-wmv', '.ogm', '.rmvb', '.sfv', '.swf', '.webm', '.wmv', ],
     'known_audio_types': ['.flac', '.m4a', '.mp3', '.wav', 'wma', '.ogg', '.aa', '.m4p', '.ape'],
     'never_process_types': ['.iso', ],
-    'ffmpeg_loc': None,                 # if not overriden in another config file, try to find it which Unix WHICH.
+    'ffmpeg_loc': None,                 # if not overriden in another config file, try to find it with Unix WHICH.
     'ffprobe_loc': None,                # As above. Note that Unix WHICH doesn't work under stock Windows, of course.
     'nice_loc': None,                   # As above, for the Unix `nice` program.
     'nice_value': 15,                   # `nice` value to use when launching ffmpeg on systems with `nice` installed.
@@ -72,6 +71,7 @@ defaults = {
     'confirm_file_deletion': True,      # whether to confirm before deleting a file
     'auto-play-when-tagging': True,     # whether to automatically play new file when advancing during incremental tagging
     'helper-apps': dict(),              # helper applications displayed in the Open With ... right-click menu. Format of dict is name: path to executable.
+    'max-windows-opened-unwarned': 10,  # maximum number of GUI windows to pop up at once without asking the user if they really want to open {however many} windows.
 
     'title-font': ('system', 14, 'bold'),  # Font for graphically significant titles, e.g. in about box.
     'label-font': ('system', 10, 'bold'),  # Font info for GUI labels.
@@ -204,11 +204,31 @@ def float_channels_from_textdesc(textdesc: str) -> typing.Union[float, None]:
         return None
 
 
+def time_str_from_timestamp(stamp: float) -> str:
+    """Convenience function: takes STAMP, a Unix timestamp, and produces an
+    ISO-formatted timestamp string that's intended to be human-readable.
+    """
+    return datetime.datetime.fromtimestamp(stamp).isoformat(' ')
+
+
 def unicode_of(what: typing.Union[str, bytes]) -> str:
     """Just force WHAT to be a Unicode string, as much as we can possibly automate
     that.
     """
     return UnicodeDammit(what).unicode_markup
+
+
+@functools.lru_cache(maxsize=None)
+def case_insensitive_tag_comparator(s: str) -> str:
+    """Convenience function to produce and cache tag comparisons.
+    """
+    return str.casefold(s.strip())
+
+@functools.lru_cache(maxsize=None)
+def case_sensitive_tag_comparator(s: str) -> str:
+    """Convenience function to produce and cache tag comparisons.
+    """
+    return s.strip()
 
 
 def strip_diacritics(the_input: str) -> str:

@@ -167,7 +167,8 @@ def do_about_box() -> None:
 
 
 def open_program_website() -> None:
-    """Open the the program's website in the user's default web browser."""
+    """Open the the program's website in the user's default web browser.
+    """
     webbrowser.open(utils.website_URL)
 
 
@@ -316,6 +317,87 @@ def generic_add_ffmpeg_parameters(which_database: mh.MetadataStore,
         which_database[which_file]['next_processing'] = shlex.split(data['parameters'])
 
 
+def rename_tag(database: mh.MetadataStore,
+               main_window: 'MainWindow',
+               tags_window: typing.Optional['TagsInDatabaseWindow'] = None,
+               tag_to_rename: str = '',
+               new_tag_after_renaming: str = '') -> None:
+    """Prompt the user for an existing tag and a tag to replace it. The existing tag
+    will be replaced with the new tag in all tags for every file throughout the
+    database.
+    """
+    data = get_data_from_user(data_needed={
+        'tag to rename': {'kind': str, 'validator': None, 'initial': tag_to_rename, },
+        'case-insensitive match': {'kind': bool, 'validator': None, 'initial': False},
+        'rename to': {'kind': str, 'validator': None, 'initial': new_tag_after_renaming or tag_to_rename},
+        '': {'kind': 'text', 'validator': None, 'initial': "Replacement tags are always applied case-sensitively."},
+    }, window_title="Tag to rename ...")
+    if data:
+        if data['tag to rename'].strip() == data['rename to'].strip():
+            error_message_box("Cannot rename tag to same original name! Canceling.")
+            return
+        changed = 0
+        cmp_func = utils.case_insensitive_tag_comparator if (data['case-insensitive match']) else utils.case_sensitive_tag_comparator
+        to_rename, rename_to = data['tag to rename'], data['rename to']
+
+        for f in database:
+            cmp_tags = [cmp_func(s) for s in database[f]['tags']]
+            if cmp_func(to_rename) in cmp_tags:
+                where = cmp_tags.index(cmp_func(to_rename))                             # preserve relative location of tag
+                database[f]['tags'][where] = rename_to
+                database[f]['tags'] = list(collections.OrderedDict.fromkeys(database[f]['tags']).keys())      # eliminate duplicates
+                changed += 1
+        if changed:
+            main_window.status_bar.set_text(f"Changed tag {to_rename} to {rename_to} in {changed} files", immediate=True)
+            if tags_window:
+                tags_window.rebuild_tags_list()
+            main_window.rebuild_list()
+            database.write_data()
+            main_window.status_bar.queue_default_text()
+        else:
+            main_window.status_bar.set_text(f"Tag '{to_rename}' not found in any file!")
+            main_window.status_bar.queue_default_text()
+    else:
+        main_window.status_bar.set_text("Canceled.", immediate=True)
+        main_window.status_bar.queue_default_text()
+
+
+def delete_tag(database: mh.MetadataStore,
+               main_window: 'MainWindow',
+               tags_window: typing.Optional['TagsInDatabaseWindow'] = None,
+               tag_to_delete: str = '') -> None:
+    """Delete a specified tag from every file in the database that has it.
+    """
+    data = get_data_from_user(data_needed={
+        'tag to delete': {'kind': str, 'validator': None, 'initial': tag_to_delete, },
+        'case-insensitive match': {'kind': bool, 'validator': None, 'initial': False},
+    }, window_title="Tag to delete ...")
+    if data and data['tag to delete'].strip():
+        if confirm_prompt(f"Really delete tag {data['tag to delete']} from all files in database?"):
+            changed = 0
+            cmp_func = utils.case_insensitive_tag_comparator if data['case-insensitive match'] else utils.case_sensitive_tag_comparator
+            to_delete = cmp_func(data['tag to delete'])
+            for f in database:
+                cmp_tags = [cmp_func(t) for t in database[f]['tags']]
+                if to_delete in cmp_tags:
+                    where = cmp_tags.index(to_delete)
+                    del database[f]['tags'][where]
+                    changed += 1
+            if changed:
+                main_window.status_bar.set_text(f"Deleted tag {to_delete} from {changed} files", immediate=True)
+                if tags_window:
+                    tags_window.rebuild_tags_list()
+                main_window.rebuild_list()
+                database.write_data()
+                main_window.status_bar.queue_default_text()
+        else:
+            main_window.status_bar.set_text('Canceled.', immediate=True)
+            main_window.status_bar.queue_default_text()
+    else:
+        main_window.status_bar.set_text('Nothing to do!', immediate=True)
+        main_window.status_bar.queue_default_text()
+
+
 # Wrapper classes to make Tkinter controls have a consistent interface so they can be called abstractly.
 class WrappedCheckbutton(tk.Checkbutton):
     """Wrapper for the TK Checkbutton class that automatically creates the necessary
@@ -450,29 +532,6 @@ def redirect_prints_to_status_bar(the_status_bar: 'StatusBar',
     finally:
         sys.stdout, sys.stderr = save_streams
         the_status_bar.queue_default_text()
-
-
-# special-purpose dialogs
-def edit_data(which_file: Path) -> None:
-    """Display the metadata for WHICH_FILE and allow it to be edited.
-    """
-    assert isinstance(which_file, Path)
-    metadata_store = mh.find_metadata_file(which_file)
-    if not metadata_store:      # If nothing was found, create a new metadata store in the directory containing WHICH_FILE
-        metadata_store = which_file.with_name(utils.metadata_name).resolve()
-    the_metadata = mh.MetadataStore(file_location=metadata_store)
-    root = tk.Tk()
-    root.title(which_file.name)
-    tk.Label(root, text="Path to file:").pack(side=tk.TOP, expand=tk.NO)
-    tk.Label(root, text=str(which_file.resolve())).pack(side=tk.TOP, expand=tk.YES, fill=tk.X)
-    tk.Label(root, text="").pack(side=tk.TOP, expand=tk.YES)
-    tk.Label(root, text="Tags:").pack(side=tk.TOP, expand=tk.NO)
-    tk.Label(root, text=", ".join(the_metadata.get_tags(which_file)) + " \n")
-    tk.Label(root, text="").pack(side=tk.TOP, expand=tk.YES)
-
-    # FIXME: we're not done here!
-
-    root.mainloop()         # FIXME: that's not what we're after, either!
 
 
 # General-purpose dialog for requesting user input, and utility functions, including a friendly interface that creates,
@@ -1012,24 +1071,129 @@ class FileTaggerPane(tk.Frame):
     that this is not itself a dialog box -- it does not contain OK/Cancel buttons or
     have a title bar -- but rather a pane that goes in a window.
     """
-    def __init__(self, parent: typing.Optional[tk.Frame] = None, *pargs, **kwargs):
+    def __init__(self, parent: typing.Optional[typing.Union[tk.Frame, tk.Toplevel, tk.Tk]] = None,
+                 suppress_label: bool = False, *pargs, **kwargs):
         """A Frame containing widgets that, together, prompt the user for the data_needed.
            A PARENT Frame must be passed in, and a data_needed dictionary, which has the same
            structure as is documented in the helper function get_data_from_user(), below.
            """
         tk.Frame.__init__(self, parent, *pargs, **kwargs)
-        self.make_widgets()
+        self.make_widgets(suppress_label=suppress_label)
 
-    def make_widgets(self):
+    def make_widgets(self, suppress_label: bool = False):
         """Sets up the frame.
         """
-        tk.Label(self, text="Tags:").grid(row=0, column=0, sticky=tk.E)
+        if not suppress_label:
+            tk.Label(self, text="Tags:").grid(row=0, column=0, sticky=tk.E)
         self.tags_field = tk.Entry(self, width=80)
         self.tags_field.grid(row=0, column=1, sticky=tk.W+tk.E)
         this_label = tk.Label(self, text="Separate tags with spaces. Shell-style quoting or escaping allows tags to contain whitespace.")
         this_label.config(font=pref('small-label-font'))
         this_label.grid(row=1, column=1, sticky=tk.W)
         self.columnconfigure(1, weight=1)
+
+    def extract_tags(self) -> typing.List[str]:
+        """Extract the text from the tags field of SELF and turn it into a list of tags.
+        """
+        return shlex.split(self.tags_field.get())
+
+    def set_tags(self, tags: typing.List[str]) -> None:
+        """Set the value of the tags field to a properly expressed set of tag strings,
+        where "properly expressed" means "quoted as necessary in a shell-like way."
+        """
+        self.tags_field.delete(0, tk.END)
+        self.tags_field.insert(0, shlex.join(tags))
+
+
+class FileInfoWindow(tk.Toplevel):
+    """Window allowing for the display and editing of the info for a single file.
+    """
+    def __init__(self, which_file: Path,
+                 which_database: mh.MetadataStore,
+                 parent_window: typing.Union[tk.Toplevel, tk.Tk], *pargs, **kwargs):
+        assert isinstance(which_file, Path)
+        tk.Toplevel.__init__(self, *pargs, **kwargs)
+        self.which_file = which_file
+        self.which_database = which_database
+        self.parent_window = parent_window
+        self.protocol("WM_DELETE_WINDOW", self.handle_cancel)
+        self.title(f"Details: {which_file.name}")
+        self.make_widgets()
+
+    def make_widgets(self) -> None:
+        file_info = self.which_database[self.which_file]
+
+        tk.Label(self, text="Full path: ").grid(row=0, column=0, sticky=tk.E)
+        tk.Label(self, text=str(self.which_file.resolve().parent)).grid(row=0, column=1, sticky=tk.W, columnspan=3)
+        tk.Label(self, text="Originally cached: ").grid(row=1, column=0, sticky=tk.E)
+        tk.Label(self, text=utils.time_str_from_timestamp(file_info['file_metadata']['cache_time'])).grid(row=1, column=1, sticky=tk.W, columnspan=3)
+        tk.Label(self, text="Cached info updated: ").grid(row=2, column=0, sticky=tk.E)
+        tk.Label(self, text=utils.time_str_from_timestamp(file_info['original_mdate'])).grid(row=2, column=1, sticky=tk.W, columnspan=3)
+        tk.Label(self, text="Last file modification: ").grid(row=3, column=0, sticky=tk.E)
+        tk.Label(self, text=utils.time_str_from_timestamp(file_info['file_metadata']['st_mtime'])).grid(row=3, column=1, sticky=tk.W, columnspan=3)
+        tk.Label(self, text="File size: ").grid(row=4, column=0, sticky=tk.E)
+        tk.Label(self, text=str(file_info['file_metadata']['st_size'])).grid(row=4, column=1, sticky=tk.W, columnspan=3)
+
+        tk.Label(self, text="Media playtime: ").grid(row=10, column=0, sticky=tk.E)
+        tk.Label(self, text=file_info['movie_metadata']['length']).grid(row=10, column=1, sticky=tk.W, columnspan=3)
+        tk.Label(self, text="Media bitrate: ").grid(row=11, column=0, sticky=tk.E)
+        tk.Label(self, text=file_info['movie_metadata']['bitrate']).grid(row=11, column=1, sticky=tk.W, columnspan=3)
+        tk.Label(self, text="Total number of streams: ").grid(row=12, column=0, sticky=tk.E)
+        tk.Label(self, text=str(len(file_info['movie_metadata']['all_streams']))).grid(row=12, column=1, sticky=tk.W, columnspan=3)
+        tk.Label(self, text="Number of audio streams: ").grid(row=13, column=0, sticky=tk.E)
+        tk.Label(self, text=str(file_info['movie_metadata']['audio stream count'])).grid(row=13, column=1, sticky=tk.W, columnspan=3)
+        tk.Label(self, text="Audio sample rate: ").grid(row=14, column=0, sticky=tk.E)
+        tk.Label(self, text=str(file_info['movie_metadata']['audio sample rate'])).grid(row=14, column=1, sticky=tk.W, columnspan=3)
+        tk.Label(self, text="Audio channels: ").grid(row=15, column=0, sticky=tk.E)
+        tk.Label(self, text=str(file_info['movie_metadata']['audio channels'])).grid(row=15, column=1, sticky=tk.W, columnspan=3)
+        tk.Label(self, text="Number of video streams: ").grid(row=16, column=0, sticky=tk.E)
+        tk.Label(self, text=str(file_info['movie_metadata']['video stream count'])).grid(row=16, column=1, sticky=tk.W, columnspan=3)
+        tk.Label(self, text="Video dimensions: ").grid(row=17, column=0, sticky=tk.E)
+        tk.Label(self, text=f"{file_info['movie_metadata']['frame width']} x {file_info['movie_metadata']['frame height']}").grid(row=17, column=1, sticky=tk.W, columnspan=3)
+
+        tk.Label(self, text="Recompressed: ").grid(row=20, column=0, sticky=tk.E)
+        tk.Label(self, text=str(file_info['recompressed'])).grid(row=20, column=1, sticky=tk.W, columnspan=3)
+        tk.Label(self, text="Incrementally tagged: ").grid(row=21, column=0, sticky=tk.E)
+        tk.Label(self, text=str(file_info['incrementally_tagged'] if 'incrementally_tagged' in file_info['movie_metadata'] else False)).grid(row=21, column=1, sticky=tk.W, columnspan=3)
+
+        tk.Label(self, text="Tags: ").grid(row=30, column=0, sticky=(tk.E + tk.N))
+        self.tags_pane = FileTaggerPane(self, suppress_label=True)
+        self.tags_pane.grid(row=30, column=1, columnspan=3, sticky=(tk.E + tk.W))
+        self.tags_pane.set_tags(self.which_database[self.which_file]['tags'])
+
+        tk.Button(self, text="Cancel", command=self.handle_cancel).grid(row=100, column=2, sticky=tk.E)
+        tk.Button(self, text="OK", command=self.handle_OK).grid(row=100, column=3, sticky=tk.E)
+
+        self.columnconfigure(1, weight=1)
+
+    def close_window(self) -> None:
+        """Handles the window-destroying moment. Does not extract and update data. Does not
+        ask the user if they want to cancel changes. Just destroys the window and
+        updates the parent window's window list.
+        """
+        del self.parent_window.subwindows[self.which_file]
+        self.destroy()
+
+    @trap_and_report_errors
+    def handle_OK(self) -> None:
+        """Handle the OK button in the dialog box.
+        """
+        try:
+            tags = self.tags_pane.extract_tags()
+            # also extract next-ffmpeg processing parameters here! params = ...
+            # we want to make sure that both are exractable before actually assining the value of either field to the
+            # appropriate database entry.
+            self.which_database[self.which_file]['tags'] = tags
+            # now assign the ffmpeg-processing params to the appropriate database entry.
+            self.close_window()
+        except (Exception,) as errrr:
+            raise errrr
+
+    def handle_cancel(self) -> None:
+        """Handle the cancel button in the dialog box (or the close-window event).
+        """
+        if confirm_prompt("Discard changes to file data?"):
+            self.close_window()
 
 
 class MultiFileTaggingWindow(tk.Toplevel):
@@ -1174,15 +1338,12 @@ class MultiFileTaggingWindow(tk.Toplevel):
     def _populate_tags(self, tags: typing.List[str]) -> None:
         """Put the tags from TAGS into SELF's tags pane's editable tags field.
         """
-        if tags:
-            self.tags_pane.tags_field['text'] = shlex.join(tags)
-        else:
-            self.tags_pane.tags_field.delete(0, tk.END)
+        self.tags_pane.set_tags(tags)
 
     def _extract_tags(self) -> typing.List[str]:
-        """Extract the text from the tags field of SELF and turn it into a list of tags.
+        """Just delegate to the tags pane's method
         """
-        return shlex.split(self.tags_pane.tags_field.get())
+        return self.tags_pane.extract_tags()
 
     def wrap_up(self) -> None:
         """Do any finalization that needs to happen, then destroy the window.
@@ -1266,6 +1427,72 @@ class MultiFileTaggingWindow(tk.Toplevel):
         view_media([self.current_file])
 
 
+class TagsTreeView(FlexibleTreeview):
+    """A TreeView scroller used to display the list of all tags in the database.
+    """
+    def empty_list(self) -> None:
+        """Empty the list by deleting all of the children.
+        """
+        self.delete(*self.get_children())
+
+    def rebuild_list(self) -> None:
+        """Rebuild the list, based on the tags in the currently displayed database.
+        """
+        self.empty_list()
+        for t in sorted(self.master.database_to_display.all_tags, key=str.casefold):
+            self.insert('', 'end', iid=t, text=t)
+
+    def do_rename_tag(self) -> None:
+        """Rename the currently selected tag.
+        """
+        for t in self.selection():
+            rename_tag(database=self.master.database_to_display, main_window=self._root(),
+                       tags_window=self.master, tag_to_rename=t)
+
+    def do_delete_tag(self) -> None:
+        """Delete the currently selected tag from the database.
+        """
+        for t in self.selection():
+            delete_tag(database=self.master.displayed_database, tags_window=self,
+                       main_window=self.master, tag_to_delete=t)
+
+    def do_select_items_with_tag(self) -> None:
+        """Find all items in the database that have a specified tag and select them in the
+        main window's items list, unselecting any items that are already selected.
+        """
+        tags, new_sel_files = self.selection(), set()
+        for t in tags:
+            for entry in (f for f in self.master.database_to_display if f not in new_sel_files):
+                if t in self.master.database_to_display[entry]['tags']:
+                    new_sel_files.add(entry)
+        if new_sel_files:
+            self._root().video_list.scroller.the_list.selection_set(*new_sel_files)
+            self._root().video_list.scroller.the_list.see(list(new_sel_files)[0])
+
+    def make_popups(self) -> None:
+        """Make the popup menu that's held in reserve for right-clicks.
+        """
+        self.column_body_popup = tk.Menu(self, tearoff=False)
+        self.column_body_popup.add_command(label="Select files with this tag in main window", command=self.do_select_items_with_tag)
+        self.column_body_popup.add_separator()
+        self.column_body_popup.add_command(label="Rename tag ...", command=self.do_rename_tag)
+        self.column_body_popup.add_command(label="Delete tag ...", command=self.do_delete_tag())
+        self.column_body_popup.add_separator()
+        self.column_body_popup.add_command(label="Refresh tag list", command=self.rebuild_list)
+        right_click_bind(self, self.popup)
+        # No need to inherit superclass's method here -- it only handles column heading right-clicks, and we don't have any column headings!
+
+    def popup(self, event: tk.Event):
+        """Pop up the popup menu.
+        """
+        region = self.identify("region", event.x, event.y)
+        if region == "heading":
+            FlexibleTreeview.popup(self, event)     # headings are handled by the superclass!
+        else:
+            self.column_body_popup.post(event.x_root, event.y_root)
+            self.column_body_popup.focus_set()
+
+
 class TagsInDatabaseWindow(tk.Toplevel):
     """A window that displays all of the tags in the current database
     """
@@ -1288,99 +1515,21 @@ class TagsInDatabaseWindow(tk.Toplevel):
     def rebuild_tags_list(self) -> None:
         """Rebuild the textual list of tags displayed in the window.
         """
-        oldval = self.tags_text.yview()              # Save position, then restore it after rebuilding list.
-        self.tags_text.delete("1.0", tk.END)
-        tags = sorted(self.database_to_display.all_tags, key=str.casefold)
-        for t in tags:
-            self.tags_text.insert(tk.END, t.strip() + '\n')
-        self.tags_text.yview_moveto(oldval[0])
-
-    @staticmethod
-    @functools.lru_cache(maxsize=None)
-    def case_insensitive_tag_comparator(s: str) -> str:
-        """Convenience function to produce and cache tag comparisons.
-        """
-        return str.casefold(s.strip())
-
-    @staticmethod
-    @functools.lru_cache(maxsize=None)
-    def case_sensitive_tag_comparator(s: str) -> str:
-        """Convenience function to produce and cache tag comparisons.
-        """
-        return s.strip()
+        oldval = self.tags_list.yview()              # Save position, then restore it after rebuilding list.
+        self.tags_list.rebuild_list()
+        self.tags_list.yview_moveto(oldval[0])
 
     def rename_tag(self) -> None:
         """Prompt the user for an existing tag and a tag to replace it. The existing tag
         will be replaced with the new tag in all tags for every file throughout the
         database.
         """
-        data = get_data_from_user(data_needed={
-            'tag to rename':
-                {'kind': str, 'validator': None, 'initial': '', },
-            'case-insensitive match':
-                {'kind': bool, 'validator': None, 'initial': False},
-            'rename to':
-                {'kind': str, 'validator': None, 'initial': ''},
-            'Note':
-                {'kind': 'text', 'validator': None, 'initial': "Replacement tags are always applied case-insensitively."},
-        }, window_title="Tag to rename ...")
-        if data:
-            changed = 0
-            cmp_func = self.case_insensitive_tag_comparator if (data['case-insensitive match']) else self.case_sensitive_tag_comparator
-            to_rename, rename_to = data['tag to rename'], data['rename to']
-            dbase = self.parent_window.displayed_database
-
-            for f in dbase:
-                cmp_tags = [cmp_func(s) for s in dbase[f]['tags']]
-                if cmp_func(to_rename) in cmp_tags:
-                    where = cmp_tags.index(cmp_func(to_rename))                             # preserve relative location of tag
-                    dbase[f]['tags'][where] = rename_to
-                    dbase[f]['tags'] = list(collections.OrderedDict.fromkeys(dbase[f]['tags']).keys())      # eliminate duplicates
-                    changed += 1
-            if changed:
-                self.parent_window.status_bar.set_text(f"Changed tag {to_rename} to {rename_to} in {changed} files", immediate=True)
-                self.rebuild_tags_list()
-                self.parent_window.rebuild_list()
-                dbase.write_data()
-                self.parent_window.status_bar.queue_default_text()
-            else:
-                self.parent_window.status_bar.set_text(f"Tag '{to_rename}' not found in any file!")
-                self.parent_window.status_bar.queue_default_text()
-        else:
-            self.parent_window.status_bar.set_text("Canceled.", immediate=True)
-            self.parent_window.status_bar.queue_default_text()
+        rename_tag(database=self.parent_window.displayed_database, tags_window=self, main_window=self.parent_window)
 
     def delete_tag(self) -> None:
         """Delete a specified tag from every file in the database that has it.
         """
-        data = get_data_from_user(data_needed={
-            'tag to delete': {'kind': str, 'validator': None, 'initial': '', },
-            'case-insensitive match': {'kind': bool, 'validator': None, 'initial': False},
-        }, window_title="Tag to rename ...")
-        if data and data['tag to delete'].strip():
-            if confirm_prompt(f"Really delete tag {data['tag to delete']} from all files in database?"):
-                changed = 0
-                cmp_func = self.case_insensitive_tag_comparator if data['case-insensitive match'] else self.case_sensitive_tag_comparator
-                to_delete = cmp_func(data['tag to delete'])
-                dbase = self.parent_window.displayed_database
-                for f in self.parent_window.displayed_database:
-                    cmp_tags = [cmp_func(t) for t in dbase[f]['tags']]
-                    if to_delete in cmp_tags:
-                        where = cmp_tags.index(to_delete)
-                        del dbase[f]['tags'][where]
-                        changed += 1
-                if changed:
-                    self.parent_window.status_bar.set_text(f"Deleted tag {to_delete} from {changed} files", immediate=True)
-                    self.rebuild_tags_list()
-                    self.parent_window.rebuild_list()
-                    dbase.write_data()
-                    self.parent_window.status_bar.queue_default_text()
-            else:
-                self.parent_window.status_bar.set_text('Canceled.', immediate=True)
-                self.parent_window.status_bar.queue_default_text()
-        else:
-            self.parent_window.status_bar.set_text('Nothing to do!', immediate=True)
-            self.parent_window.status_bar.queue_default_text()
+        delete_tag(database=self.parent_window.displayed_database, tags_window=self, main_window=self.parent_window)
 
     def make_widgets(self) -> None:
         """Put together the widgets for the window.
@@ -1395,9 +1544,9 @@ class TagsInDatabaseWindow(tk.Toplevel):
         button_frame.pack(side=tk.BOTTOM, fill=tk.X)
         self.vscrollbar = tk.Scrollbar(self)
         self.vscrollbar.pack(side=tk.RIGHT, fill=tk.Y)
-        self.tags_text = tk.Text(self, width=60, height=15, wrap=tk.NONE, yscrollcommand=self.vscrollbar.set)
-        self.tags_text.pack(side=tk.TOP, expand=tk.YES, fill=tk.BOTH)
-        self.vscrollbar.config(command=self.tags_text.yview)
+        self.tags_list = TagsTreeView(self, yscrollcommand=self.vscrollbar.set)
+        self.tags_list.pack(side=tk.TOP, expand=tk.YES, fill=tk.BOTH)
+        self.vscrollbar.config(command=self.tags_list.yview)
         self.rebuild_tags_list()
 
 
@@ -1524,6 +1673,23 @@ class MainTreeview(FlexibleTreeview):
         """Just route the event to the parent's method.
         """
         view_media(self.master.master.master.entire_current_selection())
+
+    def do_video_info(self) -> None:
+        """Pop up a "media info" window for each selected file. If there are too many files
+        selected, confirm that that's what the user really wants to pop up (however
+        many) windows. ("Too many" is configurable in the preferences.) If any of the
+        windows are already open, bring it to the front instead of popping up a new
+        copy of the same window.
+        """
+        if len(self._root().entire_current_selection()) > pref('max-windows-opened-unwarned'):
+            if not confirm_prompt(f"Really open {len(self._root().entire_current_selection())} windows?"):
+                return
+        for f in self._root().yield_current_selection():
+            if f in self._root().subwindows:
+                self._root().subwindows[f].lift()
+            else:
+                self._root().subwindows[f] = FileInfoWindow(which_file=f, parent_window=self._root(),
+                                                            which_database=self._root().displayed_database)
 
     @trap_and_report_errors
     def handle_rename(self) -> None:
@@ -1683,6 +1849,7 @@ class MainTreeview(FlexibleTreeview):
         """
         self.column_body_popup = tk.Menu(self, tearoff=False)
         self.column_body_popup.add_command(label="Play video(s)", command=self.do_view_media)
+        self.column_body_popup.add_command(label="Video info ...", command=self.do_video_info)
         self.helper_app_menu = tk.Menu(self.column_body_popup, tearoff=False)
         self.column_body_popup.add_cascade(menu=self.helper_app_menu, label="Open with")
         self.rebuild_helper_apps_menu()
@@ -1886,6 +2053,7 @@ class VideoScroller(tk.Frame):
         dt.Node._all_nodes.
 
         # FIXME: preserve the current selection.
+        # FIXME: there are no Nodes!
         """
         self.empty_list()
 
@@ -2114,9 +2282,9 @@ class MainWindow(tk.Tk):
         utils.prefs.save_preferences()
 
     def confirm_close(self) -> bool:
-        """Confirm that unsaved data should be dumped before a close-type operation (e.g.,
+        """Confirm that unsaved data should be dumped before a close_window-type operation (e.g.,
         before loading a new file, or creating a new database). Returns True if the
-        operation causing the close should continue, i.e. if the user agrees to save,
+        operation causing the close_window should continue, i.e. if the user agrees to save,
         or chooses to discard changes; it returns False if the user chooses to cancel
         the operation.
         """
@@ -2593,8 +2761,7 @@ class MainWindow(tk.Tk):
         while files_to_move:
             current_file = files_to_move.pop(0)
             new_file_path = utils.clean_name(suggested_name=dir_to_move_files_to / current_file.name,
-                                             fixes_to_strip=self.displayed_database.settings['strip phrases'] if
-                                             data['Remove strip phrases from file names'] else None,
+                                             fixes_to_strip=self.displayed_database.settings['strip phrases'] if data['Remove strip phrases from file names'] else None,
                                              auto_rename=data['Auto-rename files'])
             if data['Manually approve each file name during move']:
                 at_least_once = False
@@ -2609,7 +2776,7 @@ class MainWindow(tk.Tk):
                         return                                      # FIXME! Should we just move along to next file instead?
                     new_file_path = Path(new_file)
             new_file_path = shutil.move(src=current_file, dst=new_file_path)        # Move the file, get its new Path.
-            new_file_path = Path(utils.relative_to(from_where=self.displayed_database, to_where=new_file_path))
+            new_file_path = Path(utils.relative_to(from_where=self.displayed_database.file_location, to_where=new_file_path))
             moved_files.append(new_file_path)
             self.displayed_database.add_file_to_database(new_file_path)
 
