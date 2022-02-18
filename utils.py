@@ -112,6 +112,10 @@ def blank_metadata_template() -> collections.defaultdict:
     return collections.defaultdict(collections.defaultdict, {
         'program': __progname__,
         'URL': website_URL,
+        'database title': '',
+        'database maintainer': '',
+        'database description': '',
+        'database created': datetime.datetime.now().isoformat(' '),
     })
 
 

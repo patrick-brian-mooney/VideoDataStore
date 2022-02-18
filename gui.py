@@ -8,9 +8,8 @@ import pyximport; pyximport.install()           # FIXME! decide whether we actua
 
 import collections
 import datetime
-import os
-import functools
 import json
+import os
 from pathlib import Path
 import platform
 import pprint
@@ -22,7 +21,6 @@ import sys
 import typing
 import webbrowser
 
-
 import tkinter as tk
 from tkinter import ttk
 import tkinter.messagebox as tk_msgbox
@@ -33,7 +31,6 @@ from tkinter.scrolledtext import ScrolledText
 
 
 import metadata_handling as mh
-import processing
 import utils
 from utils import pref              # Used frequently enough that the short alias is worthwhile
 
@@ -297,6 +294,45 @@ def schedule_audio_downsampling(which_database: mh.MetadataStore,
         which_database.schedule_audio_downsampling(which_file, bitrate=data['bitrate'], suppress_write=suppress_write)
 
 
+@trap_and_report_errors
+def schedule_aspect_ratio_change(database: mh.MetadataStore,
+                                 which_files: typing.Iterable[typing.Union[str, Path]]) -> None:
+    """Schedule a change of aspect ratio, either "soft" (i.e., simply encode a new
+    aspect ratio in the video's metadata, which not all players will honor, but
+    which doesn't require re-encoding the video stream); or else "hard" (fully
+    re-encodes the video stream, with all that that implies, including that it's
+    time-consuming and necessarily reduces quality, but is of course honored by all
+    video players).
+    """
+    changed = False
+
+    try:
+        for f in which_files:
+            movie_metadata = database[f]['movie_metadata']
+            current_aspect_ratio = movie_metadata['frame width'] / movie_metadata['frame height']
+            data = get_data_from_user({
+                'current aspect ratio': {'kind': 'text', 'validator': None, 'initial': f"{current_aspect_ratio:.4f}"},
+                'new aspect ratio': {'kind': list,
+                                     'validator': None,
+                                     'initial': ['16:9', '4:3', '1:1', '16:10', '2.21:1', '2.35:1', '2.39:1', '5:4',
+                                                 '9:16', '3:4', '10:16', '1:2.21', '1:2.35', '1:2.39', '4:5']},
+                're-encode video': {'kind': bool, 'validator': None, 'initial': True},
+                '': {'kind': 'text', 'validator': None, 'initial': 're-encoding video is time-consuming and lossy, but works in all video players'},
+            }, window_title=f"New aspect ratio for {f.name}")
+            if data:
+                changed = True
+                new_aspect_ratio = data['new aspect ratio']
+                relative_width, relative_height = new_aspect_ratio.strip().split(':')
+                new_aspect_ratio = float(relative_width) / float(relative_height)
+                new_height = int(movie_metadata['frame height'])
+                new_width = round(new_height * new_aspect_ratio)
+                database.schedule_aspect_ratio_change(which_file=f, new_height=new_height, new_width=new_width,
+                                                      fully_reencode=data['re-encode video'])
+    finally:
+        if changed:
+            database.write_data()
+
+
 def generic_add_ffmpeg_parameters(which_database: mh.MetadataStore,
                                   which_file: Path) -> None:
     """Prompt the user to free-enter parameters to be passed to ffmpeg on the next
@@ -416,6 +452,13 @@ class WrappedCheckbutton(tk.Checkbutton):
         """
         return bool(self.underlying_variable.get())
 
+    def _setval(self, value: bool = True) -> None:
+        """Set the current value of the Checkbutton to True (checked) or False (not
+        checked).
+        """
+        assert isinstance(value, bool)
+        self.underlying_variable.set(int(value))
+
 
 class WrappedListbox(tk.Listbox):
     """Just a wrapper for a Listbox that presents a consistent interface for use with
@@ -442,6 +485,21 @@ class WrappedEntry(tk.Entry):
         """
         return self.get()
 
+
+class WrappedText(tk.Text):
+    """Just a wrapper for a Text field that presents a consistent interface for use
+    with dialog boxes.
+    """
+    def __init__(self, parent, wrap=tk.WORD, *pargs, **kwargs):
+        tk.Text.__init__(self, parent, wrap=wrap, *pargs, **kwargs)
+
+    def _getval(self) -> str:
+        """Get the value of the widget. Annoyingly, Tkinter widgets don't all have a
+        unified name for the routine that gets the current value of the widget, and
+        though several use .get(), at least one control widget uses that name to mean
+        something else, and at least one doesn't have a .get() method at all.
+        """
+        return self.get("1.0", tk.END)
 
 class WrappedLabel(tk.Label):
     """Just a wrapper for a Label widget that presents a consistent interface for use
@@ -616,7 +674,6 @@ def fill_selected_file_path_button_factory(text_field: tk.Entry) -> typing.Calla
         if ret:
             text_field.delete(0, tk.END)
             text_field.insert(0,ret)
-
     return wrapped
 
 
@@ -662,7 +719,7 @@ class DataGetter(tk.Frame):
             left_label.grid(column=0, row=row_num, sticky=(tk.E, tk.N))
             if constraints['kind'] == 'text':
                 right_field = WrappedLabel(grid, text=constraints['initial'])
-                right_field.grid(column=1, row=row_num, sticky=(tk.W, tk.E), columnspan=2)
+                right_field.grid(column=1, row=row_num, sticky=tk.W, columnspan=2)
             elif constraints['kind'] == Path:
                 right_field = WrappedEntry(grid, relief=tk.SUNKEN, width=40)
                 right_field.grid(column=1, row=row_num, sticky=(tk.W, tk.E))
@@ -783,7 +840,7 @@ def get_data_from_user(data_needed: typing.Dict[str, dict],
     Validator functions are not allowed for list-type items; all options in the list
     are assumed to be valid selections.
 
-    If 'initial' is isn't specified, the default value for the type's constructor is
+    If 'initial' isn't specified, the default value for the type's constructor is
     used (zero, False, empty string). If it is, must pass validation according to
     the 'validator' parameter. Note that 'initial' has a different meaning of 'kind'
     is the list type: it specifies the options in the listbox presented.
@@ -1066,43 +1123,76 @@ class FlexibleTreeview(ttk.Treeview):
             self.column_header_popup.focus_set()
 
 
-class FileTaggerPane(tk.Frame):
-    """A frame containing widgets asking for tags to be applied to multiple files. Note
-    that this is not itself a dialog box -- it does not contain OK/Cancel buttons or
-    have a title bar -- but rather a pane that goes in a window.
+class ShellQuotedParametersPane(tk.Frame):
+    """A pane that contains a few widgets allowing the user to specify a series of
+    string-type parameters in manner analogous to shell-quoting syntax. For
+    instance, this is the ancestor of a pane allowing files to be tagged with space-
+    separated tags that can be quoted to allow tags to contain spaces.
     """
+    label_text = ''     # These are overridden by subclasses
+    note_text = ''
+
     def __init__(self, parent: typing.Optional[typing.Union[tk.Frame, tk.Toplevel, tk.Tk]] = None,
-                 suppress_label: bool = False, *pargs, **kwargs):
-        """A Frame containing widgets that, together, prompt the user for the data_needed.
+                 suppress_label: bool = False,
+                 suppress_note: bool = False, *pargs, **kwargs):
+        """A Frame containing widgets that, together, prompt the user for the data needed.
            A PARENT Frame must be passed in, and a data_needed dictionary, which has the same
            structure as is documented in the helper function get_data_from_user(), below.
            """
         tk.Frame.__init__(self, parent, *pargs, **kwargs)
-        self.make_widgets(suppress_label=suppress_label)
+        self.make_widgets(suppress_label=suppress_label, suppress_note=suppress_note)
 
-    def make_widgets(self, suppress_label: bool = False):
+    def make_widgets(self, suppress_label: bool = False,
+                     suppress_note: bool = False):
         """Sets up the frame.
         """
         if not suppress_label:
-            tk.Label(self, text="Tags:").grid(row=0, column=0, sticky=tk.E)
-        self.tags_field = tk.Entry(self, width=80)
-        self.tags_field.grid(row=0, column=1, sticky=tk.W+tk.E)
-        this_label = tk.Label(self, text="Separate tags with spaces. Shell-style quoting or escaping allows tags to contain whitespace.")
-        this_label.config(font=pref('small-label-font'))
-        this_label.grid(row=1, column=1, sticky=tk.W)
+            tk.Label(self, text=self.label_text).grid(row=0, column=0, sticky=tk.E)
+        self.params_field = tk.Entry(self, width=80)
+        self.params_field.grid(row=0, column=1, sticky=tk.W + tk.E)
+        if not suppress_note:
+            the_note = tk.Label(self, text=self.note_text)
+            the_note.config(font=pref('small-label-font'))
+            the_note.grid(row=1, column=1, sticky=tk.W)
         self.columnconfigure(1, weight=1)
 
-    def extract_tags(self) -> typing.List[str]:
+    def _extract_quoted_params(self) -> typing.List[str]:
         """Extract the text from the tags field of SELF and turn it into a list of tags.
         """
-        return shlex.split(self.tags_field.get())
+        return shlex.split(self.params_field.get())
 
-    def set_tags(self, tags: typing.List[str]) -> None:
+    def _set_params(self, params: typing.List[str]) -> None:
         """Set the value of the tags field to a properly expressed set of tag strings,
         where "properly expressed" means "quoted as necessary in a shell-like way."
         """
-        self.tags_field.delete(0, tk.END)
-        self.tags_field.insert(0, shlex.join(tags))
+        self.params_field.delete(0, tk.END)
+        self.params_field.insert(0, shlex.join(params))
+
+
+class FileTaggerPane(ShellQuotedParametersPane):
+    """A frame containing widgets asking for tags to be applied to one or more files.
+    Note that this is not itself a dialog box -- it does not contain OK/Cancel buttons
+    or have a title bar -- but rather a pane that goes in a window.
+    """
+    label_text = "Tags: "
+    note_text = "Separate tags with spaces. Shell-style quoting or escaping allows tags to contain whitespace."
+
+    def extract_tags(self) -> typing.List[str]:
+        return self._extract_quoted_params()
+
+    def set_tags(self, tags: typing.List[str]) -> None:
+        self._set_params(tags)
+
+
+class ProcessingParameterPane(ShellQuotedParametersPane):
+    label_text = "Parameters: "
+    note_text = "Enter parameters exactly as they will be passed to ffmpeg. Use quotes around parameters containing spaces or special characters."
+
+    def extract_params(self) -> typing.List[str]:
+        return self._extract_quoted_params()
+
+    def set_params(self, params: typing.List[str]) -> None:
+        self._set_params(params)
 
 
 class FileInfoWindow(tk.Toplevel):
@@ -1152,7 +1242,7 @@ class FileInfoWindow(tk.Toplevel):
         tk.Label(self, text=f"{file_info['movie_metadata']['frame width']} x {file_info['movie_metadata']['frame height']}").grid(row=17, column=1, sticky=tk.W, columnspan=3)
 
         tk.Label(self, text="Recompressed: ").grid(row=20, column=0, sticky=tk.E)
-        tk.Label(self, text=str(file_info['recompressed'])).grid(row=20, column=1, sticky=tk.W, columnspan=3)
+        tk.Label(self, text=str(file_info['recompressed'] if 'recompressed' in file_info else str(False))).grid(row=20, column=1, sticky=tk.W, columnspan=3)
         tk.Label(self, text="Incrementally tagged: ").grid(row=21, column=0, sticky=tk.E)
         tk.Label(self, text=str(file_info['incrementally_tagged'] if 'incrementally_tagged' in file_info['movie_metadata'] else False)).grid(row=21, column=1, sticky=tk.W, columnspan=3)
 
@@ -1160,6 +1250,12 @@ class FileInfoWindow(tk.Toplevel):
         self.tags_pane = FileTaggerPane(self, suppress_label=True)
         self.tags_pane.grid(row=30, column=1, columnspan=3, sticky=(tk.E + tk.W))
         self.tags_pane.set_tags(self.which_database[self.which_file]['tags'])
+
+        self.which_database._ensure_next_processing(self.which_file)
+        tk.Label(self, text="Parameters:").grid(row=40, column=0, sticky=(tk.E + tk.N))
+        self.params_pane = ProcessingParameterPane(self, suppress_label=True)
+        self.params_pane.grid(row=40, column=1, columnspan=3, sticky=(tk.E + tk.W))
+        self.params_pane.set_params(self.which_database[self.which_file]['next_processing'])
 
         tk.Button(self, text="Cancel", command=self.handle_cancel).grid(row=100, column=2, sticky=tk.E)
         tk.Button(self, text="OK", command=self.handle_OK).grid(row=100, column=3, sticky=tk.E)
@@ -1178,16 +1274,13 @@ class FileInfoWindow(tk.Toplevel):
     def handle_OK(self) -> None:
         """Handle the OK button in the dialog box.
         """
-        try:
-            tags = self.tags_pane.extract_tags()
-            # also extract next-ffmpeg processing parameters here! params = ...
-            # we want to make sure that both are exractable before actually assining the value of either field to the
-            # appropriate database entry.
-            self.which_database[self.which_file]['tags'] = tags
-            # now assign the ffmpeg-processing params to the appropriate database entry.
-            self.close_window()
-        except (Exception,) as errrr:
-            raise errrr
+        # make sure both are extractable before assigning the value of either to the relevant database entry.
+        tags = self.tags_pane.extract_tags()
+        params = self.params_pane.extract_params()
+
+        self.which_database[self.which_file]['tags'] = tags
+        self.which_database[self.which_file]['next_processing'] = params
+        self.close_window()
 
     def handle_cancel(self) -> None:
         """Handle the cancel button in the dialog box (or the close-window event).
@@ -1253,9 +1346,12 @@ class MultiFileTaggingWindow(tk.Toplevel):
         base_menu.add_cascade(label="File", menu=file_menu)
 
         schedule_menu = tk.Menu(base_menu, tearoff=pref('allow-tearoffs'))
+        schedule_menu.add_command(label="Clear all processing plans for this file", command=self.clear_all_processing)
+        schedule_menu.add_separator()
         schedule_menu.add_command(label="Schedule audio removal ...", command=self.schedule_audio_removal)
         schedule_menu.add_command(label="Schedule audio downsampling ...", command=self.schedule_audio_downsampling)
         schedule_menu.add_command(label="Schedule video resize ...", command=lambda: schedule_video_resize(self.database_to_modify, self.current_file))
+        schedule_menu.add_separator()
 
         menu_resize = tk.Menu(schedule_menu, tearoff=pref('allow-tearoffs'))
         schedule_menu.add_cascade(menu=menu_resize, label="Rotate and flip")
@@ -1268,7 +1364,15 @@ class MultiFileTaggingWindow(tk.Toplevel):
         menu_resize.add_command(label="Flip vertically", command=lambda: self.schedule_video_flip(horizontal=False, vertical=True))
         menu_resize.add_separator()
         menu_resize.add_command(label="Add raw FFmpeg parameters ...", command=self.schedule_raw_ffmpeg_params)
+
+        schedule_menu.add_command(label="Change aspect ratio ...", command=self.schedule_aspect_ratio_change)
         base_menu.add_cascade(label="Schedule processing", menu=schedule_menu)
+
+    @trap_and_report_errors
+    def clear_all_processing(self) -> None:
+        """Clear out any processing plans for the currently displayed file.
+        """
+        self.database_to_modify.clear_next_processing(self.current_file)
 
     @trap_and_report_errors
     def schedule_audio_removal(self) -> None:
@@ -1301,6 +1405,12 @@ class MultiFileTaggingWindow(tk.Toplevel):
         """
         generic_add_ffmpeg_parameters(self.database_to_modify, self.current_file)
         self.database_to_modify.write_data()
+
+    @trap_and_report_errors
+    def schedule_aspect_ratio_change(self) -> None:
+        """Convenience wrapper for top-level function near beginning of this module.
+        """
+        schedule_aspect_ratio_change(self.database_to_modify, [self.current_file])
 
     @trap_and_report_errors
     def do_rename(self) -> None:
@@ -1505,6 +1615,24 @@ class TagsInDatabaseWindow(tk.Toplevel):
         self.protocol("WM_DELETE_WINDOW", self.do_close)
         self.make_widgets()
 
+    def make_widgets(self) -> None:
+        """Put together the widgets for the window.
+        """
+        button_frame = tk.Frame(self)
+        self.refresh_button = tk.Button(button_frame, text="Refresh", command=self.rebuild_tags_list)
+        self.refresh_button.pack(side=tk.RIGHT)
+        self.rename_tag_button = tk.Button(button_frame, text="Rename tag...", command=self.rename_tag)
+        self.rename_tag_button.pack(side=tk.LEFT)
+        self.delete_tag_button = tk.Button(button_frame, text="Delete tag...", command=self.delete_tag)
+        self.delete_tag_button.pack(side=tk.LEFT)
+        button_frame.pack(side=tk.BOTTOM, fill=tk.X)
+        self.vscrollbar = tk.Scrollbar(self)
+        self.vscrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        self.tags_list = TagsTreeView(self, yscrollcommand=self.vscrollbar.set)
+        self.tags_list.pack(side=tk.TOP, expand=tk.YES, fill=tk.BOTH)
+        self.vscrollbar.config(command=self.tags_list.yview)
+        self.rebuild_tags_list()
+
     def do_close(self) -> None:
         """Handle cleanup and destroy the window. Most notably, mark the 'tags in database'
         window as None for the parent window.
@@ -1524,30 +1652,12 @@ class TagsInDatabaseWindow(tk.Toplevel):
         will be replaced with the new tag in all tags for every file throughout the
         database.
         """
-        rename_tag(database=self.parent_window.displayed_database, tags_window=self, main_window=self.parent_window)
+        self.tags_list.do_rename_tag()
 
     def delete_tag(self) -> None:
         """Delete a specified tag from every file in the database that has it.
         """
-        delete_tag(database=self.parent_window.displayed_database, tags_window=self, main_window=self.parent_window)
-
-    def make_widgets(self) -> None:
-        """Put together the widgets for the window.
-        """
-        button_frame = tk.Frame(self)
-        self.refresh_button = tk.Button(button_frame, text="Refresh", command=self.rebuild_tags_list)
-        self.refresh_button.pack(side=tk.RIGHT)
-        self.rename_tag_button = tk.Button(button_frame, text="Rename tag...", command=self.rename_tag)
-        self.rename_tag_button.pack(side=tk.LEFT)
-        self.delete_tag_button = tk.Button(button_frame, text="Delete tag...", command=self.delete_tag)
-        self.delete_tag_button.pack(side=tk.LEFT)
-        button_frame.pack(side=tk.BOTTOM, fill=tk.X)
-        self.vscrollbar = tk.Scrollbar(self)
-        self.vscrollbar.pack(side=tk.RIGHT, fill=tk.Y)
-        self.tags_list = TagsTreeView(self, yscrollcommand=self.vscrollbar.set)
-        self.tags_list.pack(side=tk.TOP, expand=tk.YES, fill=tk.BOTH)
-        self.vscrollbar.config(command=self.tags_list.yview)
-        self.rebuild_tags_list()
+        self.tags_list.do_delete_tag()
 
 
 def get_incremental_tag_mode(which_store: mh.MetadataStore) -> typing.Iterable[typing.Union[str, Path]]:
@@ -1615,7 +1725,7 @@ def do_tag_files(which_files: typing.Iterable[Path],
         database.
         """
         nonlocal entered_tags
-        entered_tags = shlex.split(tags_window.data_input_frame.tags_field.get().strip())
+        entered_tags = shlex.split(tags_window.data_input_frame.params_field.get().strip())
         tags_window.destroy()
 
     def handle_cancel():
@@ -1750,9 +1860,28 @@ class MainTreeview(FlexibleTreeview):
         """Schedule the resizing of the video for the next processing run, based on
         settings configured in user preferences.
         """
-        for f in self.master.master.master.yield_current_selection():
-            pass        #FIXME!
-        self.master.master.master.displayed_database.write_data()
+        changed = False
+        database = self._root().displayed_database
+
+        try:
+            for f in self.master.master.master.yield_current_selection():
+                movie_metadata = database[f]['movie_metadata']
+                ini_width, ini_height = movie_metadata['frame width'], movie_metadata['frame height']
+                data = get_data_from_user({
+                    'new width':  {'kind': int, 'validator': positive_integer_validator_func, 'initial': ini_width},
+                    'new height': {'kind': int, 'validator': positive_integer_validator_func, 'initial': ini_height},
+                }, window_title=f"Enter new dimensions for {f.name}")
+                if data:
+                    changed = True
+                    database.schedule_video_resize(which_file=f, new_width=data['new width'], new_height=data['new height'], suppress_write=True)
+        finally:
+            if changed:
+                self.master.master.master.displayed_database.write_data()
+
+    def schedule_aspect_ratio_change(self) -> None:
+        """A convenience wrapper for the friendly version near the top of this module.
+        """
+        schedule_aspect_ratio_change(self._root().displayed_database, self.master.master.master.yield_current_selection())
 
     @trap_and_report_errors
     def schedule_video_rotation(self, how_much: int) -> None:
@@ -1865,6 +1994,7 @@ class MainTreeview(FlexibleTreeview):
         menu_schedule.add_command(label="Schedule audio removal ...", command=self.schedule_audio_removal)
         menu_schedule.add_command(label="Schedule audio downsampling ...", command=self.schedule_audio_downsampling)
         menu_schedule.add_command(label="Schedule video resize ...", command=self.schedule_video_resize)
+        menu_schedule.add_separator()
 
         menu_resize = tk.Menu(menu_schedule, tearoff=pref('allow-tearoffs'))
         menu_schedule.add_cascade(menu=menu_resize, label="Rotate and flip")
@@ -1877,6 +2007,9 @@ class MainTreeview(FlexibleTreeview):
         menu_resize.add_separator()
         menu_resize.add_command(label="Add raw FFmpeg parameters ...", command=self.schedule_raw_ffmpeg_params)
         self.column_body_popup.add_separator()
+
+        menu_schedule.add_separator()
+        menu_schedule.add_command(label="Change aspect ratio ...", command=self.schedule_aspect_ratio_change)
 
         self.column_body_popup.add_command(label="Clear scheduled processing ...", command=self.clear_scheduled_processing)
         self.column_body_popup.bind("<FocusOut>", lambda *args: self.column_body_popup.unpost())
@@ -2191,6 +2324,125 @@ class StatusBar(tk.Label):
         self.set_default_text(False)
 
 
+class DatabaseInfoWindow(tk.Toplevel):
+    """A window that presents an overview of database info, including allowing editing
+    of certain metadata.
+    """
+    def __init__(self, which_database: mh.MetadataStore,
+                 parent_window: typing.Union[tk.Tk, tk.Toplevel], *pargs, **kwargs):
+        tk.Toplevel.__init__(self, *pargs, **kwargs)
+        self.parent_window = parent_window
+        self.which_database = which_database
+        self.make_widgets()
+
+    def make_widgets(self) -> None:
+        """Set up the widgets describing the database and allowing the metadata to be
+        edited.
+        """
+        tk.Label(self, text="Location: ").grid(row=0, column=0, sticky=tk.E)
+        tk.Label(self, text=str(self.which_database.file_location.resolve().parent)).grid(row=0, column=1, sticky=tk.W, columnspan=3)
+        tk.Label(self, text="Created: ").grid(row=1, column=0, sticky=tk.E)
+        tk.Label(self, text=self.which_database.metadata['database created']).grid(row=1, column=1, sticky=tk.W, columnspan=3)
+        tk.Label(self, text="Files tracked: ").grid(row=2, column=0, sticky=tk.E)
+        tk.Label(self, text=str(len(self.which_database))).grid(row=2, column=1, sticky=tk.W, columnspan=3)
+        tk.Label(self, text="Unique tags: ").grid(row=3, column=0, sticky=tk.E)
+        tk.Label(self, text=str(len(self.which_database.all_tags))).grid(row=3, column=1, sticky=tk.W)
+        self.tracks_videos_checkbutton = WrappedCheckbutton(self, text="Tracks videos")
+        if self.which_database.settings['include video']:
+            self.tracks_videos_checkbutton._setval(True)
+        self.tracks_videos_checkbutton.grid(row=4, column=1, sticky=tk.W, columnspan=3)
+        self.tracks_audio_checkbutton = WrappedCheckbutton(self, text="Tracks audio files")
+        if self.which_database.settings['include audio']:
+            self.tracks_audio_checkbutton._setval(True)
+        self.tracks_audio_checkbutton.grid(row=5, column=1, sticky=tk.W, columnspan=3)
+        self.tracks_other_checkbutton = WrappedCheckbutton(self, text="Tracks other files")
+        if self.which_database.settings['include others']:
+            self.tracks_other_checkbutton._setval(True)
+        self.tracks_other_checkbutton.grid(row=6, column=1, sticky=tk.W, columnspan=3)
+
+        tk.Label(self, text="Database title: ").grid(row=10, column=0, sticky=tk.E)
+        self.db_title_entry = WrappedEntry(self, width=80)
+        self.db_title_entry.insert(0, self.which_database.metadata['database title'])
+        self.db_title_entry.grid(row=10, column=1, sticky=(tk.W + tk.E), columnspan=3)
+        tk.Label(self, text="Database maintainer: ").grid(row=11, column=0, sticky=tk.E)
+        self.db_maintainer_entry = WrappedEntry(self, width=80)
+        self.db_maintainer_entry.insert(0, self.which_database.metadata['database maintainer'])
+        self.db_maintainer_entry.grid(row=11, column=1, sticky=(tk.W + tk.E), columnspan=3)
+        tk.Label(self, text="Database description: ").grid(row=12, column=0, sticky=tk.E)
+        self.db_desc_entry = WrappedText(self, width=80, height=10)
+        self.db_desc_entry.insert(tk.END, self.which_database.metadata['database description'])
+        self.db_desc_entry.grid(row=12, column=1, sticky=(tk.W + tk.E), columnspan=3)
+
+        tk.Button(self, text="Cancel", command=self.handle_cancel).grid(row=100, column=2, sticky=tk.E)
+        tk.Button(self, text="OK", command=self.handle_OK).grid(row=100, column=3, sticky=tk.E)
+
+        self.columnconfigure(1, weight=1)
+
+    def handle_OK(self) -> None:
+        """Handle the OK button in the dialog box.
+        """
+        re_scan_files = False
+        if (self.which_database.settings['include video'] != self.tracks_videos_checkbutton._getval()):
+            re_scan_files = True
+        if (self.which_database.settings['include audio'] != self.tracks_audio_checkbutton._getval()):
+            re_scan_files = True
+        if (self.which_database.settings['include others'] != self.tracks_other_checkbutton._getval()):
+            re_scan_files = True
+
+        self.which_database.settings['include video'] = self.tracks_videos_checkbutton._getval()
+        self.which_database.settings['include audio'] = self.tracks_audio_checkbutton._getval()
+        self.which_database.settings['include others'] = self.tracks_other_checkbutton._getval()
+        self.which_database.metadata['database title'] = self.db_title_entry._getval().strip()
+        self.which_database.metadata['database maintainer'] = self.db_maintainer_entry._getval().strip()
+        self.which_database.metadata['database description'] = self.db_desc_entry._getval().strip()
+
+        if re_scan_files:
+            if confirm_prompt("You have changed which types of files are being tracked in this database. Would you like to re-scan the folders containing files and update the database?", title="Update database?"):
+                self.parent_window.status_bar.set_text("Updating database ...", immediate=True)
+                redirect_prints_to_status_bar(self.parent_window.status_bar, False, self.which_database.prune_missing_files)
+                redirect_prints_to_status_bar(self.parent_window.status_bar, False, self.which_database.scan_for_new_files)
+                self.parent_window.rebuild_list()
+                self.parent_window_status_bar.set_default_text(immediate=True)
+            else:
+                self.parent_window.status_bar.set_text("Database not updated. Use File/Re-scan .. and File/Remove missing ... to update manually.", immediate=True)
+                self.parent_window.status_bar.set_default_text()
+        self.which_database.write_data()
+        self.close_window()
+
+    def _is_changed(self) -> bool:
+        """Returns True if any of the editable information in the dialog box has
+        changed, or False otherwise
+        """
+        if self.which_database.settings['include video'] != self.tracks_videos_checkbutton._getval():
+            return True
+        if self.which_database.settings['include audio'] != self.tracks_audio_checkbutton._getval():
+            return True
+        if self.which_database.settings['include others'] != self.tracks_other_checkbutton._getval():
+            return True
+        if self.which_database.metadata['database title'] != self.db_title_entry._getval().strip():
+            return True
+        if self.which_database.metadata['database maintainer'] != self.db_maintainer_entry._getval().strip():
+            return True
+        if self.which_database.metadata['database description'] != self.db_desc_entry._getval().strip():
+            return True
+        return False
+
+    def close_window(self) -> None:
+        """Handles the window-destroying moment. Does not extract and update data. Does not
+        ask the user if they want to cancel changes. Just destroys the window and
+        updates the parent window's window list.
+        """
+        self.parent_window.subwindows['database info'] = None
+        self.destroy()
+
+    def handle_cancel(self) -> None:
+        """Handle the cancel button in the dialog box (or the close-window event).
+        """
+        if self._is_changed() and not confirm_prompt("Discard changes to file data?"):
+            return
+        self.close_window()
+
+
 class MainWindow(tk.Tk):
     """A top-level window that displays a MetadataStore object.
     """
@@ -2200,13 +2452,13 @@ class MainWindow(tk.Tk):
         self.wm_geometry(pref('window-geometry'))
         self.displayed_database = None  # Or a references to a MetadataStore.
         self.dirty = False              # True if unsaved changes have been made.
-        self.subwindows = {'incremental tag': None, 'tags in database': None}
+        self.subwindows = {'incremental tag': None, 'tags in database': None, 'database info': None}
         self.set_title()
         self.make_top_level_menu()
         self.status_bar = StatusBar(self)
         self.status_bar.pack(side=tk.BOTTOM, fill=tk.X)
         self.video_list = VideoList(self)
-        self.video_list.bind_all("<Delete>", self.video_list.do_delete)
+        self.video_list.scroller.the_list.bind("<Delete>", lambda *e: self.video_list.do_delete())
         self.video_list.pack(side=tk.BOTTOM, expand=tk.YES, fill=tk.BOTH)
         self.protocol("WM_DELETE_WINDOW", self.quit)
 
@@ -2471,7 +2723,11 @@ class MainWindow(tk.Tk):
     def edit_database_info(self, event=None) -> None:
         """Display a "database info" informative box.
         """
-        not_implemented_GUI()       # FIXME!
+        if self.subwindows['database info']:
+            self.subwindows['database info'].lift()
+        else:
+            self.subwindows['database info'] = DatabaseInfoWindow(which_database=self.displayed_database, parent_window=self)
+            self.subwindows['database info'].lift()
 
     @only_if_DB_loaded
     @trap_and_report_errors
@@ -2487,7 +2743,7 @@ class MainWindow(tk.Tk):
         """Schedule recontainerization of all files in "deprecated" formats, a decision
         made by looking at the 'deprecated_containers' prefs key.
         """
-        redirect_prints_to_text_box(processing.schedule_deprecated_recontainerizing, self.displayed_database)
+        redirect_prints_to_text_box(mh.schedule_deprecated_recontainerizing, self.displayed_database)
 
     @only_if_DB_loaded
     @trap_and_report_errors
@@ -2495,7 +2751,18 @@ class MainWindow(tk.Tk):
         """Schedule resizing of known videos that exceed the prefs-configured maximum
         size.
         """
-        redirect_prints_to_text_box(processing.schedule_large_downsizing, self.displayed_database)
+        data = get_data_from_user({
+            'maximum width': {'kind': int,
+                              'validator': positive_integer_validator_func,
+                              'initial': pref('max_video_width')},
+            'maximum height': {'kind': int,
+                               'validator': positive_integer_validator_func,
+                               'initial': pref('max_video_height')},
+            "": {'kind': 'text', 'validator': None, 'initial': 'Videos larger in either dimension will be resized to fit within the specified size'},
+        })
+        if data:
+            redirect_prints_to_text_box(mh.schedule_large_downsizing, which_store=self.displayed_database,
+                                        max_width=data['maximum width'], max_height=data['maximum height'])
 
     @only_if_DB_loaded
     @trap_and_report_errors
@@ -2503,7 +2770,7 @@ class MainWindow(tk.Tk):
         """Schedule re-encoding of "high bitrate" videos, a determination made based on
         the Kush-gauge characteristics defined in the preferences.
         """
-        redirect_prints_to_text_box(processing.schedule_hi_bitrate_downsizing, self.displayed_database)
+        redirect_prints_to_text_box(mh.schedule_hi_bitrate_downsizing, self.displayed_database)
 
     @only_if_DB_loaded
     @trap_and_report_errors
@@ -2511,7 +2778,7 @@ class MainWindow(tk.Tk):
         """Find videos with more streams than expected and check with the user to see which
         streams to keep when the next processing run happens.
         """
-        redirect_prints_to_text_box(processing.schedule_spurious_stream_elimination, self.displayed_database)
+        redirect_prints_to_text_box(mh.schedule_spurious_stream_elimination, self.displayed_database)
 
     @only_if_DB_loaded
     @trap_and_report_errors
@@ -2527,7 +2794,7 @@ class MainWindow(tk.Tk):
                 return
             pruned_files = [f for f in files_to_tag if ('incrementally_tagged' not in self.displayed_database[f]) or (not self.displayed_database[f]['incrementally_tagged'])]
             if not pruned_files:
-                error_message_box('There are no files that need to be icrementally tagged in this database!', None)
+                error_message_box('There are no files that need to be incrementally tagged in this database!', None)
                 return
             self.subwindows['incremental tag'] = MultiFileTaggingWindow(files_to_tag=pruned_files,
                                                                         database_to_modify=self.displayed_database,
@@ -2900,7 +3167,7 @@ class MainWindow(tk.Tk):
         tracked_dirs_menu.add_command(label="Clear processing queue...", command=self.do_clear_processing_queue)
         tracked_dirs_menu.add_separator()
         tracked_dirs_menu.add_command(label="Re-containerize deprecated formats ...", command=self.do_recontainerize_deprecated)
-        tracked_dirs_menu.add_command(label="Schedule large-size downsizing ...", command=self.do_schedule_large_downsizing)
+        tracked_dirs_menu.add_command(label="Schedule large-video downsizing ...", command=self.do_schedule_large_downsizing)
         tracked_dirs_menu.add_command(label="Schedule high-bitrate downsizing ...", command=self.do_schedule_hi_bitrate_downsizing)
         tracked_dirs_menu.add_command(label="Schedule extra stream elimination ... [#FIXME]", command=self.do_schedule_spurious_stream_elimination)
         top_level_menu.add_cascade(label="Processing", menu=tracked_dirs_menu)

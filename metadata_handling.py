@@ -9,6 +9,7 @@ editing that metadata.
 import bz2
 import collections
 import datetime
+import functools
 import json
 import os
 import pickle
@@ -91,9 +92,19 @@ def read_and_validate_database(from_where: Path) -> MutableMapping:
         if ('incrementally_tagged' in file_data['data'][p]) and (file_data['data'][p]['incrementally_tagged']):
             if not file_data['data'][p]['tags']:
                 file_data['data'][p]['incrementally_tagged'] = False
-    for field in ('include video', 'include audio', 'include others', 'holding directory', 'strip phrases'):
-        if field not in file_data['settings']:
+
+    if 'settings' not in file_data:
+        file_data['settings'] = utils.blank_settings_template()
+    for field in utils.blank_settings_template():
+        if (field not in file_data['settings']) or (not file_data['settings'][field]):
             file_data['settings'][field] = utils.blank_settings_template()[field]
+
+    if 'metadata' not in file_data:
+        file_data['metadata'] = utils.blank_metadata_template()
+    for field in utils.blank_metadata_template():
+        if (field not in file_data['metadata']) or (not file_data['metadata'][field]):
+            file_data['metadata'][field] = utils.blank_metadata_template()[field]
+
     return file_data
 
 
@@ -703,6 +714,27 @@ class MetadataStore(MutableMapping):
             self.write_data()
 
     def _is_ignorable_directory(self, p: Path) -> bool:
+        """Given P, a Path, determine whether P represents a directory that is either
+        on the "ignore directories" list for SELF, or else a subdirectory of that
+        directory. If so, returns True.
+
+        Returns False in all other circumstances, including if P is not a directory.
+
+        Makes no attempt to determine whether P is in SELF, contains any files in SELF,
+        or bears any relationship whatsoever to SELF besides being on the ignore-
+        directories list for SELF or a directory beneath it.
+        """
+        assert isinstance(p, Path)
+        if not p.is_dir():
+            return False
+
+        for ignore in [Path(p).resolve() for p in self.settings['skipped_dirs']]:
+            if (ignore in p.parents) or (ignore == p):
+                return True
+
+        return False
+
+    def _is_file_in_ignorable_directory(self, p: Path) -> bool:
         """Returns True if P is tracked in SELF and is beneath any ignore directories
         for SELF.
 
@@ -715,65 +747,62 @@ class MetadataStore(MutableMapping):
         if p not in self:
             return False
 
-        par = p.parent.resolve()
-        for ignore in [Path(p).resolve() for p in self.settings['skipped_dirs']]:
-            if (ignore in par.parents) or (ignore.resolve() == par):
-                return True
-        return False
+        return self._is_ignorable_directory(p.parent.resolve())
 
     def _clean_ignored_files(self) -> None:
         """Go through all files tracked in SELF, removing tracking information for any file
         that is beneath a 'skipped directory.'
         """
         for f in [Path(p) for p in self]:
-            if self._is_ignorable_directory(f):
+            if self._is_file_in_ignorable_directory(f):
                 del self[f]
 
     def scan_for_new_files(self) -> None:
         """Scan for new media files in all of the directories containing media files that
-        this database knows about. Includes audio files if there are already any audio
-        files (of known types, checking the prefs configurations) in the database.
-        Includes video files (based on prefs-configured extensions) if there are already
-        any in the database. Includes "other" (non-audio, non-video) files if there are
-        already any in the database.
+        this database knows about. Includes audio files if the database is configured to
+        include them. Same for video and "other" (non-audio, non-video) files.
 
         Descends through all of the known directories recursively. Checks first to
         eliminate any subdirectories of directories that are already going to be
-        searched so that nothing is searched twice.
+        searched so that nothing is walked twice twice.
 
         Takes steps to ensure that no files wind up in the database that are in (at any
         level of remove) a directory we're supposed to skip scanning.
         """
-        all_paths = dict()      # maps resolved  -> path as specified
-        for f in (Path(f) for f in self):
-            if f.exists():
-                if f.is_file():
-                    all_paths[f.resolve().parent] = f.parent
-                elif f.is_dir:
-                    if not self._is_ignorable_directory(f):
-                        all_paths[f.resolve()] = f
+        dirs, skips = set(), set()
+        for f in (Path(f).resolve() for f in self):
+            if f.is_file():
+                p = f.parent
+            elif f.is_dir():
+                p = f
+            else:
+                continue
+            if (p in skips) or (p in dirs):
+                continue
+            if self._is_ignorable_directory(p):
+                skips.add(p)
+            else:
+                dirs.add(p)
 
-        # OK, we've got a list of all directories mentioned, mapped to what directory the database thinks they are.
-        # Now build a new dict that maps in the same way, but doesn't include subdirectories of anything else in the list.
-        cleaned_paths = dict()
-        for f in sorted(all_paths.keys(), key=lambda i: len(i.parents)):        # iterate over shorter paths first.
+        cleaned_paths = set()
+        for d in sorted(dirs, key=lambda f: len(list(f.parents))):  # Go through list in shortest-path-to-longest-path order.
             dup = False
-            for cmp in cleaned_paths.keys():
-                if cmp.samefile(f) or cmp in f.parents:
-                    dup = True
-                    break
+            for par in d.parents:
+                if par in cleaned_paths:
+                    dup = True                                      # If a parent dir is in the to-visit list, skip its child dir.
             if not dup:
-                cleaned_paths[f] = all_paths[f]
+                cleaned_paths.add(d)
 
         # Now, recurse through each of the unique directories we've found, adding any new files.
         oldlen = len(self)
-        has_video, has_audio, has_other = self.settings['include video'], self.settings['include audio'], self.settings['include others']
-        for p in cleaned_paths.keys():
-            self.populate_all_data(p, has_video, has_audio, has_other, recurse=True, suppress_write=False)
+        track_video, track_audio, track_other = self.settings['include video'], self.settings['include audio'], self.settings['include others']
+        for p in cleaned_paths:
+            self.populate_all_data(p, track_video, track_audio, track_other, recurse=True,
+                                   exclude_dirs=[Path(d) for d in self.settings['skipped_dirs']], suppress_write=False)
 
         # Finally, ensure that nothing in the database is in a directory we're supposed to skip scanning.
         self._clean_ignored_files()
-        print("Scanned %d directories, and added %d files!" % (len(cleaned_paths), len(self)-oldlen))
+        print("Scanned %d top-level directories and their subdirectories, and added %d files!" % (len(cleaned_paths), len(self)-oldlen))
 
     def prune_missing_files(self):
         """Goes through all the files tracked in self.mapping, removing entries for files that
@@ -955,19 +984,39 @@ class MetadataStore(MutableMapping):
         if ('next_processing' not in self[which_file]) or not isinstance(self[which_file]['next_processing'], list):
             self[which_file]['next_processing'] = list()
 
+    def clear_next_processing(self, which_file: Path) -> None:
+        """Make sure that WHICH_FILE is not scheduled for any work on the next processing
+        run.
+
+        Calling this function is preferable to simply setting a file's 'next_processing'
+        attribute to an empty list, because at some point in the future more will be
+        required than simply clearing the list of ffmpeg parameters to be used on the
+        next run. When that happens, functions that call this method will be compliant,
+        while functions that simply set 'next_processing' to an empty list will be
+        introducing subtle probelsm to databases.
+        """
+        self[which_file]['next_processing'] = list()
+
     def set_argument_parameter(self, which_file: Path,
                                argument: str,
                                argument_parameter: typing.Union[str, None],
-                               only_if_absent: bool = False) -> None:
+                               only_if_absent: bool = False,
+                               suppress_write: bool = True) -> None:
         """Sets the 'next_processing' argument and its parameter, as defined in
         fu.set_argument_parameter(). If ONLY_IF_ABSENT is specified to be True, then the
         function will do nothing instead of overwriting an existing value.
+
+        Unless suppress_write is True (the default), writes the database to disk after
+        the change is made. Because this is a small operation and the method is often
+        called quite often, the default for SUPPRESS_WRITE, unusually, is True.
         """
         assert isinstance(which_file, Path)
         if only_if_absent and (argument in self[which_file]['next_processing']):
             return
         self._ensure_next_processing(which_file)
         self[which_file]['next_processing'] = fu.set_argument_parameter(self[which_file]['next_processing'], argument, argument_parameter)
+        if not suppress_write:
+            self.write_data()
 
     def vf_filterchain_as_dict(self, which_file: Path) -> typing.Union[OrderedDict, dict]:
         """Get an OrderedDict representing the filterchain for the currently specified
@@ -1119,7 +1168,7 @@ class MetadataStore(MutableMapping):
         if 'next_processing' in self[which_file]:
             self[which_file]['next_processing'] = fu.validate_codec_specs(self[which_file]['next_processing'])
         else:
-            self[which_file]['next_processing'] = list()
+            self._ensure_next_processing(which_file)
 
     def schedule_audio_removal(self, which_file: Path,
                                suppress_write: bool=False):
@@ -1166,8 +1215,10 @@ class MetadataStore(MutableMapping):
             self.write_data()
 
     def schedule_video_resize(self, which_file: Path,
-                              new_width: int = None,
-                              new_height: int = None,
+                              new_width: typing.Optional[int] = None,
+                              new_height: typing.Optional[int] = None,
+                              max_width: typing.Optional[int] = None,
+                              max_height: typing.Optional[int] = None,
                               suppress_write: bool = False) -> None:
         """Schedules video resizing for the next processing run. If NEW_WIDTH and/or
         NEW_HEIGHT are specified, uses those as the new height and width of the video,
@@ -1176,16 +1227,50 @@ class MetadataStore(MutableMapping):
         just checks that the current video size meets those basic requirements and
         adjusts as necessary if not.
 
+        Instead of specifying NEW_WIDTH and NEW_HEIGHT, a MAX_HEIGHT and MAX_WIDTH can
+        be specified instead. In that case, a new size will be picked automatically that
+        preserves the aspect ratio of the original video and maximizes its new size.
+        NEW_HEIGHT and NEW_WIDTH cannot be specified at the same time as MAX_HEIGHT and
+        MAX_WIDTH. If either of MAX_WIDTH and MAX_HEIGHT is specified, both must be.
+
         Writes the modified metadata store to disk unless SUPPRESS_WRITE is True.
 
         Does not actually resize the video, just schedules resizing for the next run.
         """
         assert isinstance(which_file, Path)
-        if new_width is None: assert new_height is None
-        if new_height is None: assert new_width is None
+        if new_width is None:
+            assert new_height is None
+        if new_height is None:
+            assert new_width is None
+        if (max_width is not None) or (max_height is not None):
+            assert max_height is not None
+            assert max_width is not None
+            assert new_width is None
+            assert new_height is None
         self._ensure_next_processing(which_file)
 
         metadata = self.get_movie_metadata(which_file, suppress_write=suppress_write)
+        if max_width is not None:
+            # if we've reached this point and this is True, max_height must also not be None.
+            # it must also be the case that a new width and height are not exactly specified.
+            new_width, new_height = int(metadata['frame width']), int(metadata['frame height'])
+            if (new_width <= max_width) and (new_height <= max_height):
+                return                                  # ergo, nothing to do here!
+            aspect_ratio = new_width / new_height
+            height_based_on_width = max_width / aspect_ratio
+            width_based_on_height = max_height * aspect_ratio
+            if height_based_on_width > max_height:
+                new_height, new_width = max_height, min(round(max_height * aspect_ratio), max_width)
+            elif width_based_on_height > max_width:
+                new_height, new_width = min(round(max_width / aspect_ratio), max_height), max_width
+            else:
+                area_maximizing_width = round(max_width * (max_width / aspect_ratio))
+                area_maximizing_height = round(max_height * (max_height * aspect_ratio))
+                if area_maximizing_width >= area_maximizing_height:
+                    new_width, new_height = max_width, round(max_width / aspect_ratio)
+                else:
+                    new_width, new_height = round(max_height * aspect_ratio), max_height
+
         if new_width is None:
             new_width, new_height = int(metadata['frame width']), int(metadata['frame height'])
             aspect_ratio = new_width / new_height
@@ -1202,6 +1287,29 @@ class MetadataStore(MutableMapping):
         self.set_vf_option(which_file, 'scale', '%d:%d' % (new_width, new_height))
         if not suppress_write:
             self.write_data()
+
+    def schedule_aspect_ratio_change(self, which_file: Path,
+                                     new_width: int,
+                                     new_height: int,
+                                     fully_reencode: bool,
+                                     suppress_write: bool = False) -> None:
+        """Schedule an aspect ratio change for WHICH_FILE during the next processing run.
+        NEW_WIDTH and NEW_HEIGHT must be specified. If FULLY_REENCODE is True, then the
+        video will be re-encoded; this is slow and lossy but is honored by all video
+        players, because it entirely re-creates the video stream. If FULLY_REENCODE is
+        False, no re-encoding is performed; an "aspect ratio" header is instead written
+        to the file. This is fast and involves no loss of quality, but not all video
+        players honor it.
+        """
+        try:
+            if fully_reencode:
+                self.schedule_video_resize(which_file=which_file, new_width=new_width, new_height=new_height, suppress_write=True)
+            else:
+                self._ensure_next_processing(which_file)
+                self.set_argument_parameter(which_file, argument='-aspect', argument_parameter=f"{new_width}:{new_height}", suppress_write=True)
+        finally:
+            if not suppress_write:
+                self.write_data()
 
     def schedule_video_rotation(self, which_file: Path,
                                 how_much: int,                           # FIXME: annotate type!
@@ -1698,11 +1806,188 @@ class MetadataStore(MutableMapping):
             self.write_data()
 
 
-force_test = False
+def schedule_deprecated_recontainerizing(which_store: 'MetadataStore') -> None:
+    """Take any Flash videos with the .flv extension and transfer their data to an
+    .mp4 container. Also do the same for containers in other deprecated formats, as
+    defined in the 'deprecated_containers' prefs key.
+
+    On the first pass, we just try copying the internal codec data, though of course
+    if that doesn't work a second pass with re-encoding will be scheduled.
+    """
+    @functools.lru_cache(maxsize=None)
+    def decide_if_deprecated(extension: str) -> bool:
+        """Utility function: decide, based on extension, if this file needs to be
+        recontainerized.
+        """
+        extension = extension.strip().lstrip('.').strip().lower()
+        if len(extension) > 7:
+            return True
+        return extension.lower().strip() in [c.lower().strip() for c in pref('deprecated_containers')]
+
+    total = 0
+    for p in which_store:
+        p = Path(p)
+        if decide_if_deprecated(p.suffix):
+            which_store._ensure_next_processing(p)
+            which_store.validate_codec_specs(p)
+            which_store.set_argument_parameter(p, '-acodec', 'copy', only_if_absent=True)
+            which_store.set_argument_parameter(p, '-vcodec', 'copy', only_if_absent=True)
+            total += 1
+    if total:
+        print("Scheduled %d videos in deprecated formats for recontainerization!" % total)
+
+
+def schedule_large_downsizing(which_store: 'MetadataStore',
+                              max_width: int = None,
+                              max_height: int = None) -> None:
+    """Convenience function: Go through videos with cached metadata and schedule those
+    that are large for downsampling on the next processing run.
+
+    MAX_HEIGHT and MAX_WIDTH are the maximum height and width. If they are None or
+    otherwise Falsey, then the values specified in the preferences are used instead.
+    """
+    if not max_width:
+        max_width = pref('max_video_width')
+    if not max_height:
+        max_height = pref('max_video_height')
+
+    l1 = which_store.select_videos_from_movie_metadata(lambda p, rec: (int(rec['frame height']) > max_height),
+                                                       'frame height', int, True)
+    l2 = which_store.select_videos_from_movie_metadata(lambda p, rec: (int(rec['frame width']) > max_width),
+                                                       'frame width', int, True)
+    large_videos = sorted([i for i in list(set(l1 + l2)) if i.exists()])
+    for i, f in enumerate(large_videos):
+        which_store.schedule_video_resize(f, max_width=max_width, max_height=max_height, suppress_write=True)
+        if ((i + 1) % 100 == 0) or ((i + 1) >= len(large_videos) - 3):
+            if i > 0:
+                which_store.write_data()
+            print("Scheduled %d of %d videos for downsampling!" % (i + 1, len(large_videos)))
+    which_store.write_data()
+
+
+def schedule_hi_bitrate_downsizing(which_store: 'MetadataStore') -> None:
+    """Convenience function: Go through videos with cached metadata and schedule those
+    that use a high bitrate for downsampling on the next processing run.
+    """
+    def find_hi_bitrate(p: Path, rec: dict) -> bool:
+        """Evaluates whether a given video, based on its metadata, is exceeding its target
+        bitrate by a large enough amount to be worth re-encoding for space savings.
+
+        Sanity checks: if we don't know the height or width, or can't make integers of
+        them, we shouldn't touch  the video. This is obviously not nearly enough error-
+        checking, and yet it's all we're currently doing.
+        """
+        if ('frame height' not in rec) or ('frame width' not in rec) or ('bitrate' not in rec):
+            return False
+        try:
+            _ = int(rec['frame height'])
+            _ = int(rec['frame width'])
+            _ = int(rec['bitrate'])
+        except (ValueError,):
+            return False
+        if (utils.kush_gauge(rec['frame width'], rec['frame height']) * pref('max_kush_gauge_leeway')) <= int(rec['bitrate']):
+            return True
+        return False
+
+    hi_bitrate_videos = which_store.select_videos_from_movie_metadata(find_hi_bitrate, exclude_recompressed_files=True)
+    for i, f in enumerate(hi_bitrate_videos):
+        which_store.schedule_video_resize(f, suppress_write=True)  # 'resize' works as well as if it were 'recompress' here.
+        if ((i + 1) % 100 == 0) or ((i + 1) >= len(hi_bitrate_videos) - 3):
+            if i > 0:
+                which_store.write_data()
+            print("Scheduled %d of %d videos for recompression!" % (i + 1, len(hi_bitrate_videos)))
+    which_store.write_data()
+
+
+def schedule_spurious_stream_elimination(which_store: 'MetadataStore') -> None:
+    """Most of the time, what we want is for a video file to have a single audio stream
+    and a single video stream. This goes through metadata for all known video files
+    and asks the user what to do about files that have more streams than that.
+
+    #FIXME: Needs to be able to interact with the user from a GUI! (Currently, it
+    only tries to interact on the command line.)
+    """
+    def find_polyploid_videos(p: Path, rec: dict) -> bool:
+        try:
+            if len(rec['all_streams']) > 2:
+                return True
+            if len(rec['video_streams']) > 1:
+                return True
+            if len(rec['audio_streams']) > 1:
+                return True
+            if len(rec['all_streams']) > (len(rec['video_streams']) + len(rec['audio_streams'])):
+                return True
+        except (KeyError,):
+            return False  # Don't schedule for recompression if we can't interpret the data
+        return False  # If none of the criteria above are met, the video file is not polyploid.
+
+    polyploid_videos = which_store.select_videos_from_movie_metadata(find_polyploid_videos, exclude_recompressed_files=False)
+    polyploid_videos = [v for v in polyploid_videos if '-map' not in which_store[v]['next_processing']]
+    for i, f in enumerate(sorted(polyploid_videos)):
+        which_store._ensure_next_processing(f)
+        if '-map' not in which_store[f]['next_processing']:  # If we've already scheduled stream mapping, leave it alone.
+            print("\nSpurious streams: %s (%d of %d)" % (f, i, len(polyploid_videos)))
+            for s in which_store[f]['movie_metadata']['all_streams']:
+                print(s)
+            if input("Keep just first two? ").strip().lower().startswith('y'):
+                keepers = "0, 1"
+            else:
+                keepers = input("Enter comma-separated list of zero-indexed streams to keep: ")
+            for stream in [k.strip() for k in keepers.split(',')]:
+                which_store[f]['next_processing'].extend(['-map', '0:' + stream])   # Not .set_argument_parameter(), which would only allow one mapping
+        if ((i % 50) == 0) or (len(polyploid_videos) == i + 1):
+            which_store.write_data()
+
+
+def schedule_audio_recompression(which_store: 'MetadataStore') -> None:
+    """Finds "wasteful" audio and schedules the audio for recompression.
+
+    FIXME: constants for what constitutes "wasteful" are hard-coded!
+
+    FIXME: BROKEN: this sometimes results in re-encoded audio being silent!
+    """
+    print("WARNING! This scheduler is broken: it damages audio streams!")
+    def find_wasteful_audio(p: Path, rec: dict) -> bool:
+        if ('audio stream count' in rec) and (isinstance(rec['audio stream count'], int)) and (rec['audio stream count'] > 1):
+            print("WARNING: %s has multiple audio streams, not touching audio ..." % p)
+            return False
+        try:
+            if int(rec['audio sample rate']) > 48000:
+                return True
+        except (KeyError, IndexError, ValueError, TypeError):
+            pass
+        try:
+            if rec['audio channels'] > 2:
+                return True
+        except (KeyError, TypeError, ValueError):
+            pass
+        try:
+            if (rec['audio bitrate'] / rec['audio channels']) > 96:  # Chances are, we've already caught this with the tests above, but check anyway.
+                return True
+        except(KeyError, TypeError, ValueError):
+            pass
+        return False
+
+    wasteful_audio_videos = which_store.select_videos_from_movie_metadata(find_wasteful_audio, exclude_recompressed_files=False)
+    for i, f in enumerate(wasteful_audio_videos):
+        which_store._ensure_next_processing(f)
+        if int(which_store[f]['movie_metadata']['audio channels']) > 2:
+            # do "nightmode" downsampling, see https://superuser.com/questions/852400/properly-downmix-5-1-to-stereo-using-ffmpeg
+            which_store[f]['next_processing'].extend(['-acodec', 'dca', '-af', "pan=stereo|FL=FC+0.30*FL+0.30*BL|FR=FC+0.30*FR+0.30*BR"])
+        if int(which_store[f]['movie_metadata']['audio sample rate']) > 48000:
+            which_store[f]['next_processing'].extend(['-ar', '48000'])
+        if (which_store[f]['movie_metadata']['audio bitrate'] / which_store[f]['movie_metadata']['audio channels']) > 96:
+            which_store[f]['next_processing'].extend(['-ab', str(round(96 * which_store[f]['movie_metadata']['audio channels']))])
+    which_store.write_data()
+
+
+force_test = True
 if __name__ == "__main__":
     if force_test:
         import sys
-        # debugging code goes here
+        d = MetadataStore(Path('/media/patrick/b42ae87d-c564-4aaf-957d-23f0072ac43d/.oubliette/.metadata.dat'))
+        print(d)
+        d.scan_for_new_files()
         sys.exit()
 
     print("Sorry, no self-test code in this module!")
