@@ -2735,7 +2735,12 @@ class MainWindow(tk.Tk):
         """Relocate the database to a new location, adjusting the internal references
         to external files to match their new relative location.
         """
-        not_implemented_GUI()       # FIXME!
+        new_path = filedialog.asksaveasfilename()
+        if new_path:
+            self.displayed_database.move_database(new_location=Path(new_path))
+            self.rebuild_list()
+        else:
+            self.status_bar.set_text("Canceled.", immediate=True)
 
     @only_if_DB_loaded
     @trap_and_report_errors

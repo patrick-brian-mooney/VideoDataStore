@@ -381,6 +381,70 @@ class MetadataStore(MutableMapping):
         if data:
             self.update(data)
 
+    def move_database(self, new_location: Path,
+                      delete_old_database: bool = True) -> None:
+        """Moves the SELF database to a new location, which must be specified as (of
+        course) NEW_LOCATION. NEW_LOCATION can be either a full path to a new file, in
+        which case that becomes the full name ond location of the new file; or else it
+        can be the full pathname of the folder that is to contain the database; in that
+        second case, the filename is the same as it previously was in the previous
+        folder. Either option can be a relative (to the current working directory, which
+        is the old location of the database) instead of absolute path.
+
+        Moving the database does NOT move the files it refers to; it simply means that,
+        henceforth, they will be referred to by a path relative to the new location of
+        the database instead of relative to the old location. This of course means that
+        every key in the database has to be re-indexed using its new relative index.
+
+        Unless DELETE_OLD_DATABASE is False, the old database is deleted. This is almost
+        certainly a sensible move in almost all circumstances.
+        """
+        assert isinstance(new_location, Path)
+        assert self.file_location
+
+        self.write_data()           # Have an on-disk copy of the latest info before we start monkeying with it.
+        try:
+            self.writer.join()      # Wait for the write to finish.
+        except (AttributeError,):   # If displayed_database.writer is None, or becomes None, the writer is finished.
+            pass
+
+        olddir = os.curdir
+        backup = self.__dict__.copy()           # Something to restore from if something goes wrong
+        old_file_loc = self.file_location
+
+        if new_location.is_dir():
+            new_location = new_location / self.file_location.name
+        new_location = new_location.resolve()
+
+        try:
+            # Produce a duplicate list of the data indexed in SELF, only indexed by canonical, instead of relative, URL
+            absolute_index = dict()
+            for key in self:
+                absolute_index[Path(key).resolve()] = self[key]
+                del self[key]
+
+            # also produce a list of the ignore directories, indexed by canonical full path
+            absolute_ignores = [Path(f).resolve() for f in self.settings['skipped_dirs']]
+
+            # we now have a dict of every file, indexed by canonical path, with the metadata tracked for that file.
+            # we also have an empty database. We now change working directory and the path to the database and re-add
+            # the data, indexed relative to the new location.
+            new_location.write_text('', encoding='utf-8')           # We need there to be an actual file there, or relative_to() won't work.
+            self.file_location = new_location
+            os.chdir(new_location.parent)
+            for key, value in absolute_index.items():
+                self[key] = value               # path conversion is automatically performed by the db's dunder methods.
+
+            self.settings['skipped_dirs'] = [str(utils.relative_to(new_location, f)) for f in absolute_ignores]
+
+            self.write_data()                   # Write the data to disk in the new location
+            if delete_old_database:
+                old_file_loc.unlink()
+        except (Exception,) as errrr:
+            print(f"Unable to move database! The system said: {errrr}.")
+            os.chdir(olddir)
+            self.__dict__ = backup
+
     @property
     def _all_tags_yielder(self) -> typing.Generator[str, None, None]:
         """Yields every tag applied to any file in the database, one at a time, each tag
@@ -589,9 +653,8 @@ class MetadataStore(MutableMapping):
                           include_other_files: bool = False,
                           recurse: bool = False,
                           exclude_dirs: typing.Iterable = (),
-                          visited: typing.Iterable = list(),
-                          suppress_write: bool = True,
-                          ) -> None:
+                          visited: typing.Iterable = (),
+                          suppress_write: bool = True) -> None:
         """Populates all relevant data for files in the folder specified as WHICH_DIR.
         If INCLUDE_VIDEO_FILES is True (the default), populates data for video files.
         If INCLUDE_AUDIO_FILES is True, also populates data for audio files. If
@@ -655,7 +718,7 @@ class MetadataStore(MutableMapping):
             elif p.is_dir() and recurse:
                 self.populate_all_data(which_folder=p, recurse=True, include_video_files=include_video_files,
                                        include_audio_files=include_audio_files, include_other_files=include_other_files,
-                                       exclude_dirs=exclude_dirs, visited=(visited + [which_folder]),
+                                       exclude_dirs=exclude_dirs, visited=(list(visited) + [which_folder]),
                                        suppress_write=True)
         if not suppress_write:
             self.write_data()
@@ -1987,7 +2050,7 @@ if __name__ == "__main__":
         import sys
         d = MetadataStore(Path('/media/patrick/b42ae87d-c564-4aaf-957d-23f0072ac43d/.oubliette/.metadata.dat'))
         print(d)
-        d.scan_for_new_files()
+        d.move_database(new_location=Path('/media/patrick/b42ae87d-c564-4aaf-957d-23f0072ac43d/.metadata.dat'), delete_old_database=False)
         sys.exit()
 
     print("Sorry, no self-test code in this module!")

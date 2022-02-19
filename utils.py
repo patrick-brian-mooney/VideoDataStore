@@ -255,6 +255,11 @@ def path_of(what: str) -> typing.Union[str, None]:
     filesystem path to it as a string. If we cannot determine the filesystem path,
     return WHAT unmodified, in the hope that it represents an executable in the
     system $PATH.
+
+    # FIXME! Only works on POSIX-compliant systems. Windows users are still left out by
+    Bill Gates's bRAvE dECiSiOn tO Do tHiNGs mY oWN bRAvE wAy.
+
+    # FIXME! use shutil.which() instead!
     """
     try:
         result = subprocess.run(['which', what], stdout=subprocess.PIPE, check=True).stdout
@@ -273,15 +278,20 @@ def relative_to(from_where: Path,
     Relies largely on os.path.relpath(), but that's not *quite* what we want here;
     if FROM_WHERE is a file, we don't want the initial '../' that means "move up
     from that file to its parent directory"; users expect '../' to mean "'"move up
-    fromone directory to another," not "take the parent of this file," which is a
+    from one directory to another," not "take the parent of this file," which is a
     rather pedantic interpretation from a UI perspective even if it's perfectly
-    correct from a path-operation perspective
+    correct from a path-operation perspective.
+
+    In fact, os.path.relpath() assumes both components are directories, which is
+    kind of weird, so we test and correct both FROM_WHERE and TO_WHERE.
     """
     assert isinstance(from_where, Path)
     assert isinstance(to_where, Path)
 
     if from_where.is_file():
         from_where = from_where.parent
+    if to_where.is_file():
+        to_where = to_where.parent
 
     return os.path.relpath(to_where, from_where)
 
