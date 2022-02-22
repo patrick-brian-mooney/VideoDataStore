@@ -1469,7 +1469,7 @@ class MultiFileTaggingWindow(tk.Toplevel):
         If there is no current reference to a file that's being tagged, just silently do
         nothing.
         """
-        if (self.current_file) and (self.current_file.exists()):            # IF we've deleted the current file, just move along.
+        if (self.current_file) and (self.current_file.exists()):            # If we've deleted the current file, just move along.
             if self._extract_tags():        # Only treat this file as tagged if we've actually tagged it.
                 self.database_to_modify[self.current_file]['tags'] = self._extract_tags()
                 if self.current_file in self.files_to_tag:
@@ -2345,20 +2345,22 @@ class DatabaseInfoWindow(tk.Toplevel):
         tk.Label(self, text=self.which_database.metadata['database created']).grid(row=1, column=1, sticky=tk.W, columnspan=3)
         tk.Label(self, text="Files tracked: ").grid(row=2, column=0, sticky=tk.E)
         tk.Label(self, text=str(len(self.which_database))).grid(row=2, column=1, sticky=tk.W, columnspan=3)
-        tk.Label(self, text="Unique tags: ").grid(row=3, column=0, sticky=tk.E)
-        tk.Label(self, text=str(len(self.which_database.all_tags))).grid(row=3, column=1, sticky=tk.W)
+        tk.Label(self, text="Files queued for processing: ").grid(row=3, column=0, sticky=tk.E)
+        tk.Label(self, text=str(len(self.which_database._videos_to_process))).grid(row=3, column=1, sticky=tk.W, columnspan=3)
+        tk.Label(self, text="Unique tags: ").grid(row=4, column=0, sticky=tk.E)
+        tk.Label(self, text=str(len(self.which_database.all_tags))).grid(row=4, column=1, sticky=tk.W)
         self.tracks_videos_checkbutton = WrappedCheckbutton(self, text="Tracks videos")
         if self.which_database.settings['include video']:
             self.tracks_videos_checkbutton._setval(True)
-        self.tracks_videos_checkbutton.grid(row=4, column=1, sticky=tk.W, columnspan=3)
+        self.tracks_videos_checkbutton.grid(row=5, column=1, sticky=tk.W, columnspan=3)
         self.tracks_audio_checkbutton = WrappedCheckbutton(self, text="Tracks audio files")
         if self.which_database.settings['include audio']:
             self.tracks_audio_checkbutton._setval(True)
-        self.tracks_audio_checkbutton.grid(row=5, column=1, sticky=tk.W, columnspan=3)
+        self.tracks_audio_checkbutton.grid(row=6, column=1, sticky=tk.W, columnspan=3)
         self.tracks_other_checkbutton = WrappedCheckbutton(self, text="Tracks other files")
         if self.which_database.settings['include others']:
             self.tracks_other_checkbutton._setval(True)
-        self.tracks_other_checkbutton.grid(row=6, column=1, sticky=tk.W, columnspan=3)
+        self.tracks_other_checkbutton.grid(row=7, column=1, sticky=tk.W, columnspan=3)
 
         tk.Label(self, text="Database title: ").grid(row=10, column=0, sticky=tk.E)
         self.db_title_entry = WrappedEntry(self, width=80)
@@ -3098,6 +3100,7 @@ class MainWindow(tk.Tk):
         if file_to_merge:
             oldlen = len(self.displayed_database)
             self.displayed_database.import_metadata(Path(file_to_merge))
+            self.rebuild_list()
             self.status_bar.set_text("Added %d files by merging %s" % (len(self.displayed_database) - oldlen, file_to_merge))
             self.status_bar.queue_default_text()
 

@@ -95,28 +95,28 @@ config_directories = [                  # directories in which we search for con
 #FIXME! we need a constant representing /dev/null, because on Windows, of course, it's just NUL to ffmpeg.
 
 
-def blank_settings_template() -> collections.defaultdict:
+def blank_settings_template() -> dict:
     """Create an empty settings template to track the settings for a new VideoDataStore.
     """
-    return collections.defaultdict(collections.defaultdict, {
+    return {
         'skipped_dirs': list(),
         'include video': True,
         'include audio': False,
         'include others': False,
         'holding directory': None,
         'strip phrases': list(),
-    })
+    }
 
 
-def blank_metadata_template() -> collections.defaultdict:
-    return collections.defaultdict(collections.defaultdict, {
+def blank_metadata_template() -> dict:
+    return {
         'program': __progname__,
         'URL': website_URL,
         'database title': '',
         'database maintainer': '',
         'database description': '',
         'database created': datetime.datetime.now().isoformat(' '),
-    })
+    }
 
 
 # Next, some utility functions.

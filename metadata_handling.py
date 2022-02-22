@@ -12,7 +12,6 @@ import datetime
 import functools
 import json
 import os
-import pickle
 import shlex
 import shutil
 import subprocess
@@ -21,7 +20,7 @@ import time
 import typing
 import uuid
 
-from collections import defaultdict, OrderedDict
+from collections import OrderedDict
 from collections.abc import MutableMapping
 from pathlib import Path
 from tkinter import *
@@ -70,7 +69,7 @@ def read_and_validate_database(from_where: Path) -> MutableMapping:
     """
     assert isinstance(from_where, Path)
     with bz2.open(from_where, 'rb') as metadata_file:
-        file_data = pickle.load(metadata_file)
+        file_data = json.load(metadata_file)
     if 'version' not in file_data:              # Version zero files don't have a 'version' field.
         file_data = _update_version_zero_to_version_one(file_data)
 
@@ -255,24 +254,26 @@ class MetadataWriter(threading.Thread):
     while returning control to the main program thread. Keeps a queue of data
     waiting to be written; if new data comes in faster than it can be written out,
     older data is abandoned. Since we really only want to write the most recent data
-    (plus the second-most-recent data as in the .bak file), this helps to ensure
+    (plus the second-most-recent data as the .bak file), this helps to ensure
     that we do not queue up thousands of changes that are written only to be
     overwritten later.
 
     To use, create a new object, save a reference to it in the parent object, and
     call its run() method. Initializing the object requires a reference to the
-    parent MetadataSore, plus the data to be written (a pickle-serialized stream).
+    parent MetadataSore, plus the data to be written (a JSON-serialized stream).
     While the runner is running, data can be appended to its queue from the main
     program thread (or any other thread, really). The thread will keep running until
     the queue is empty, at which time the thread quits, blanking out the reference
     to it that the parent object holds. Creation and running of threads are
     abstracted away by the MetadataStore's .write_data() method, which handles
-    the process as a whole.
+    the whole writing kerfuffle.
     """
-    _max_writing_queue_length = 12      # Maximum number of to-write objects tracked. 12 is DEFINITELY overkill already.
+    _max_writing_queue_length = 6      # Maximum number of to-write objects tracked. 6 is DEFINITELY overkill already.
 
     def __init__(self, parent: 'MetadataStore',
-                 data: typing.Optional[bytes]=None):
+                 data: typing.Optional[dict] = None):
+        if data:
+            assert isinstance(data, dict)
         threading.Thread.__init__(self)
         self.parent = parent
         self.to_write = list()          # Unlikely ever to grow all that long, so performance shouldn't be an issue.
@@ -280,12 +281,16 @@ class MetadataWriter(threading.Thread):
         if data:
             self.queue_for_write(data)
 
-    def queue_for_write(self, data: bytes) -> None:
-        """Adds DATA (a pickle.dumps output stream) to the to-write queue.
+    def queue_for_write(self, data: dict) -> None:
+        """Adds  DATA (a structured file record) to the to-write queue.
+
+        JSON encoding is done by the _write method because it is relatively slow, and
+        doing this in the background helps to keep the process responsive when dealing
+        with large files.
         """
         with self.mutex:
             self.to_write.append(data)
-            if len(self.to_write):          # Grown too long? Just keep the ls _MAX_WRITING_QUEUE_LENGTH entries
+            if len(self.to_write) > self._max_writing_queue_length:  # Grown too long? Just keep most recent entries.
                 self.to_write = self.to_write[-self._max_writing_queue_length:]
 
     def _write(self) -> None:
@@ -298,8 +303,8 @@ class MetadataWriter(threading.Thread):
             try:
                 with self.mutex:
                     data = self.to_write.pop(0)
-                with bz2.open(fname, 'wb') as metadata_file:
-                    metadata_file.write(data)
+                with bz2.open(fname, 'wt') as metadata_file:
+                    metadata_file.write(json.dumps(data, indent='\t'))
                 if self.parent.file_location.exists():
                     new_name = Path(str(self.parent.file_location) + '.bak')
                     self.parent.file_location.rename(new_name)
@@ -316,10 +321,7 @@ class MetadataWriter(threading.Thread):
 
 
 # The metadata collection is a dictionary that maps file paths to information about those files. "file paths" means
-# absolute paths to the files, and matching is performed to match files to absolute pathnames. Requesting information
-# about a file that doesn't have any information stored creates a default mapping to store information. "information
-# about files" is stored in defaultdicts, so that requesting information that hasn't yet been stored about a file
-# returns a blank response.
+# paths to the files relative to the database location.
 
 # Fields that have been defined so far:
 #   'recompressed'          : boolean: has video been recompressed already?
@@ -357,7 +359,7 @@ class MetadataStore(MutableMapping):
         """
         assert isinstance(file_location, (Path, type(None)))
 
-        self.mapping = defaultdict(defaultdict)                 # The actual underlying file-tracking data
+        self.mapping = {}                                       # The actual underlying file-tracking data
         self.settings = utils.blank_settings_template()         # Settings stored in the VideoDataStore itself
         self.metadata = utils.blank_metadata_template()         # Metadata for this VideoDataStore.
         self.writer = None
@@ -629,7 +631,7 @@ class MetadataStore(MutableMapping):
         assert isinstance(p, Path)
         if p.is_file():                     # Otherwise, silently skip it.
             if p not in self:
-                self[p] = defaultdict(defaultdict, {'original_mdate': p.stat().st_mtime})
+                self[p] = {'original_mdate': p.stat().st_mtime}
             elif ('original_mdate' not in self[p]):
                 self[p]['original_mdate'] = p.stat().st_mtime
 
@@ -886,8 +888,9 @@ class MetadataStore(MutableMapping):
     def rename_file(self, which_file: Path,
                     new_name: Path,
                     suppress_write: bool = False) -> None:
-        """Rename WHICH_FILE to NEW_NAME, while associating the data currently indexed in
-        SELF with NEW_NAME instead of the current name of WHICH_FILE.
+        """Rename WHICH_FILE to NEW_NAME in the filesystem, while associating the data
+        currently indexed in SELF with NEW_NAME instead of the current name of
+        WHICH_FILE.
 
         Will happily overwrite an existing file at NEW_NAME with no warning.
 
@@ -923,16 +926,16 @@ class MetadataStore(MutableMapping):
         }
 
     def write_data(self) -> None:
-        """Write the file metadata to disk. Or, rather, serialize it using the pickle
-        module and enqueue the data for writing.
+        """Write the file metadata to disk. Or, rather, serialize it using the json
+        module, and enqueue the data for writing.
         """
         if self.writer:
-            self.writer.queue_for_write(data=pickle.dumps(self._disk_representation(), protocol=3))
-            # Avoid race conditions: if self.writer has disappeared while we're adding the data to be queued, try again.
+            self.writer.queue_for_write(data=self._disk_representation())
+            # Avoid race conditions: if self.writer has disappeared while we're adding the data to be queued, just try again.
             if not self.writer:
                 self.write_data()
         else:
-            self.writer = MetadataWriter(parent=self, data=pickle.dumps(self._disk_representation(), protocol=3))
+            self.writer = MetadataWriter(parent=self, data=self._disk_representation())
             self.writer.start()
 
     def export_metadata(self, export_location: typing.Optional[Path]=None) -> None:
@@ -947,10 +950,10 @@ class MetadataStore(MutableMapping):
         else:
             assert isinstance(export_location, Path)
             assert not export_location.is_dir()
-        export_location.write_text(json.dumps(self.mapping, indent=2, default=str))
+        export_location.write_text(json.dumps(self.mapping, indent=2))
 
     def import_metadata(self, import_location: typing.Optional[Path] = None,
-                        suppress_write: bool=False) -> None:
+                        suppress_write: bool = False) -> None:
         """Import a JSON file into the metadata store, supplementing but not replacing the
         data already there. (Duplicate keys are overwritten, however.)
         """
@@ -960,17 +963,13 @@ class MetadataStore(MutableMapping):
             assert isinstance(import_location, Path)
             assert not import_location.is_dir()
 
-        json_data = defaultdict(defaultdict, json.loads(import_location.read_text()))
-        if not isinstance(self.mapping, defaultdict):
-            self.mapping = defaultdict(defaultdict, self.mapping)
+        json_data = json.loads(import_location.read_text())
         for i, f in enumerate(json_data):
-            if not isinstance(json_data[f], defaultdict):
-                json_data[f] = defaultdict(defaultdict, json_data[f])
             if f in self:
                 self[f].update(json_data[f])
             else:
                 self[f] = json_data[f]
-            if ((i + 1) % 1000) == 0:
+            if (((i + 1) % 1000) == 0) or ((i + 1) >= (len(json_data) - 3)):
                 print("Imported %d of %d entries!" % (i + 1, len(json_data)))
         if not suppress_write:
             self.write_data()
