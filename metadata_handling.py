@@ -260,18 +260,19 @@ class MetadataWriter(threading.Thread):
 
     To use, create a new object, save a reference to it in the parent object, and
     call its run() method. Initializing the object requires a reference to the
-    parent MetadataSore, plus the data to be written (a JSON-serialized stream).
+    parent_window MetadataSore, plus the data to be written (a JSON-serialized stream).
     While the runner is running, data can be appended to its queue from the main
     program thread (or any other thread, really). The thread will keep running until
     the queue is empty, at which time the thread quits, blanking out the reference
-    to it that the parent object holds. Creation and running of threads are
+    to it that the parent_window object holds. Creation and running of threads are
     abstracted away by the MetadataStore's .write_data() method, which handles
     the whole writing kerfuffle.
     """
     _max_writing_queue_length = 6      # Maximum number of to-write objects tracked. 6 is DEFINITELY overkill already.
 
     def __init__(self, parent: 'MetadataStore',
-                 data: typing.Optional[dict] = None):
+                 data: typing.Optional[dict] = None,
+                 completion_notification_func: typing.Optional[typing.Callable] = None):
         if data:
             assert isinstance(data, dict)
         threading.Thread.__init__(self)
@@ -279,9 +280,10 @@ class MetadataWriter(threading.Thread):
         self.to_write = list()          # Unlikely ever to grow all that long, so performance shouldn't be an issue.
         self.mutex = threading.Lock()
         if data:
-            self.queue_for_write(data)
+            self.queue_for_write(data, completion_notification_func=completion_notification_func)
 
-    def queue_for_write(self, data: dict) -> None:
+    def queue_for_write(self, data: dict,
+                        completion_notification_func: typing.Optional[typing.Callable] = None) -> None:
         """Adds  DATA (a structured file record) to the to-write queue.
 
         JSON encoding is done by the _write method because it is relatively slow, and
@@ -289,13 +291,14 @@ class MetadataWriter(threading.Thread):
         with large files.
         """
         with self.mutex:
-            self.to_write.append(data)
+            self.to_write.append((data, completion_notification_func))
             if len(self.to_write) > self._max_writing_queue_length:  # Grown too long? Just keep most recent entries.
                 self.to_write = self.to_write[-self._max_writing_queue_length:]
 
     def _write(self) -> None:
         """Writes the data that is waiting to be written to disk.
         """
+        completion_func = None
         while self.to_write:
             fname = None
             while (fname is None) or (fname.exists()):
@@ -303,8 +306,9 @@ class MetadataWriter(threading.Thread):
             try:
                 with self.mutex:
                     data = self.to_write.pop(0)
+                completion_func = data[1] or completion_func                          # Track the latest non-nil completion function.
                 with bz2.open(fname, 'wt') as metadata_file:
-                    metadata_file.write(json.dumps(data, indent='\t'))
+                    metadata_file.write(json.dumps(data[0], indent='\t'))
                 if self.parent.file_location.exists():
                     new_name = Path(str(self.parent.file_location) + '.bak')
                     self.parent.file_location.rename(new_name)
@@ -314,6 +318,8 @@ class MetadataWriter(threading.Thread):
             finally:
                 if fname.exists():  # If we got this far and the temp file still exists, delete it.
                     fname.unlink()
+        if completion_func:
+            completion_func()
         self.parent.writer = None
 
     def run(self) -> None:
@@ -333,6 +339,7 @@ class MetadataWriter(threading.Thread):
 #   'file_metadata'         : dict: cached metadata from the filesystem.
 #   'original_mdate'        : Unix timestamp for when the file was first indexed.
 #   'incrementally_tagged'  : boolean: has video been tagged incrementally through the incremental tagging process?
+#   'incremental_temp_skip' : boolean: file has been temporarily skipped in the incremental tagging process.
 
 
 class MetadataStore(MutableMapping):
@@ -925,17 +932,17 @@ class MetadataStore(MutableMapping):
             'settings': self.settings,
         }
 
-    def write_data(self) -> None:
+    def write_data(self, completion_notification_func: typing.Optional[typing.Callable] = None) -> None:
         """Write the file metadata to disk. Or, rather, serialize it using the json
         module, and enqueue the data for writing.
         """
         if self.writer:
-            self.writer.queue_for_write(data=self._disk_representation())
+            self.writer.queue_for_write(data=self._disk_representation(), completion_notification_func=completion_notification_func)
             # Avoid race conditions: if self.writer has disappeared while we're adding the data to be queued, just try again.
             if not self.writer:
-                self.write_data()
+                self.write_data(completion_notification_func=completion_notification_func)
         else:
-            self.writer = MetadataWriter(parent=self, data=self._disk_representation())
+            self.writer = MetadataWriter(parent=self, data=self._disk_representation(), completion_notification_func=completion_notification_func)
             self.writer.start()
 
     def export_metadata(self, export_location: typing.Optional[Path]=None) -> None:
@@ -1868,7 +1875,8 @@ class MetadataStore(MutableMapping):
             self.write_data()
 
 
-def schedule_deprecated_recontainerizing(which_store: 'MetadataStore') -> None:
+# Utility functions for scheduling work to be done on files.
+def schedule_deprecated_recontainerizing(which_store: MetadataStore) -> None:
     """Take any Flash videos with the .flv extension and transfer their data to an
     .mp4 container. Also do the same for containers in other deprecated formats, as
     defined in the 'deprecated_containers' prefs key.
@@ -1899,7 +1907,7 @@ def schedule_deprecated_recontainerizing(which_store: 'MetadataStore') -> None:
         print("Scheduled %d videos in deprecated formats for recontainerization!" % total)
 
 
-def schedule_large_downsizing(which_store: 'MetadataStore',
+def schedule_large_downsizing(which_store: MetadataStore,
                               max_width: int = None,
                               max_height: int = None) -> None:
     """Convenience function: Go through videos with cached metadata and schedule those
@@ -1927,7 +1935,7 @@ def schedule_large_downsizing(which_store: 'MetadataStore',
     which_store.write_data()
 
 
-def schedule_hi_bitrate_downsizing(which_store: 'MetadataStore') -> None:
+def schedule_hi_bitrate_downsizing(which_store: MetadataStore) -> None:
     """Convenience function: Go through videos with cached metadata and schedule those
     that use a high bitrate for downsampling on the next processing run.
     """
@@ -1961,7 +1969,7 @@ def schedule_hi_bitrate_downsizing(which_store: 'MetadataStore') -> None:
     which_store.write_data()
 
 
-def schedule_spurious_stream_elimination(which_store: 'MetadataStore') -> None:
+def schedule_spurious_stream_elimination(which_store: MetadataStore) -> None:
     """Most of the time, what we want is for a video file to have a single audio stream
     and a single video stream. This goes through metadata for all known video files
     and asks the user what to do about files that have more streams than that.
@@ -2001,7 +2009,7 @@ def schedule_spurious_stream_elimination(which_store: 'MetadataStore') -> None:
             which_store.write_data()
 
 
-def schedule_audio_recompression(which_store: 'MetadataStore') -> None:
+def schedule_audio_recompression(which_store: MetadataStore) -> None:
     """Finds "wasteful" audio and schedules the audio for recompression.
 
     FIXME: constants for what constitutes "wasteful" are hard-coded!
@@ -2047,9 +2055,10 @@ force_test = True
 if __name__ == "__main__":
     if force_test:
         import sys
-        d = MetadataStore(Path('/media/patrick/b42ae87d-c564-4aaf-957d-23f0072ac43d/.oubliette/.metadata.dat'))
-        print(d)
-        d.move_database(new_location=Path('/media/patrick/b42ae87d-c564-4aaf-957d-23f0072ac43d/.metadata.dat'), delete_old_database=False)
+        import gui
+        # w = gui.MainWindow(Path('/media/patrick/b42ae87d-c564-4aaf-957d-23f0072ac43d/.oubliette/.metadata.dat'))
+        w = gui.MainWindow(Path('/home/patrick/Documents/programming/python_projects/VideoDataStore/samples/.metadata.dat'))
+        w.video_list.scroller.rebuild_single_list_item('MVI_0411.mp4')
         sys.exit()
 
     print("Sorry, no self-test code in this module!")

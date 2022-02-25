@@ -18,6 +18,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import threading
 import typing
 import webbrowser
 
@@ -464,6 +465,14 @@ class WrappedListbox(tk.Listbox):
     """Just a wrapper for a Listbox that presents a consistent interface for use with
     a DataGetter frame.
     """
+    def __init__(self, *pargs,
+                 options: typing.List,
+                 **kwargs):
+        tk.Listbox.__init__(self, *pargs, **kwargs)
+        l = [str(l) for l in options]
+        self.insert(tk.END, *l)
+        self.selection_set(0)
+
     def _getval(self) -> str:
         """Get the value of the widget. Annoyingly, Tkinter widgets don't all have a
         unified name for the routine that gets the current value of the control, and
@@ -682,7 +691,7 @@ class DataGetter(tk.Frame):
     the user. Needs to be put into a dialog window, of course; get_data_from_user(),
     below, does that and handles the resulting user actions.
     """
-    def __init__(self, parent: tk.Frame,
+    def __init__(self, parent: typing.Union[tk.Frame, tk.Toplevel, tk.Tk],
                  data_needed: typing.Dict[str, typing.Any],
                  *pargs, **kwargs):
         """A Frame containing widgets that, together, prompt the user for the data_needed.
@@ -728,11 +737,8 @@ class DataGetter(tk.Frame):
             elif constraints['kind'] == list:
                 assert ('validator' not in constraints) or (constraints['validator'] is None), f"Item {name} requested from DataGetter is a ListBox, but was passed a VALIDATOR function, which is not allowed!"
                 assert isinstance(constraints['initial'], typing.Iterable), f"Item {name} requested from DataGetter is supposed to be a ListBox, but specified ListBox options don't make sense"
-                assert len(constraints['initial']) > 1, f"Item {name} is supposed to be a ListBox, but fewer than two options were provided to the constructor!"
-                l = [str(l) for l in constraints['initial']]
-                opts = tk.StringVar(value=l)
-                right_field = WrappedListbox(grid, listvariable=opts, height=min(5, len(l)), selectbackground='Black', selectforeground='White', activestyle='none')
-                right_field.selection_set(0)
+                assert len(constraints['initial']) >= 1, f"Item {name} is supposed to be a ListBox, but fewer than one option were provided to the constructor!"
+                right_field = WrappedListbox(grid, options=constraints['initial'], height=min(5, len(constraints['initial'])), selectbackground='Black', selectforeground='White', activestyle='none', exportselection=False)
                 right_field.grid(column=1, row=row_num, sticky=tk.W, columnspan=2)
             elif constraints['kind'] in (float, int):
                 right_field = WrappedEntry(grid, relief=tk.SUNKEN, width=16)
@@ -745,6 +751,8 @@ class DataGetter(tk.Frame):
             elif constraints['kind'] == bool:
                 right_field = WrappedCheckbutton(grid, anchor=tk.W, relief=tk.SUNKEN)
                 right_field.grid(column=1, row=row_num, sticky=tk.W, columnspan=2)
+                if constraints['initial']:
+                    right_field._setval(True)
             else:
                 raise RuntimeError(f"make_widgets() was requested to get data of type {constraints['kind']} for field "
                                    f"{name}; no idea how to comply!")
@@ -1178,7 +1186,7 @@ class FileTaggerPane(ShellQuotedParametersPane):
     note_text = "Separate tags with spaces. Shell-style quoting or escaping allows tags to contain whitespace."
 
     def extract_tags(self) -> typing.List[str]:
-        return self._extract_quoted_params()
+        return list(collections.OrderedDict.fromkeys(self._extract_quoted_params()).keys())
 
     def set_tags(self, tags: typing.List[str]) -> None:
         self._set_params(tags)
@@ -1300,7 +1308,15 @@ class MultiFileTaggingWindow(tk.Toplevel):
         tk.Toplevel.__init__(self, *pargs, **kwargs)
         self.protocol("WM_DELETE_WINDOW", self.done_tagging)
         self.title(f"Tagging {database_to_modify.file_location.name}")
-        self.files_to_tag = [f if (isinstance(f, Path)) else Path(f) for f in files_to_tag]
+
+        self.files_to_skip = [f if (isinstance(f, str)) else str(f) for f in files_to_tag if (('incremental_temp_skip' in database_to_modify[f] and (database_to_modify[f]['incremental_temp_skip'])))]
+        # testing for inclusion is a set is much faster than in a lit, so build a set to test
+        files_to_skip = set(self.files_to_skip)
+        self.files_to_tag = [f if (isinstance(f, str)) else str(f) for f in files_to_tag if str(f) not in files_to_skip]
+        # Now replace both lists with Path() equivalents
+        self.files_to_skip = [Path(p) for p in self.files_to_skip]
+        self.files_to_tag = [Path(p) for p in self.files_to_tag]
+
         self.database_to_modify = database_to_modify
         self.current_file = None
         self.num_already_tagged_files = num_already_tagged_files
@@ -1443,7 +1459,7 @@ class MultiFileTaggingWindow(tk.Toplevel):
         """
         if self.current_file:
             self.current_file_name_label['text'] = f"Currently tagging: {self.current_file}"
-        self.completion_label['text'] = f"Tagged / Remaining: {self.num_already_tagged_files} / {len(self.files_to_tag)}"
+        self.completion_label['text'] = f"Tagged / Remaining: {self.num_already_tagged_files} / {len(self.files_to_tag) + len(self.files_to_skip)}"
 
     def _populate_tags(self, tags: typing.List[str]) -> None:
         """Put the tags from TAGS into SELF's tags pane's editable tags field.
@@ -1466,16 +1482,23 @@ class MultiFileTaggingWindow(tk.Toplevel):
         """Apply the currently entered tags to the file currently being tagged.
 
         If there are no tags, instead pretend that we'd hit the "Skip this file" button.
-        If there is no current reference to a file that's being tagged, just silently do
-        nothing.
+        If the tags haven't changed relative to the tags currently in the database, i.e.
+        haven't been edited while the dialog box was open, also silently behave as if
+        the user had hit the "Skip this file" button.
+
+        If there is no current reference to a file that's being tagged, or that file no
+        longer exists, just silently do nothing.
         """
         if (self.current_file) and (self.current_file.exists()):            # If we've deleted the current file, just move along.
-            if self._extract_tags():        # Only treat this file as tagged if we've actually tagged it.
+            if (self._extract_tags()) and (self.database_to_modify[self.current_file]['tags'] != self._extract_tags()):
+                # Only treat this file as tagged if we've actually tagged it.
                 self.database_to_modify[self.current_file]['tags'] = self._extract_tags()
                 if self.current_file in self.files_to_tag:
                     self.files_to_tag.remove(self.current_file)
                 self.database_to_modify[self.current_file]['incrementally_tagged'] = True
                 self.num_already_tagged_files += 1
+                if 'incremental_temp_skip' in self.database_to_modify[self.current_file]:
+                    del self.database_to_modify[self.current_file]['incremental_temp_skip']
                 self.database_to_modify.write_data()
             else:                           # Otherwise, if tags field is empty, act as if we're skipping this file.
                 self.skip_this_file()
@@ -1491,9 +1514,15 @@ class MultiFileTaggingWindow(tk.Toplevel):
         """
         try:
             self._approve_current_tags()
-        except ValueError:
-            error_message_box("Cannot move on to next file: Unbalanced quotation marks!", None)
+        except ValueError as errrr:
+            error_message_box("Cannot move on to next file: Unbalanced quotation marks!", errrr)
             return
+        if (self.files_to_skip) and (not self.files_to_tag):
+            for f in self.files_to_skip:
+                if 'incremental_temp_skip' in self.database_to_modify[f]:
+                    del self.database_to_modify[f]['incremental_temp_skip']
+            self.files_to_tag.extend(self.files_to_skip)
+            self.files_to_skip = list()
         if self.files_to_tag:
             self.current_file = self.files_to_tag[0]
             self._populate_tags(self.database_to_modify[self.current_file]['tags'])
@@ -1510,20 +1539,23 @@ class MultiFileTaggingWindow(tk.Toplevel):
         Put it at the end of the list of files to be tagged, and move on to the next file,
         setting up the dialog box for that file.
         """
-        if self._extract_tags():
-            if not confirm_prompt("Really abandon existing tags?"):
-                return
-        skipped_file = self.current_file
-        if skipped_file in self.files_to_tag:
-            self.files_to_tag.remove(skipped_file)
-        self.files_to_tag.append(skipped_file)
+        if self.current_file in self.database_to_modify:
+            # Theoretically, the file could have disappeared (been deleted, etc.) If so, nothing to do but move on.
+            if (self._extract_tags() != self.database_to_modify[self.current_file]['tags']):
+                if not confirm_prompt("Really abandon existing tags?"):
+                    return
+            skipped_file = self.current_file
+            if skipped_file in self.files_to_tag:
+                self.files_to_tag.remove(skipped_file)
+            self.files_to_skip.append(skipped_file)
+            self.database_to_modify[skipped_file]['incremental_temp_skip'] = True
         self.current_file = None
         self.display_next_file()
 
     def done_tagging(self) -> None:
         """Confirm that the user is done tagging, then call the final wrap-up routines.
         """
-        if (self._extract_tags()):
+        if (self._extract_tags()) and (self._extract_tags() != self.database_to_modify[self.current_file]['tags']):
             if not (confirm_prompt(f"Save changes to tags for {Path(self.current_file).name} and stop tagging?")):
                 return
             self._approve_current_tags()
@@ -1535,6 +1567,7 @@ class MultiFileTaggingWindow(tk.Toplevel):
         """Handle the 'view' button.
         """
         view_media([self.current_file])
+        self.parent_window.video_list.scroller.the_list.see(self.current_file)
 
 
 class TagsTreeView(FlexibleTreeview):
@@ -1811,6 +1844,63 @@ class MainTreeview(FlexibleTreeview):
         self.master.master.master.rebuild_list()
 
     @trap_and_report_errors
+    def handle_create_playlist(self) -> None:
+        """Create a playlist including the selected media files. Optionally, open the
+        playlist immediately in a specified application.
+        """
+        which_files = self._root().video_list.scroller.the_list.selection()
+        if not which_files:
+            self._root().status_bar.set_text("No files selected!", immediate=True)
+            self._root().status_bar.set_default_text()
+            return
+        data_requested = {
+            'Playlist type': {'kind': list,
+                               'validator': None,
+                               'initial': ['.m3u, relative', '.m3u, absolute', '.m3u8, relative', '.m3u8, absolute']},
+            'Open playlist in default player': {'kind': bool, 'validator': None, 'initial': False},
+        }
+        if pref('helper-apps'):
+            data_requested['Open playlist in helper app'] = {'kind': bool, 'validator': None, 'initial': False}
+            data_requested['Which helper application'] = {
+                'kind': list,
+                'validator': None,
+                'initial': list(pref('helper-apps').keys())
+            }
+        data = get_data_from_user(data_needed=data_requested, window_title=f'Create playlist for {len(which_files)}...')
+        if not data:
+            self._root().status_bar.set_text("Canceled.", immediate=True)
+            self._root().status_bar.set_default_text()
+            return
+        if data['Playlist type'] == '.m3u, relative':
+            format, relative = 'm3u', True
+        elif data['Playlist type'] == '.m3u, absolute':
+            format, relative = 'm3u', False
+        elif data['Playlist type'] == '.m3u8, relative':
+            format, relative = 'm3u8', True
+        elif data['Playlist type'] == '.m3u8, absolute':
+            format, relative = 'm3u8', False
+        else:
+            raise RuntimeError("Impossible playlist format somehow selected!")
+        if data['Open playlist in default player']:
+            apps_to_open = [pref('media-viewer')]
+        else:
+            apps_to_open = list()
+        if 'Open playlist in helper app' in data:
+            if data['Open playlist in helper app']:
+                helper_apps = pref('helper-apps')
+                app_name = data['Which helper application']
+                app_path = str(helper_apps[app_name])
+                apps_to_open.append(pref('helper-apps')[data['Which helper application']])
+        save_location = filedialog.asksaveasfilename()
+        if not save_location:
+            self._root().status_bar.set_text("Canceled.", immediate=True)
+            return
+        save_location = Path(save_location)
+        utils.produce_playlist([Path(p) for p in which_files], save_location, format, not relative)
+        for a in apps_to_open:
+            subprocess.Popen([str(a), str(save_location)])
+
+    @trap_and_report_errors
     def handle_tag(self) -> None:
         """Handle the 'Tag files ...' right-click command.
 
@@ -1920,14 +2010,17 @@ class MainTreeview(FlexibleTreeview):
             generic_add_ffmpeg_parameters(self._root().displayed_database, f)
         self._root().displayed_database.write_data()
 
+    @trap_and_report_errors
     def do_execute_with(self, prog: Path) -> None:
         """Open the currently selected files using PROG, which is the full path to
         a program.
         """
         assert isinstance(prog, Path)
+        assert prog.is_file(), f"Helper app {prog} is a not a regular file!"
         files = [str(p) for p in self._root().entire_current_selection()]
         subprocess.Popen([str(prog.resolve())] + files)
 
+    @trap_and_report_errors
     def do_add_new_helper_app(self) -> None:
         """Add a new helper app to the Open With ... menu.
         """
@@ -1953,6 +2046,7 @@ class MainTreeview(FlexibleTreeview):
         redirect_prints_to_status_bar(self._root().status_bar, True, utils.prefs.save_preferences)
         self.rebuild_helper_apps_menu()
 
+    @trap_and_report_errors
     def do_remove_helper_apps(self) -> None:
         """View and edit the list of helper apps.
         """
@@ -1968,7 +2062,7 @@ class MainTreeview(FlexibleTreeview):
         """
         self.helper_app_menu.delete(0, 'end')
         for name, prog in pref('helper-apps').items():
-            self.helper_app_menu.add_command(label=name, command=lambda: self.do_execute_with(Path(prog)))
+            self.helper_app_menu.add_command(label=name, command=lambda p=prog: self.do_execute_with(Path(p)))
         self.helper_app_menu.add_separator()
         self.helper_app_menu.add_command(label="Add helper application ...", command=self.do_add_new_helper_app)
         self.helper_app_menu.add_command(label="View/edit helper applications ...", command=self.do_remove_helper_apps)
@@ -1988,6 +2082,9 @@ class MainTreeview(FlexibleTreeview):
         self.column_body_popup.add_separator()
         self.column_body_popup.add_command(label="Tag video(s) ...", command=self.handle_tag)
         self.column_body_popup.add_command(label="Clear tags ...", command=self.clear_tags)
+        self.column_body_popup.add_separator()
+        self.column_body_popup.add_command(label="Create playlist for selected videos ...", command=self.handle_create_playlist)
+        self.column_body_popup.add_separator()
 
         menu_schedule = tk.Menu(self.column_body_popup, tearoff=pref('allow-tearoffs'))
         self.column_body_popup.add_cascade(menu=menu_schedule, label="Schedule processing")
@@ -2181,12 +2278,54 @@ class VideoScroller(tk.Frame):
         self.the_list.config(displaycolumns=tuple())
         self.the_list.delete(*self.the_list.get_children())
 
+    def _entry_data(self, which_file: str,
+                    which_database: typing.Optional[mh.MetadataStore] = None) -> typing.List[str]:
+        """Get the list of items that need to be inserted into the VideoScroller list for
+        WhiCH_FILE. It looks up the data in  WHICH_DATABASE, which may be omitted; if it
+        is omitted, it will be looked up from the root window's 'displayed_database'
+        attribute. This takes time, though, so specifying it manually is wise in a time-
+        critical operation, such as when rebuilding the entire database.
+        """
+        if not which_database:
+            which_database = self.master.master.displayed_database
+        file_data = which_database[which_file]
+
+        ret = [Path(which_file).name, ]
+        try:
+            ret.append(str(which_database[which_file]['movie_metadata']['length']).strip())
+        except(KeyError,):
+            ret.append('')
+        except(Exception,) as errrr:
+            pass
+        if 'tags' in file_data:
+            ret.append(', '.join(file_data['tags']))
+        else:
+            ret.append('')
+        try:  # file last modified time
+            ret.append(str(datetime.datetime.fromtimestamp(file_data['file_metadata']['st_mtime'])))
+        except Exception as errrr:
+            ret.append('')
+        try:  # file size
+            ret.append(str(file_data['file_metadata']['cache_size']))
+        except Exception as errrr:
+            ret.append('')
+        ret.append(str(Path(which_file).parent) + os.path.sep)  # Add the file location.
+
+        return ret
+
+    def rebuild_single_list_item(self, which_file: str,
+                    which_database: typing.Optional[mh.MetadataStore] = None) -> None:
+        """Rebuild the display of a single item, representing WHICH_FILE, in the list
+        that represents WHICH_DATABASE. If WHICH_DATABASE is None, it is (more slowly)
+        computed from the main program window's displayed database.
+        """
+        self.the_list.item(which_file, text=which_file, values=self._entry_data(which_file, which_database))
+
     def rebuild_list(self) -> None:
-        """Rebuild the list, based on the contents of the global data store in
-        dt.Node._all_nodes.
+        """Rebuild the list, based on the contents of the root window's displayed_database
+        MetadataStore
 
         # FIXME: preserve the current selection.
-        # FIXME: there are no Nodes!
         """
         self.empty_list()
 
@@ -2202,28 +2341,9 @@ class VideoScroller(tk.Frame):
             self.the_list.column(col, anchor="w", stretch=True)
             self.the_list.heading(col, text=col, command=lambda _col=col: self.the_list.sort_by_column(_col))
 
+        db = self.master.master.displayed_database
         for key, value in self.master.master.displayed_database.items():
-            item_values = [Path(key).name,]
-            try:
-                item_values.append(str(self.master.master.displayed_database[key]['movie_metadata']['length']).strip())
-            except(KeyError,):
-                item_values.append('')
-            except(Exception,) as errrr:
-                pass
-            if 'tags' in value:
-                item_values.append(', '.join(value['tags']))
-            else:
-                item_values.append('')
-            try:                        # file last modified time
-                item_values.append(str(datetime.datetime.fromtimestamp(value['file_metadata']['st_mtime'])))
-            except Exception as errrr:
-                item_values.append('')
-            try:                        # file size
-                item_values.append(str(value['file_metadata']['cache_size']))
-            except Exception as errrr:
-                item_values.append('')
-            item_values.append(str(Path(key).parent) + os.path.sep)         # Add the file location.
-            self.the_list.insert('', 'end', iid=key, text=str(value), values=item_values)
+            self.the_list.insert('', 'end', iid=key, text=str(value), values=self._entry_data(key, db))
 
         self.re_sort_list()
 
@@ -2445,10 +2565,58 @@ class DatabaseInfoWindow(tk.Toplevel):
         self.close_window()
 
 
+class TaskScheduler(object):
+    """An object that schedules tasks in a queue and periodically executes them. It
+    executes the tasks from whichever thread launches it, of course, and its primary
+    purpose is to be started from the main Tkinter thread and allow non-time-
+    critical tasks to be scheduled for execution from the main TKinter thread. That
+    is, this object allows Tkinter actions to be scheduled from outside of the main
+    thread.
+
+    It uses the Tkinter .after() method to execute at most a few actions per second,
+    and only during idle time, so it's not suitable for actions that need to happen
+    very soon. Still, actions that it executes should be quick.
+    """
+    def __init__(self, parent: 'MainWindow'):
+        self.parent_window = parent
+        self.to_execute = collections.deque()
+        self.mutex = threading.Lock()
+        self.parent_window.after(1, self.execute_one)       # schedule our first run as immediately as possible.
+
+    def queue_task(self, task: typing.Callable, *pargs, **kwargs) -> None:
+        """Adds TASK, a callable function, to the to_execute queue, along with its
+        positional and keyword arguments.
+
+        JSON encoding is done by the _write method because it is relatively slow, and
+        doing this in the background helps to keep the process responsive when dealing
+        with large files.
+        """
+        with self.mutex:
+            self.to_execute.append({'task': task, 'pargs': pargs, 'kwargs': kwargs})
+
+    def execute_one(self) -> None:
+        """Pops a task off of the queue and executes it, if there the queue holds a
+        waiting task. Executes only one task from the queue, no matter how many are
+        waiting to be executed. Schedules itself to run again in a few hundred
+        milliseconds.
+        """
+        if len(self.to_execute) == 0:
+            self.parent_window.after(200, self.execute_one)
+            return
+        with self.mutex:
+            data = self.to_execute.popleft()
+            data['task'](*data['pargs'], **data['kwargs'])
+            self.parent_window.after(100, self.execute_one)
+
+
 class MainWindow(tk.Tk):
     """A top-level window that displays a MetadataStore object.
     """
-    def __init__(self, *pargs, **kwargs):
+    def __init__(self, database_to_display: typing.Optional[Path] = None,
+                 *pargs, **kwargs):
+        if database_to_display:
+            assert isinstance(database_to_display, Path)
+
         tk.Tk.__init__(self, *pargs, **kwargs)
         self.minsize(150, 100)          # FIXME: is this good enough?
         self.wm_geometry(pref('window-geometry'))
@@ -2463,6 +2631,9 @@ class MainWindow(tk.Tk):
         self.video_list.scroller.the_list.bind("<Delete>", lambda *e: self.video_list.do_delete())
         self.video_list.pack(side=tk.BOTTOM, expand=tk.YES, fill=tk.BOTH)
         self.protocol("WM_DELETE_WINDOW", self.quit)
+        self.scheduler = TaskScheduler(self)
+        if database_to_display:
+            self._load_file(database_to_display)
 
     def _destroy_subwindows(self) -> None:
         """Destroy any sub-windows for the MainWindow, in preparation for opening a new
@@ -2651,6 +2822,12 @@ class MainWindow(tk.Tk):
         self.untarnish()
         self.status_bar.set_text('New empty file created.', immediate=True)
 
+    def say_save_finished(self) -> None:
+        """Convenience function to post the phrase "Saved." to the status bar. Used as a
+        completion function passed to MetadataStore.write_data().
+        """
+        self.scheduler.queue_task(self.status_bar.set_text, what_text='Saved.', immediate=False)
+
     @trap_and_report_errors
     def do_save(self, event=None) -> None:
         """Handle the File/Save command (and other pathways that do the same thing) by
@@ -2660,9 +2837,8 @@ class MainWindow(tk.Tk):
             self._save_as()           # We'll wind up back here after the file dialog ...
             return                      # ... so by the time that call returns, we will have already saved.
         try:
-            self.displayed_database.write_data()
+            self.displayed_database.write_data(completion_notification_func=self.say_save_finished)
             self.untarnish()
-            self.status_bar.set_text('Saved.', immediate=False)
             self.update_GUI_prefs()
         except (Exception,) as errrr:
             error_message_box("Unable to save file!", errrr)
@@ -3104,6 +3280,13 @@ class MainWindow(tk.Tk):
             self.status_bar.set_text("Added %d files by merging %s" % (len(self.displayed_database) - oldlen, file_to_merge))
             self.status_bar.queue_default_text()
 
+    @trap_and_report_errors
+    def do_current_debugging_command(self) -> None:
+        """A frequently rewritten harness that just calls whatever code is needed to help
+        debug whatever's currently being debugged.
+        """
+        print('Here is a breakpoint, do with it as you will')
+
     def make_top_level_menu(self) -> None:
         """Set up the top-level menus, linking them to callback handlers.
 
@@ -3190,11 +3373,23 @@ class MainWindow(tk.Tk):
         help_menu.add_command(label=utils.__progname__ + ' website ...', command=open_program_website)
         top_level_menu.add_cascade(label="Help", menu=help_menu)        # FIXME: additional handling on macOS?
 
+        if pref('debugging'):
+            debugging_menu = tk.Menu(top_level_menu, tearoff=True)
+            debugging_menu.add_command(label="Force-rebuild file list", command=self.rebuild_list)
+            debugging_menu.add_command(label="Show preferences ...", command=lambda: redirect_prints_to_text_box(pprint.pprint, dict(utils.prefs.data), indent=2))
+            debugging_menu.add_separator()
+            debugging_menu.add_command(label="Current test harness", command=self.do_current_debugging_command)
+            top_level_menu.add_cascade(label="Debugging", menu=debugging_menu)
 
-def setup() -> MainWindow:
+
+
+def setup(database_to_display: typing.Optional[Path] = None) -> MainWindow:
     """Do all required setup before the main program runs.
     """
-    ret = MainWindow()
+    if database_to_display:
+        assert isinstance(database_to_display, Path)
+
+    ret = MainWindow(database_to_display)
     # any other setup goes here!
     return ret
 
