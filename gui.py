@@ -383,12 +383,12 @@ def rename_tag(database: mh.MetadataStore,
                 where = cmp_tags.index(cmp_func(to_rename))                             # preserve relative location of tag
                 database[f]['tags'][where] = rename_to
                 database[f]['tags'] = list(collections.OrderedDict.fromkeys(database[f]['tags']).keys())      # eliminate duplicates
+                main_window.video_list.scroller.rebuild_single_list_item(which_file=f, which_database=database)
                 changed += 1
         if changed:
             main_window.status_bar.set_text(f"Changed tag {to_rename} to {rename_to} in {changed} files", immediate=True)
             if tags_window:
                 tags_window.rebuild_tags_list()
-            main_window.rebuild_list()
             database.write_data()
             main_window.status_bar.queue_default_text()
         else:
@@ -420,11 +420,11 @@ def delete_tag(database: mh.MetadataStore,
                     where = cmp_tags.index(to_delete)
                     del database[f]['tags'][where]
                     changed += 1
+                    main_window.video_list.scroller.rebuild_single_list_item(which_file=f, which_database=database)
             if changed:
                 main_window.status_bar.set_text(f"Deleted tag {to_delete} from {changed} files", immediate=True)
                 if tags_window:
                     tags_window.rebuild_tags_list()
-                main_window.rebuild_list()
                 database.write_data()
                 main_window.status_bar.queue_default_text()
         else:
@@ -1808,7 +1808,7 @@ class MainTreeview(FlexibleTreeview):
         """
         for id in self.master.master.master.yield_current_selection():
             self.delete_video(id, suppress_write=True)
-        self.master.master.master.rebuild_list()
+            self.master.delete_list_item(id)
         if not suppress_write:
             self.master.master.master.displayed_database.write_data()
 
@@ -1839,9 +1839,11 @@ class MainTreeview(FlexibleTreeview):
         """Ask for a new name for the selected file, then rename it, keeping track of
         the file's old information under the new name.
         """
+        db = self._root().displayed_database
         for id in self.master.master.master.entire_current_selection():
-            rename_video(id, self._root().displayed_database)
-        self.master.master.master.rebuild_list()
+            rename_video(id, db)
+            # self.master.rebuild_single_list_item(id, db)      # FIXME: this won't work! we're changing the name of the file, which is how it's indexed!
+        self.master.master.master.rebuild_list()                # FIXME! Really, we should be deleting and then re-adding rows in the same position each time through the loop!
 
     @trap_and_report_errors
     def handle_create_playlist(self) -> None:
@@ -1908,13 +1910,14 @@ class MainTreeview(FlexibleTreeview):
         tags common to all, but we don't currently do this. (#FIXME?)
         """
         sel = self._root().entire_current_selection()
-        tags = do_tag_files(sel, self._root().displayed_database)
+        db = self._root().displayed_database
+        tags = do_tag_files(sel, db)
         if tags:
             for f in sel:
                 for tag in [t.strip() for t in tags]:
-                    if tag not in self.master.master.master.displayed_database[f]['tags']:
-                        self.master.master.master.displayed_database[f]['tags'].append(tag)
-            self.master.master.master.rebuild_list()
+                    if tag not in db[f]['tags']:
+                        db[f]['tags'].append(tag)
+                        self.master.rebuild_single_list_item(f, db)
             self.master.master.master.displayed_database.write_data()
 
     @trap_and_report_errors
@@ -1922,11 +1925,12 @@ class MainTreeview(FlexibleTreeview):
         """Handle the 'Remove tags ...' right-click command.
         """
         sel = self.master.master.master.entire_current_selection()
+        db = self.master.master.master.displayed_database
         if confirm_prompt(f"Really clear tags from {len(sel)} file(s)?"):
             for p in sel:
-                self.master.master.master.displayed_database[p]['tags'] = list()
-                self.master.master.master.displayed_database[p]['incrementally_tagged'] = False
-            self.master.master.master.rebuild_list()
+                db[p]['tags'] = list()
+                db[p]['incrementally_tagged'] = False
+                self.master.rebuild_single_list_item(p, db)
 
     @trap_and_report_errors
     def schedule_audio_removal(self) -> None:
@@ -2314,12 +2318,17 @@ class VideoScroller(tk.Frame):
         return ret
 
     def rebuild_single_list_item(self, which_file: str,
-                    which_database: typing.Optional[mh.MetadataStore] = None) -> None:
+                                 which_database: typing.Optional[mh.MetadataStore] = None) -> None:
         """Rebuild the display of a single item, representing WHICH_FILE, in the list
         that represents WHICH_DATABASE. If WHICH_DATABASE is None, it is (more slowly)
         computed from the main program window's displayed database.
         """
         self.the_list.item(which_file, text=which_file, values=self._entry_data(which_file, which_database))
+
+    def delete_list_item(self, which_file: typing.Union[str, Path]) -> None:
+        """Delete a single entry from the list.
+        """
+        self.the_list.delete(str(which_file))
 
     def rebuild_list(self) -> None:
         """Rebuild the list, based on the contents of the root window's displayed_database
@@ -2817,7 +2826,7 @@ class MainWindow(tk.Tk):
                                                       include_audio_files=self.displayed_database.settings['include audio'],
                                                       include_other_files=self.displayed_database.settings['include others'])
             self.displayed_database.write_data()
-        self.video_list.rebuild_list()
+        self.rebuild_list()
         self.set_title()
         self.untarnish()
         self.status_bar.set_text('New empty file created.', immediate=True)
@@ -2881,7 +2890,7 @@ class MainWindow(tk.Tk):
             self.video_list.empty_list()
             self.video_list.entry_filter.entry_text.delete(0, 'end')
             self.displayed_database = mh.MetadataStore(file_location=which_file)
-            self.video_list.rebuild_list()
+            self.rebuild_list()
             self.wm_geometry(old_size)
             self.untarnish()
             self.status_bar.set_text('File opened. %d media files in this database.' % len(self.displayed_database), immediate=False)
