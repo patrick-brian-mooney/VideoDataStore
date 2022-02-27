@@ -1756,6 +1756,47 @@ class MetadataStore(MutableMapping):
                 self.write_data()
 
     @property
+    def _raw_incrementally_tagged_list(self) -> typing.List:
+        """Convenience function for the next two properties: gets the raw list of indexable
+        keys corresponding to files that have been incrementally tagged. Used primarily
+        by other properties that massage the data it returns.
+        """
+        return [f for f in self if ('incrementally_tagged' in self[f] and (self[f]['incrementally_tagged']))]
+
+    @property
+    def _videos_that_have_been_incrementally_tagged(self) -> typing.List:
+        """Returns the list of videos that have been incrementally tagged.
+        """
+        return [Path(f) for f in self._raw_incrementally_tagged_list]
+
+    @property
+    def _num_incrementally_tagged_files(self) -> int:
+        """Returns the number of files that have been incrementally tagged.
+        """
+        return len(self._raw_incrementally_tagged_list)
+
+    @property
+    def _raw_incrementally_skipped_list(self) -> typing.List:
+        """Convenience function for the next two properties. Returns the list of indexable
+        keys corresponding to files that have been skipped during the current round of
+        incremental tagging. used primarily by other properties that massage the data it
+        returns.
+        """
+        return [f for f in self if ('incremental_temp_skip' in self[f] and self[f]['incremental_temp_skip'])]
+
+    @property
+    def _videos_skipped_in_incremental_tagging(self) -> typing.List:
+        """Returns the list of videos that have been skipped during incremental tagging.
+        """
+        return [Path(f) for f in self._raw_incrementally_skipped_list]
+
+    @property
+    def _num_incrementally_skipped_files(self) -> int:
+        """Returns the number of files that have been skipped during incremental tagging.
+        """
+        return len(self._raw_incrementally_skipped_list)
+
+    @property
     def _raw_video_process_list(self) -> typing.List:
         """Convenience function for the next two properties: gets the raw list of indexable
         keys corresponding to files that need to be processed. Used primarily by other

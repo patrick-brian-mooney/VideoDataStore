@@ -52,8 +52,7 @@ def only_if_DB_loaded(func: typing.Callable) -> typing.Callable:
         if inst.displayed_database is not None:
             return func(inst, *args, **kwargs)
         else:
-            inst.status_bar.set_text("WARNING! %s called when no database was loaded! Doing nothing ..." % func.__name__, immediate=True)
-            inst.status_bar.queue_default_text()
+            inst.set_window_status(f"WARNING! {func.__name__} called when no database was loaded! Doing nothing ...", True, True)
     return on_call
 
 
@@ -386,17 +385,15 @@ def rename_tag(database: mh.MetadataStore,
                 main_window.video_list.scroller.rebuild_single_list_item(which_file=f, which_database=database)
                 changed += 1
         if changed:
-            main_window.status_bar.set_text(f"Changed tag {to_rename} to {rename_to} in {changed} files", immediate=True)
+            main_window.set_window_status(f"Changed tag {to_rename} to {rename_to} in {changed} files", True)
             if tags_window:
                 tags_window.rebuild_tags_list()
             database.write_data()
             main_window.status_bar.queue_default_text()
         else:
-            main_window.status_bar.set_text(f"Tag '{to_rename}' not found in any file!")
-            main_window.status_bar.queue_default_text()
+            main_window.set_window_status(f"Tag '{to_rename}' not found in any file!", True, True)
     else:
-        main_window.status_bar.set_text("Canceled.", immediate=True)
-        main_window.status_bar.queue_default_text()
+        main_window.set_window_status("Canceled.", True, True)
 
 
 def delete_tag(database: mh.MetadataStore,
@@ -422,17 +419,15 @@ def delete_tag(database: mh.MetadataStore,
                     changed += 1
                     main_window.video_list.scroller.rebuild_single_list_item(which_file=f, which_database=database)
             if changed:
-                main_window.status_bar.set_text(f"Deleted tag {to_delete} from {changed} files", immediate=True)
+                main_window.set_window_status(f"Deleted tag {to_delete} from {changed} files", True, True)
                 if tags_window:
                     tags_window.rebuild_tags_list()
                 database.write_data()
                 main_window.status_bar.queue_default_text()
         else:
-            main_window.status_bar.set_text('Canceled.', immediate=True)
-            main_window.status_bar.queue_default_text()
+            main_window.set_window_status('Canceled.', True, True)
     else:
-        main_window.status_bar.set_text('Nothing to do!', immediate=True)
-        main_window.status_bar.queue_default_text()
+        main_window.set_window_status('Nothing to do!', True, True)
 
 
 # Wrapper classes to make Tkinter controls have a consistent interface so they can be called abstractly.
@@ -1852,8 +1847,7 @@ class MainTreeview(FlexibleTreeview):
         """
         which_files = self._root().video_list.scroller.the_list.selection()
         if not which_files:
-            self._root().status_bar.set_text("No files selected!", immediate=True)
-            self._root().status_bar.set_default_text()
+            self._root().set_window_status("No files selected!", True, True)
             return
         data_requested = {
             'Playlist type': {'kind': list,
@@ -1870,8 +1864,7 @@ class MainTreeview(FlexibleTreeview):
             }
         data = get_data_from_user(data_needed=data_requested, window_title=f'Create playlist for {len(which_files)}...')
         if not data:
-            self._root().status_bar.set_text("Canceled.", immediate=True)
-            self._root().status_bar.set_default_text()
+            self._root().set_window_status("Canceled.", True, True)
             return
         if data['Playlist type'] == '.m3u, relative':
             format, relative = 'm3u', True
@@ -1895,7 +1888,7 @@ class MainTreeview(FlexibleTreeview):
                 apps_to_open.append(pref('helper-apps')[data['Which helper application']])
         save_location = filedialog.asksaveasfilename()
         if not save_location:
-            self._root().status_bar.set_text("Canceled.", immediate=True)
+            self._root().set_window_status("Canceled.", True, True)
             return
         save_location = Path(save_location)
         utils.produce_playlist([Path(p) for p in which_files], save_location, format, not relative)
@@ -2043,8 +2036,7 @@ class MainTreeview(FlexibleTreeview):
                  'initial': 'Full path to program executable' },
         }, window_title="Helper application to add")
         if not data:
-            self._root().status_bar.set_text('Canceled.', immediate=True)
-            self._root().status_bar.queue_default_text()
+            self._root().set_window_status('Canceled.', True, True)
             return
         utils.prefs.set_helper_app(executable_path=data['program location'], executable_description=data['displayed name'])
         redirect_prints_to_status_bar(self._root().status_bar, True, utils.prefs.save_preferences)
@@ -2136,9 +2128,9 @@ class MainTreeview(FlexibleTreeview):
 
         s, p = len(self.get_children()), len(self.master.master.master.displayed_database)
         if s < p:
-            self.master.master.master.status_bar.set_text("Showing {} of {} media in this database".format(s, p), immediate=True)
+            self._root().set_window_status(f"Showing {s} of {p} media in this database", True, False)
         else:
-            self.master.master.master.status_bar.set_text("Showing {} media in this database".format(s), immediate=True)
+            self._root().set_window_status(f"Showing {p} media in this database", True, False)
 
 
 class VideoFilter(tk.Frame):
@@ -2444,8 +2436,7 @@ class StatusBar(tk.Label):
 
     def set_default_text(self, immediate=False) -> None:
         """Set the status bar text to its default value."""
-        text = '%s media files in this database.' % (len(self.master.displayed_database) if self.master.displayed_database else "No")
-        self.set_text(text, immediate=immediate)
+        self.set_text(f'{len(self.master.displayed_database) if self.master.displayed_database else "No"} media files in this database.', immediate=immediate)
 
     def queue_default_text(self) -> None:
         """Convenience function: more self-documenting code.
@@ -2474,22 +2465,25 @@ class DatabaseInfoWindow(tk.Toplevel):
         tk.Label(self, text=self.which_database.metadata['database created']).grid(row=1, column=1, sticky=tk.W, columnspan=3)
         tk.Label(self, text="Files tracked: ").grid(row=2, column=0, sticky=tk.E)
         tk.Label(self, text=str(len(self.which_database))).grid(row=2, column=1, sticky=tk.W, columnspan=3)
-        tk.Label(self, text="Files queued for processing: ").grid(row=3, column=0, sticky=tk.E)
-        tk.Label(self, text=str(len(self.which_database._videos_to_process))).grid(row=3, column=1, sticky=tk.W, columnspan=3)
-        tk.Label(self, text="Unique tags: ").grid(row=4, column=0, sticky=tk.E)
-        tk.Label(self, text=str(len(self.which_database.all_tags))).grid(row=4, column=1, sticky=tk.W)
+        tk.Label(self, text="Queued for processing: ").grid(row=3, column=0, sticky=tk.E)
+        tk.Label(self, text=str(self.which_database._num_videos_to_process)).grid(row=3, column=1, sticky=tk.W, columnspan=3)
+        tk.Label(self, text="Incrementally tagged: ").grid(row=4, column=0, sticky=tk.E)
+        tk.Label(self, text=f"{self.which_database._num_incrementally_tagged_files} ({self.which_database._num_incrementally_skipped_files} temporarily skipped)").grid(row=4, column=1, sticky=tk.W, columnspan=3)
+
+        tk.Label(self, text="Unique tags: ").grid(row=6, column=0, sticky=tk.E)
+        tk.Label(self, text=str(len(self.which_database.all_tags))).grid(row=6, column=1, sticky=tk.W)
         self.tracks_videos_checkbutton = WrappedCheckbutton(self, text="Tracks videos")
         if self.which_database.settings['include video']:
             self.tracks_videos_checkbutton._setval(True)
-        self.tracks_videos_checkbutton.grid(row=5, column=1, sticky=tk.W, columnspan=3)
+        self.tracks_videos_checkbutton.grid(row=7, column=1, sticky=tk.W, columnspan=3)
         self.tracks_audio_checkbutton = WrappedCheckbutton(self, text="Tracks audio files")
         if self.which_database.settings['include audio']:
             self.tracks_audio_checkbutton._setval(True)
-        self.tracks_audio_checkbutton.grid(row=6, column=1, sticky=tk.W, columnspan=3)
+        self.tracks_audio_checkbutton.grid(row=8, column=1, sticky=tk.W, columnspan=3)
         self.tracks_other_checkbutton = WrappedCheckbutton(self, text="Tracks other files")
         if self.which_database.settings['include others']:
             self.tracks_other_checkbutton._setval(True)
-        self.tracks_other_checkbutton.grid(row=7, column=1, sticky=tk.W, columnspan=3)
+        self.tracks_other_checkbutton.grid(row=9, column=1, sticky=tk.W, columnspan=3)
 
         tk.Label(self, text="Database title: ").grid(row=10, column=0, sticky=tk.E)
         self.db_title_entry = WrappedEntry(self, width=80)
@@ -2529,14 +2523,13 @@ class DatabaseInfoWindow(tk.Toplevel):
 
         if re_scan_files:
             if confirm_prompt("You have changed which types of files are being tracked in this database. Would you like to re-scan the folders containing files and update the database?", title="Update database?"):
-                self.parent_window.status_bar.set_text("Updating database ...", immediate=True)
+                self.parent_window.set_window_status("Updating database ...", True, False)
                 redirect_prints_to_status_bar(self.parent_window.status_bar, False, self.which_database.prune_missing_files)
                 redirect_prints_to_status_bar(self.parent_window.status_bar, False, self.which_database.scan_for_new_files)
                 self.parent_window.rebuild_list()
-                self.parent_window_status_bar.set_default_text(immediate=True)
+                self.parent_window.status_bar.set_default_text(immediate=True)
             else:
-                self.parent_window.status_bar.set_text("Database not updated. Use File/Re-scan .. and File/Remove missing ... to update manually.", immediate=True)
-                self.parent_window.status_bar.set_default_text()
+                self.parent_window.set_window_status("Database not updated. Use File/Re-scan .. and File/Remove missing ... to update manually.", True, True)
         self.which_database.write_data()
         self.close_window()
 
@@ -2653,6 +2646,13 @@ class MainWindow(tk.Tk):
                 self.subwindows[w].destroy()
                 self.subswindows[w] = None
 
+    def set_window_status(self, what_text: str,
+                          immediate: bool = False,
+                          then_set_default: bool = False) -> None:
+        self.status_bar.set_text(what_text=what_text, immediate=immediate)
+        if then_set_default:
+            self.status_bar.set_default_text(immediate=False)
+
     def yield_current_selection(self) -> typing.Generator[Path, None, None]:
         """Generator function that yields index-IDs for the currently selected rows in
         SELF's scrolling listbox.
@@ -2735,10 +2735,10 @@ class MainWindow(tk.Tk):
             self.do_save()
             return True
         elif ans.num == 1:
-            self.status_bar.set_text('Changes discarded.', immediate=True)
+            self.set_window_status('Changes discarded.', True, True)
             return True
         elif ans.num == 2:
-            self.status_bar.set_text('Canceled.', immediate=True)
+            self.set_window_status('Canceled.', True, True)
             return False
 
     def quit(self, event=None) -> None:
@@ -2829,13 +2829,13 @@ class MainWindow(tk.Tk):
         self.rebuild_list()
         self.set_title()
         self.untarnish()
-        self.status_bar.set_text('New empty file created.', immediate=True)
+        self.set_window_status('New empty file created.', True, False)
 
     def say_save_finished(self) -> None:
         """Convenience function to post the phrase "Saved." to the status bar. Used as a
         completion function passed to MetadataStore.write_data().
         """
-        self.scheduler.queue_task(self.status_bar.set_text, what_text='Saved.', immediate=False)
+        self.scheduler.queue_task(self.set_window_status, what_text='Saved.', immediate=True, then_set_default=True)
 
     @trap_and_report_errors
     def do_save(self, event=None) -> None:
@@ -2868,7 +2868,7 @@ class MainWindow(tk.Tk):
             self.do_save()
             self.set_title()
         else:
-            self.status_bar.set_text('Canceled.', immediate=True)
+            self.set_window_status('Canceled.', True, False)
 
     @trap_and_report_errors
     def do_open(self, *event) -> None:
@@ -2886,6 +2886,7 @@ class MainWindow(tk.Tk):
         """
         assert isinstance(which_file, Path)
         try:
+            self.set_window_status(f"Opening {which_file.name} ...", immediate=True)
             old_size = self.wm_geometry()
             self.video_list.empty_list()
             self.video_list.entry_filter.entry_text.delete(0, 'end')
@@ -2893,9 +2894,10 @@ class MainWindow(tk.Tk):
             self.rebuild_list()
             self.wm_geometry(old_size)
             self.untarnish()
-            self.status_bar.set_text('File opened. %d media files in this database.' % len(self.displayed_database), immediate=False)
+            self.set_window_status(f'File opened. {len(self.displayed_database)} media files in this database.', immediate=True, then_set_default=True)
             self.set_title()
         except (BaseException,) as errrr:
+            self.set_window_status('Unable to open file.', True, True)
             error_message_box("Unable to open file!", errrr)
 
     @only_if_DB_loaded
@@ -2913,8 +2915,10 @@ class MainWindow(tk.Tk):
         if self.subwindows['database info']:
             self.subwindows['database info'].lift()
         else:
+            self.set_window_status('Gathering database info ...', True, False)
             self.subwindows['database info'] = DatabaseInfoWindow(which_database=self.displayed_database, parent_window=self)
             self.subwindows['database info'].lift()
+            self.status_bar.set_default_text(immediate=True)
 
     @only_if_DB_loaded
     @trap_and_report_errors
@@ -2927,7 +2931,7 @@ class MainWindow(tk.Tk):
             self.displayed_database.move_database(new_location=Path(new_path))
             self.rebuild_list()
         else:
-            self.status_bar.set_text("Canceled.", immediate=True)
+            self.set_window_status("Canceled.", True, True)
 
     @only_if_DB_loaded
     @trap_and_report_errors
@@ -3012,8 +3016,7 @@ class MainWindow(tk.Tk):
         """
         if confirm_prompt("Are you sure you want to empty the processing queue and forget all plans to reprocess videos?", "Really Empty Queue?"):
             self.displayed_database.empty_processing_queue(confirm=True)
-            self.status_bar.set_text("Processing queue emptied.", immediate=True)
-            self.status_bar.queue_default_text()
+            self.set_window_status("Processing queue emptied.", True, True)
 
     @only_if_DB_loaded
     @trap_and_report_errors
@@ -3021,7 +3024,7 @@ class MainWindow(tk.Tk):
         """Go ahead and start the video-processing process.
         """
         redirect_prints_to_text_box(self.displayed_database.process_videos)
-        self.status_bar.set_text("All videos processed!", immediate=True)
+        self.set_window_status("All videos processed!", True, False)
         self.rebuild_list()
         self.status_bar.queue_default_text()
 
@@ -3034,8 +3037,7 @@ class MainWindow(tk.Tk):
         oldlen = len(self.displayed_database)
         redirect_prints_to_status_bar(self.status_bar, False, self.displayed_database.scan_for_new_files)
         self.rebuild_list()
-        self.status_bar.set_text("Added %d files!" % (len(self.displayed_database) - oldlen), immediate=True)
-        self.status_bar.queue_default_text()
+        self.set_window_status(f"Added {len(self.displayed_database) - oldlen} files!", True, True)
 
     @only_if_DB_loaded
     @trap_and_report_errors
@@ -3046,8 +3048,7 @@ class MainWindow(tk.Tk):
         oldlen = len(self.displayed_database)
         redirect_prints_to_text_box(self.displayed_database.prune_missing_files)
         self.rebuild_list()
-        self.status_bar.set_text("Pruned %d entries!" % (oldlen - len(self.displayed_database)), immediate=True)
-        self.status_bar.queue_default_text()
+        self.set_window_status(f"Pruned {oldlen - len(self.displayed_database)} entries!", True, True)
 
     @only_if_DB_loaded
     @trap_and_report_errors
@@ -3065,7 +3066,7 @@ class MainWindow(tk.Tk):
             self.displayed_database.settings['skipped_dirs'].append(dir)
         self.displayed_database.prune_missing_files()
         self.displayed_database.write_data()
-        self.status_bar.set_text(f"Added {dir} to list of directories to ignore")
+        self.set_window_status(f"Added {dir} to list of directories to ignore.", False, True)
         self.status_bar.queue_default_text()
 
     @only_if_DB_loaded
@@ -3075,7 +3076,6 @@ class MainWindow(tk.Tk):
         """
         if not self.displayed_database.settings['skipped_dirs']:
             assert False, "There are no directories currently in the ignore list!"
-            return
         directories = {str(Path(p).resolve()): {'kind': bool, 'validator': None, 'initial': True} for p in sorted(self.displayed_database.settings['skipped_dirs'])}
         validated_dirs = get_data_from_user(directories, 'View/Edit Ignore Directories')
         if validated_dirs:
@@ -3091,8 +3091,7 @@ class MainWindow(tk.Tk):
         if dir:
             dir = utils.relative_to(self.displayed_database.file_location.resolve(), Path(dir).resolve())
             self.displayed_database.settings['holding directory'] = str(dir)
-            self.status_bar.set_text(f"Set holding directory for imported files to {dir}")
-            self.status_bar.queue_default_text()
+            self.set_window_status(f"Set holding directory for imported files to {dir}", True, True)
 
     @only_if_DB_loaded
     @trap_and_report_errors
@@ -3100,12 +3099,10 @@ class MainWindow(tk.Tk):
         """Forget the already-specified 'holding directory,' if there is one.
         """
         if not self.displayed_database.settings['holding directory']:
-            self.status_bar.set_text('No holding directory set! Nothing to forget ...')
-            self.status_bar.queue_default_text()
+            self.set_window_status('No holding directory set! Nothing to forget ...', True, True)
         elif confirm_prompt(f"Forget existing holding directory {self.displayed_database.settings['holding directory']}?"):
             self.displayed_database.settings['holding directory'] = None
-            self.status_bar.set_text("Forgot database's holding directory!")
-            self.status_bar.queue_default_text()
+            self.set_window_status("Forgot database's holding directory!", True, True)
 
     @only_if_DB_loaded
     @trap_and_report_errors
@@ -3135,11 +3132,10 @@ class MainWindow(tk.Tk):
                 strips = [l.strip() for l in strips_file.readlines() if (l.strip()) and not (l.strip().startswith('#'))]
                 for s in sorted(strips, key=str.casefold):
                     self.displayed_database.add_strip_phrase(s, suppress_write=True)
-            self.status_bar.set_text(f'Added {len(strips)} strip phrases to database.', immediate=True)
+            self.set_window_status(f'Added {len(strips)} strip phrases to database.', True, True)
             self.displayed_database.write_data()
         else:
-            self.status_bar.set_text('Canceled.', immediate=True)
-            self.status_bar.queue_default_text()
+            self.set_window_status('Canceled.', True, True)
 
     @only_if_DB_loaded
     @trap_and_report_errors
@@ -3164,12 +3160,10 @@ class MainWindow(tk.Tk):
         """
         if not self.displayed_database.settings['holding directory']:
             if not confirm_prompt('No holding directory is specified! Choose one now?'):
-                self.status_bar.set_text('Importing files from holding directory canceled.')
-                self.status_bar.queue_default_text()
+                self.set_window_status('Importing files from holding directory canceled.', True, True)
             self.do_specify_holding_directory()
             if not self.displayed_database.settings['holding directory']:
-                self.status_bar.set_text('Importing files from holding directory canceled.')
-                self.status_bar.queue_default_text()
+                self.set_window_status('Importing files from holding directory canceled.', True, True)
         data = get_data_from_user(
             {
                 'Auto-rename files': {'kind': bool, 'validator': None, 'initial': True},
@@ -3190,16 +3184,14 @@ class MainWindow(tk.Tk):
             if data[dialog_key] and not self.displayed_database.settings[settings_key]:
                 if confirm_prompt(f"You checked '{dialog_key}', but this database is not currently tracking {textual_desc} files. Do you want to start tracking {textual_desc} files? (Answering 'no' will skip this time, too.)"):
                     tracking_settings_modified, self.displayed_database.settings[settings_key] = True, True
-                    self.status_bar.set_text(f'Database is now tracking {textual_desc} files.')
-                    self.status_bar.queue_default_text()
+                    self.set_window_status(f'Database is now tracking {textual_desc} files.', True, True)
         if tracking_settings_modified:
-            self.status_bar.set_text('Scanning for files of newly specified types.', immediate=True)
+            self.set_window_status('Scanning for files of newly specified types.', True, False)
             self.do_scan_for_new_files()
             self.status_bar.queue_default_text()
         dir_to_move_files_to = filedialog.askdirectory(title="Directory to move files into", initialdir=self.displayed_database.file_location.parent)
         if not dir_to_move_files_to:
-            self.status_bar.set_text('Canceled.')
-            self.status_bar.queue_default_text()
+            self.set_window_status('Canceled.', True, True)
             return
         dir_to_move_files_to = Path(dir_to_move_files_to)
         files_to_move = list()
@@ -3211,8 +3203,7 @@ class MainWindow(tk.Tk):
             elif data['Include other files']:
                 files_to_move.append(f)
         if not files_to_move:
-            self.status_bar.set_text('No files to move!', immediate=True)
-            self.status_bar.queue_default_text()
+            self.set_window_status('No files to move!', True, True)
             return
 
         always_just_cancel_one = False                          # FIXME! We currently do nothing with this!
@@ -3230,8 +3221,7 @@ class MainWindow(tk.Tk):
                                                             initialfile=str(new_file_path.name),
                                                             title=f"Move {current_file.name} to ...")
                     if not new_file:
-                        self.status_bar.set_text('Canceled.', immediate=True)
-                        self.status_bar.queue_default_text()
+                        self.set_window_status('Canceled.', True, True)
                         return                                      # FIXME! Should we just move along to next file instead?
                     new_file_path = Path(new_file)
             new_file_path = shutil.move(src=current_file, dst=new_file_path)        # Move the file, get its new Path.
@@ -3262,8 +3252,7 @@ class MainWindow(tk.Tk):
                                         include_video_files=self.displayed_database.settings['include video'],
                                         include_other_files=self.displayed_database.settings['include others'])
             self.rebuild_list()
-            self.status_bar.set_text("Added %d files!" % (len(self.displayed_database) - oldlen))
-            self.status_bar.queue_default_text()
+            self.set_window_status("Added {len(self.displayed_database) - oldlen} files!", True, True)
 
     @only_if_DB_loaded
     @trap_and_report_errors
@@ -3273,8 +3262,7 @@ class MainWindow(tk.Tk):
         file_to_save = filedialog.asksaveasfilename()
         if file_to_save:
             self.displayed_database.export_metadata(Path(file_to_save))
-            self.status_bar.set_text("Exported database to %s" % file_to_save)
-            self.status_bar.queue_default_text()
+            self.set_window_status(f"Exported database to {file_to_save}.", False, True)
 
     @only_if_DB_loaded
     @trap_and_report_errors
@@ -3286,7 +3274,7 @@ class MainWindow(tk.Tk):
             oldlen = len(self.displayed_database)
             self.displayed_database.import_metadata(Path(file_to_merge))
             self.rebuild_list()
-            self.status_bar.set_text("Added %d files by merging %s" % (len(self.displayed_database) - oldlen, file_to_merge))
+            self.set_window_status(f"Added {len(self.displayed_database) - oldlen} files by merging {file_to_merge}", True, True)
             self.status_bar.queue_default_text()
 
     @trap_and_report_errors
@@ -3408,5 +3396,11 @@ if __name__ == "__main__":
     if force_test:
         print(get_data_from_user({'name': {'kind': str, 'validator': None}, 'age': {'kind': int, 'validator': None}, 'is awesome?': {'kind': bool, 'validator': None}}))
         sys.exit(0)
-    # FIXME! Parse the command line
-    setup().mainloop()
+
+    if len(sys.argv) == 1:      # Just the program name specified on the command line, no database to open.
+        setup().mainloop()
+    elif len(sys.argv) == 2:    # Open database specified on command line.
+        setup().mainloop(Path(sys.argv[1]))
+    else:
+        print("Only one database can be opened from teh command line!")
+        sys.exit(3)
