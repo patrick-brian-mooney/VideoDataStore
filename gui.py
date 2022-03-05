@@ -8,6 +8,7 @@ import pyximport; pyximport.install()           # FIXME! decide whether we actua
 
 import collections
 import datetime
+import io
 import json
 import os
 from pathlib import Path
@@ -71,8 +72,27 @@ def trap_and_report_errors(func: typing.Callable) -> typing.Callable:
     return on_call
 
 
+def not_under_windows(message: str = 'It is not possible to do that under Microsoft Windows.') -> typing.Callable:
+    """A decorator for methods that are not worth bothering to try to run under Windows.
+    Under windows, simply displays an error message.
+
+    Based partly on https://www.geeksforgeeks.org/decorators-with-parameters-in-python/
+    """
+    def Windoze(func):
+        def wrapper(*args, **kwargs):
+            error_message_box(message)
+        return wrapper
+
+    def NonWindoze(func):
+        def wrapper(*args, **kwargs):
+            func(*args, **kwargs)
+        return wrapper
+
+    return Windoze if utils.running_under_windows() else NonWindoze
+
+
 # small and medium utility functions next
-def error_message_box(explanatory_text: str, system_error: typing.Union[Exception, None]) -> None:
+def error_message_box(explanatory_text: str, system_error: typing.Optional[Exception] = None) -> None:
     """Show an error message box, reporting the system error as well.
     #FIXME: ugly dialog box.
     """
@@ -643,16 +663,29 @@ def positive_integer_validator_func(value: typing.Any) -> bool:
 
 def file_exists_validator(value: typing.Any) -> bool:
     """Determine whether VALUE is a path to a regular file that actually exists (or a
-    symlink to one).
+    symlink to one). If this is not the case, complain to the user.
     """
     try:
         p = Path(value)
         assert p.exists()
         assert p.is_file()
         return True
-    except (TypeError, AssertionError):
-        error_message_box(f"The value {value} is not a path to an existing file.", None)
+    except (TypeError, AssertionError) as errrr:
+        error_message_box(f"The value {value} is not a path to an existing file.", errrr)
         return False
+
+
+def directory_exists_validator(value: typing.Any) -> bool:
+    """Determine whether VALUE is (or "effectively is," as in the case of symlinks) a
+    Path to a real directory that actually exists, or can be type-coerced to one.
+    """
+    try:
+        p = Path(value)
+        assert p.exists()
+        assert p.is_dir()
+        return True
+    except (TypeError, AssertionError) as errrr:
+        error_message_box(f"The value {value} is not a path to an existing directory.", errrr)
 
 
 def executable_file_validator(value: typing.Any) -> bool:
@@ -667,6 +700,86 @@ def executable_file_validator(value: typing.Any) -> bool:
     return True
 
 
+class ShellQuotedParametersPane(tk.Frame):
+    """A pane that contains a few widgets allowing the user to specify a series of
+    string-type parameters in manner analogous to shell-quoting syntax. For
+    instance, this is the ancestor of a pane allowing files to be tagged with space-
+    separated tags that can be quoted to allow tags to contain spaces.
+    """
+    label_text = ''  # These are overridden by subclasses
+    note_text = ''
+
+    def __init__(self, parent: typing.Optional[typing.Union[tk.Frame, tk.Toplevel, tk.Tk]] = None,
+                 suppress_label: bool = False,
+                 suppress_note: bool = False, *pargs, **kwargs):
+        """A Frame containing widgets that, together, prompt the user for the data needed.
+           A PARENT Frame must be passed in, and a data_needed dictionary, which has the same
+           structure as is documented in the helper function get_data_from_user(), below.
+           """
+        tk.Frame.__init__(self, parent, *pargs, **kwargs)
+        self.make_widgets(suppress_label=suppress_label, suppress_note=suppress_note)
+
+    def make_widgets(self, suppress_label: bool = False,
+                     suppress_note: bool = False):
+        """Sets up the frame.
+        """
+        if not suppress_label:
+            tk.Label(self, text=self.label_text).grid(row=0, column=0, sticky=tk.E)
+        self.params_field = tk.Entry(self, width=80)
+        self.params_field.grid(row=0, column=1, sticky=tk.W + tk.E)
+        if not suppress_note:
+            the_note = tk.Label(self, text=self.note_text)
+            the_note.config(font=pref('small-label-font'))
+            the_note.grid(row=1, column=1, sticky=tk.W)
+        self.columnconfigure(1, weight=1)
+
+    def _extract_quoted_params(self) -> typing.List[str]:
+        """Extract the text from the tags field of SELF and turn it into a list of tags.
+        """
+        return shlex.split(self.params_field.get())
+
+    def _set_params(self, params: typing.List[str]) -> None:
+        """Set the value of the tags field to a properly expressed set of tag strings,
+        where "properly expressed" means "quoted as necessary in a shell-like way."
+        """
+        self.params_field.delete(0, tk.END)
+        self.params_field.insert(0, shlex.join(params))
+
+
+class FileTaggerPane(ShellQuotedParametersPane):
+    """A frame containing widgets asking for tags to be applied to one or more files.
+    Note that this is not itself a dialog box -- it does not contain OK/Cancel buttons
+    or have a title bar -- but rather a pane that goes in a window.
+
+    Has a _getval() method so it can be used in a DataGetter window.
+    """
+    label_text = "Tags: "
+    note_text = "Separate tags with spaces. Shell-style quoting or escaping allows tags to contain whitespace."
+
+    def extract_tags(self) -> typing.List[str]:
+        return list(collections.OrderedDict.fromkeys(self._extract_quoted_params()).keys())
+
+    def _getval(self) -> typing.List[str]:
+        return self.extract_tags()
+
+    def set_tags(self, tags: typing.List[str]) -> None:
+        self._set_params(tags)
+
+
+class ProcessingParameterPane(ShellQuotedParametersPane):
+    label_text = "Parameters: "
+    note_text = "Enter parameters exactly as they will be passed to ffmpeg. Use quotes around parameters containing spaces or special characters."
+
+    def extract_params(self) -> typing.List[str]:
+        return self._extract_quoted_params()
+
+    def _getval(self) -> typing.List[str]:
+        return self.extract_params()
+
+    def set_params(self, params: typing.List[str]) -> None:
+        self._set_params(params)
+
+
 def fill_selected_file_path_button_factory(text_field: tk.Entry) -> typing.Callable:
     """Factory function that produces a function to be used by a "Choose File" button
     in a DataGetter pane. The returned function, when called, will pop up a file
@@ -674,10 +787,24 @@ def fill_selected_file_path_button_factory(text_field: tk.Entry) -> typing.Calla
     field. TEXT_FIELD is saved in the outer scope of the returned function.
     """
     def wrapped() -> None:
-        ret = filedialog.askopenfilename(title="Chose a file")
+        ret = filedialog.askopenfilename(title="Choose a file")
         if ret:
             text_field.delete(0, tk.END)
-            text_field.insert(0,ret)
+            text_field.insert(0, ret)
+    return wrapped
+
+
+def fill_selected_directory_path_button_factory(text_field:tk.Entry) -> typing.Callable:
+    """Factory function that produces a function to be used by a "Choose Directory"
+    button in a DataGetter pane. The returned function, when called, will pop up a
+    directory-selection dialog and, if a file is selected, fill its path in the
+    TEXT_FIELD Entry.
+    """
+    def wrapped() -> None:
+        ret = filedialog.askdirectory(title="Which directory?")
+        if ret:
+            text_field.delete(0, tk.END)
+            text_field.insert(0, ret)
     return wrapped
 
 
@@ -729,12 +856,17 @@ class DataGetter(tk.Frame):
                 right_field.grid(column=1, row=row_num, sticky=(tk.W, tk.E))
                 choose_file_button = tk.Button(grid, text="Choose ...", command=fill_selected_file_path_button_factory(right_field))
                 choose_file_button.grid(column=2, row=row_num, sticky=(tk.W, tk.E))
+            elif constraints['kind'] == 'pathdir':
+                right_field = WrappedEntry(grid, relief=tk.SUNKEN, width=40)
+                right_field.grid(column=1, row=row_num, sticky=(tk.W, tk.E))
+                choose_file_button = tk.Button(grid, text="Choose ...", command=fill_selected_directory_path_button_factory(right_field))
+                choose_file_button.grid(column=2, row=row_num, sticky=(tk.W, tk.E))
             elif constraints['kind'] == list:
                 assert ('validator' not in constraints) or (constraints['validator'] is None), f"Item {name} requested from DataGetter is a ListBox, but was passed a VALIDATOR function, which is not allowed!"
                 assert isinstance(constraints['initial'], typing.Iterable), f"Item {name} requested from DataGetter is supposed to be a ListBox, but specified ListBox options don't make sense"
                 assert len(constraints['initial']) >= 1, f"Item {name} is supposed to be a ListBox, but fewer than one option were provided to the constructor!"
                 right_field = WrappedListbox(grid, options=constraints['initial'], height=min(5, len(constraints['initial'])), selectbackground='Black', selectforeground='White', activestyle='none', exportselection=False)
-                right_field.grid(column=1, row=row_num, sticky=tk.W, columnspan=2)
+                right_field.grid(column=1, row=row_num, sticky=(tk.W, tk.E), columnspan=2)
             elif constraints['kind'] in (float, int):
                 right_field = WrappedEntry(grid, relief=tk.SUNKEN, width=16)
                 right_field.grid(column=1, row=row_num, sticky=tk.W, columnspan=2)
@@ -742,16 +874,22 @@ class DataGetter(tk.Frame):
                 right_field = WrappedEntry(grid, relief=tk.SUNKEN, width=40)
                 if constraints['initial']:
                     right_field.insert(0, constraints['initial'])
-                right_field.grid(column=1, row=row_num, sticky=tk.W, columnspan=2)
+                right_field.grid(column=1, row=row_num, sticky=(tk.W, tk.E), columnspan=2)
             elif constraints['kind'] == bool:
                 right_field = WrappedCheckbutton(grid, anchor=tk.W, relief=tk.SUNKEN)
                 right_field.grid(column=1, row=row_num, sticky=tk.W, columnspan=2)
                 if constraints['initial']:
                     right_field._setval(True)
+            elif constraints['kind'] == ProcessingParameterPane:
+                right_field = ProcessingParameterPane(grid)
+                right_field.grid(column=1, row=row_num, sticky=(tk.W, tk.E), columnspan=2)
+            elif constraints['kind'] == FileTaggerPane:
+                right_field = FileTaggerPane(grid, suppress_label=True)
+                right_field.grid(column=1, row=row_num, sticky=(tk.W, tk.E), columnspan=2)
             else:
                 raise RuntimeError(f"make_widgets() was requested to get data of type {constraints['kind']} for field "
                                    f"{name}; no idea how to comply!")
-            if ('initial' in constraints) and (not isinstance(constraints['initial'], str)):            # FIXME! 'initial' values for type 'str' are never set!
+            if ('initial' in constraints) and (constraints['initial']) and (not isinstance(constraints['initial'], str)):            # FIXME! 'initial' values for type 'str' are never set!
                 try:
                     _ = constraints['kind'](constraints['initial'])
                 except (ValueError,):
@@ -774,10 +912,24 @@ class DataGetter(tk.Frame):
     def validate_data(self) -> bool:
         """Validates that the data in the dialog constitutes an acceptable response. If it
         is, returns True. If it isn't, displays a message to the user and returns False.
+
+        What "acceptable" means depends on the type of data being validated. At a minimum,
+        it means that the data meets the promises made in the long comment for the
+        get_data_from_user() function, below, about what data types be returned, and
+        that any validator functions originally supplied in the data_needed dictionary
+        pass the data the user has supplied.
         """
         for name, constraints in self.data_needed.items():
             try:
-                if constraints['kind'] not in (bool, list, 'text'):
+                if constraints['kind'] in (FileTaggerPane, ShellQuotedParametersPane):
+                    try:
+                        _ = constraints['widget']._getval()
+                    except (ValueError,) as errrr:
+                        error_message_box(f'Cannot break the entered text "{constraints["widget"].params_field}" down into components.', None)
+                        return False
+                elif constraints['kind'] == 'pathdir':
+                    _ = Path(constraints['widget']._getval())
+                elif constraints['kind'] not in (bool, list, 'text'):
                     _ = constraints['kind'](constraints['widget']._getval())
             except (ValueError,) as errrr:
                 error_message_box(f"Parameter {name} needs to be of type {constraints['kind'].__name__}!", errrr)
@@ -794,8 +946,10 @@ class DataGetter(tk.Frame):
         """
         ret = dict()
         for name, constraints in self.data_needed.items():
-            if constraints['kind'] in [list, 'text']:
+            if constraints['kind'] in [list, 'text', FileTaggerPane, ProcessingParameterPane]:
                 data = constraints['widget']._getval()      # The list type has a special meaning: _getval() doesn't RETURN a list, it returns a string.
+            elif constraints['kind'] == 'pathdir':
+                data = Path(constraints['widget']._getval())
             else:
                 data = constraints['kind'](constraints['widget']._getval())
             ret[name] = data
@@ -813,7 +967,8 @@ def get_data_from_user(data_needed: typing.Dict[str, dict],
 
     Structure of the data_needed dictionary:
         { 'label':
-            { 'kind': type,         # currently allowed: float, int, str, bool, list, Path, and the string "text".
+            { 'kind': type,         # currently allowed: float, int, str, bool, list, Path, FileTaggerPane,
+                        # ProcessingParameterPane, and the strings "text" and "pathdir".
               'validator': func,    # described below; None is also a valid option.
               'initial': value,     # initial value for this label. Need not be specified.
             },
@@ -829,19 +984,38 @@ def get_data_from_user(data_needed: typing.Dict[str, dict],
     returned value will be a string regardless of the types of the items originally
     in the list. Validator functions (see below) are not allowed for list items.
 
-    If 'kind" is the (case-sensitive) string "text", then there will be a non-
+    If 'kind' is the Path type, an interface for selecting a file will be presented,
+    giving both a "choose file ..." selection button an an entry widget allowing the
+    user to enter a full pathname. Automatic validation is performed (without
+    needing to provide an additional validator function) to ensure that the data
+    entered is a path to an actually existing regular file (or something that can be
+    resolved to one, such as a valid symlink pointing to an actually existing
+    regular file).
+
+    If 'kind' is the (case-sensitive) string "pathdir", then there will be an
+    interface for selecting a directory, much as with Path selection of individual
+    files, above. Just as Path interfaces require an actually existing regular
+    file, the result of a "pathdir" query must be an actually existing actual
+    directory or something that Python thinks is equivalent.
+
+    If 'kind' is the (case-sensitive) string "text", then there will be a non-
     editable label created instead of a control or text-entry field. In this case,
     'validator' must be None, and 'initial' must be the text of the label to be
     displayed. The displayed label will still have a two-column setup, like the rest
-    of the dialog box, alongn the form of [text of 'label']: [text of 'initial'].
+    of the dialog box, along the form of [text of 'label']: [text of 'initial'].
     The return value for the 'text' label will be the contents of the 'initial'
     field.
+
+    If 'kind' is the FileTaggerPane or ProcessingParameterPane types, that pene will
+    be created and its relevant data will be returned.
 
     If the VALIDATOR key is specified, that function will be called to validate the
     user's selection when the user presses OK and passed the value entered by the
     user; it should return True if the value is acceptable, or False if it is not.
     Validator functions are not allowed for list-type items; all options in the list
-    are assumed to be valid selections.
+    are assumed to be valid selections. Validator functions returning False should
+    also display a message to the user explaining what is wrong with the data
+    entered by the user so that the user knows how to correct the problem.
 
     If 'initial' isn't specified, the default value for the type's constructor is
     used (zero, False, empty string). If it is, must pass validation according to
@@ -1124,78 +1298,6 @@ class FlexibleTreeview(ttk.Treeview):
             self.rebuild_column_heading_popup_menu()
             self.column_header_popup.post(event.x_root, event.y_root)
             self.column_header_popup.focus_set()
-
-
-class ShellQuotedParametersPane(tk.Frame):
-    """A pane that contains a few widgets allowing the user to specify a series of
-    string-type parameters in manner analogous to shell-quoting syntax. For
-    instance, this is the ancestor of a pane allowing files to be tagged with space-
-    separated tags that can be quoted to allow tags to contain spaces.
-    """
-    label_text = ''     # These are overridden by subclasses
-    note_text = ''
-
-    def __init__(self, parent: typing.Optional[typing.Union[tk.Frame, tk.Toplevel, tk.Tk]] = None,
-                 suppress_label: bool = False,
-                 suppress_note: bool = False, *pargs, **kwargs):
-        """A Frame containing widgets that, together, prompt the user for the data needed.
-           A PARENT Frame must be passed in, and a data_needed dictionary, which has the same
-           structure as is documented in the helper function get_data_from_user(), below.
-           """
-        tk.Frame.__init__(self, parent, *pargs, **kwargs)
-        self.make_widgets(suppress_label=suppress_label, suppress_note=suppress_note)
-
-    def make_widgets(self, suppress_label: bool = False,
-                     suppress_note: bool = False):
-        """Sets up the frame.
-        """
-        if not suppress_label:
-            tk.Label(self, text=self.label_text).grid(row=0, column=0, sticky=tk.E)
-        self.params_field = tk.Entry(self, width=80)
-        self.params_field.grid(row=0, column=1, sticky=tk.W + tk.E)
-        if not suppress_note:
-            the_note = tk.Label(self, text=self.note_text)
-            the_note.config(font=pref('small-label-font'))
-            the_note.grid(row=1, column=1, sticky=tk.W)
-        self.columnconfigure(1, weight=1)
-
-    def _extract_quoted_params(self) -> typing.List[str]:
-        """Extract the text from the tags field of SELF and turn it into a list of tags.
-        """
-        return shlex.split(self.params_field.get())
-
-    def _set_params(self, params: typing.List[str]) -> None:
-        """Set the value of the tags field to a properly expressed set of tag strings,
-        where "properly expressed" means "quoted as necessary in a shell-like way."
-        """
-        self.params_field.delete(0, tk.END)
-        self.params_field.insert(0, shlex.join(params))
-
-
-class FileTaggerPane(ShellQuotedParametersPane):
-    """A frame containing widgets asking for tags to be applied to one or more files.
-    Note that this is not itself a dialog box -- it does not contain OK/Cancel buttons
-    or have a title bar -- but rather a pane that goes in a window.
-    """
-    label_text = "Tags: "
-    note_text = "Separate tags with spaces. Shell-style quoting or escaping allows tags to contain whitespace."
-
-    def extract_tags(self) -> typing.List[str]:
-        return list(collections.OrderedDict.fromkeys(self._extract_quoted_params()).keys())
-
-    def set_tags(self, tags: typing.List[str]) -> None:
-        self._set_params(tags)
-
-
-class ProcessingParameterPane(ShellQuotedParametersPane):
-    label_text = "Parameters: "
-    note_text = "Enter parameters exactly as they will be passed to ffmpeg. Use quotes around parameters containing spaces or special characters."
-
-    def extract_params(self) -> typing.List[str]:
-        return self._extract_quoted_params()
-
-    def set_params(self, params: typing.List[str]) -> None:
-        self._set_params(params)
 
 
 class FileInfoWindow(tk.Toplevel):
@@ -1519,6 +1621,8 @@ class MultiFileTaggingWindow(tk.Toplevel):
             self.files_to_tag.extend(self.files_to_skip)
             self.files_to_skip = list()
         if self.files_to_tag:
+            while (len(self.files_to_tag) > 0) and (not self.files_to_tag[0].exists()):
+                self.files_to_tag.pop(0)    # Underlying db may have changed; make sure the file we're switching to still exists.
             self.current_file = self.files_to_tag[0]
             self._populate_tags(self.database_to_modify[self.current_file]['tags'])
             self.update_status_labels()
@@ -2453,6 +2557,7 @@ class DatabaseInfoWindow(tk.Toplevel):
         tk.Toplevel.__init__(self, *pargs, **kwargs)
         self.parent_window = parent_window
         self.which_database = which_database
+        self.protocol("WM_DELETE_WINDOW", self.do_close)
         self.make_widgets()
 
     def make_widgets(self) -> None:
@@ -2527,11 +2632,11 @@ class DatabaseInfoWindow(tk.Toplevel):
                 redirect_prints_to_status_bar(self.parent_window.status_bar, False, self.which_database.prune_missing_files)
                 redirect_prints_to_status_bar(self.parent_window.status_bar, False, self.which_database.scan_for_new_files)
                 self.parent_window.rebuild_list()
-                self.parent_window.status_bar.set_default_text(immediate=True)
+                self.parent_window.set_default_window_status(immediate=True)
             else:
                 self.parent_window.set_window_status("Database not updated. Use File/Re-scan .. and File/Remove missing ... to update manually.", True, True)
         self.which_database.write_data()
-        self.close_window()
+        self.do_close()
 
     def _is_changed(self) -> bool:
         """Returns True if any of the editable information in the dialog box has
@@ -2551,7 +2656,7 @@ class DatabaseInfoWindow(tk.Toplevel):
             return True
         return False
 
-    def close_window(self) -> None:
+    def do_close(self) -> None:
         """Handles the window-destroying moment. Does not extract and update data. Does not
         ask the user if they want to cancel changes. Just destroys the window and
         updates the parent window's window list.
@@ -2564,7 +2669,7 @@ class DatabaseInfoWindow(tk.Toplevel):
         """
         if self._is_changed() and not confirm_prompt("Discard changes to file data?"):
             return
-        self.close_window()
+        self.do_close()
 
 
 class TaskScheduler(object):
@@ -2651,7 +2756,10 @@ class MainWindow(tk.Tk):
                           then_set_default: bool = False) -> None:
         self.status_bar.set_text(what_text=what_text, immediate=immediate)
         if then_set_default:
-            self.status_bar.set_default_text(immediate=False)
+            self.set_default_window_status(immediate=False)
+
+    def set_default_window_status(self, immediate=True):
+        self.status_bar.set_default_text(immediate=immediate)
 
     def yield_current_selection(self) -> typing.Generator[Path, None, None]:
         """Generator function that yields index-IDs for the currently selected rows in
@@ -2716,9 +2824,9 @@ class MainWindow(tk.Tk):
         utils.prefs.save_preferences()
 
     def confirm_close(self) -> bool:
-        """Confirm that unsaved data should be dumped before a close_window-type operation (e.g.,
+        """Confirm that unsaved data should be dumped before a do_close-type operation (e.g.,
         before loading a new file, or creating a new database). Returns True if the
-        operation causing the close_window should continue, i.e. if the user agrees to save,
+        operation causing the do_close should continue, i.e. if the user agrees to save,
         or chooses to discard changes; it returns False if the user chooses to cancel
         the operation.
         """
@@ -2726,7 +2834,7 @@ class MainWindow(tk.Tk):
             filename = self.displayed_database.file_location.name or "{untitled file}"
         except (AttributeError,):
             filename = "{untitled file}"
-        ans = Dialog(self, title="Dischard changes?",
+        ans = Dialog(self, title="Discard changes?",
                      text="Save changes to {} before closing?".format(filename),
                      bitmap='questhead',
                      default=0,
@@ -2750,6 +2858,7 @@ class MainWindow(tk.Tk):
             return
         self.update_GUI_prefs()
         try:
+            self.set_window_status("Waiting for save to finish ...", immediate=True)
             self.displayed_database.writer.join()
         except (AttributeError,):           # If displayed_database.writer is None, or becomes None, never mind: we don't need to wait for the writer to finish.
             pass
@@ -2918,7 +3027,7 @@ class MainWindow(tk.Tk):
             self.set_window_status('Gathering database info ...', True, False)
             self.subwindows['database info'] = DatabaseInfoWindow(which_database=self.displayed_database, parent_window=self)
             self.subwindows['database info'].lift()
-            self.status_bar.set_default_text(immediate=True)
+            self.set_default_window_status(immediate=True)
 
     @only_if_DB_loaded
     @trap_and_report_errors
@@ -3006,7 +3115,156 @@ class MainWindow(tk.Tk):
         if self.subwindows['tags in database']:
             self.subwindows['tags in database'].lift()
         else:
+            self.set_window_status("Gathering tags ...", True)
             self.subwindows['tags in database'] = TagsInDatabaseWindow(self.displayed_database, self)
+            self.status_bar.queue_default_text()
+
+    def _get_copy_params(self, include_copy_symlinks_option: bool = True) -> dict:
+        """Utility function for the next few methods: get the copy-or-symlink-to parameters
+        and return them to the calling method.
+        """
+        data_needed={
+            'Destination': {'kind': "pathdir", 'validator': directory_exists_validator, 'initial': None,},
+            '': {'kind': 'text', 'validator': None, 'initial': 'Relative positions of files will be lost in copying.'},
+            'Only files with these tags': {'kind': FileTaggerPane, 'validator': None, 'initial': None},
+            'Skip files with these tags': {'kind': FileTaggerPane, 'validator': None, 'initial': None},
+            'Copy symlinks as symlinks (not files)': {'kind': bool, 'validator': None, 'initial': False},
+            'Infer tags from file names': {'kind': bool, 'validator': None, 'initial': False},
+        }
+        if not include_copy_symlinks_option:
+            del data_needed['Copy symlinks as symlinks (not files)']
+        return get_data_from_user(data_needed, window_title="Files to copy?")
+
+    def _do_copy_or_whatever(self, which_files: typing.List[typing.Union[str, Path]],
+                             new_dest: Path,
+                             copy_func: typing.Callable[[Path, Path], None],
+                             action_name: str) -> None:
+        """Selectively copy, or symlink of whatever, files to/in another location.
+
+        WHICH_FILES is a list of files to be copied. NEW_DEST is the directory into
+        which the files are to be copied. COPY_FUNC is the function that does the actual
+        copying or whatever. COPY_FUNC is a function that takes two arguments, src
+        and dest, and does the actual copying or whatever from src to dest. ACTION_NAME
+        is a verb in the present participle that describes, in English, what action is
+        being taken.
+        """
+        assert isinstance(new_dest, Path)
+
+        self.set_window_status(f"{len(which_files)} files found. {action_name} files ...", immediate=True)
+        try:
+            for f in which_files:
+                new_loc = new_dest / Path(f).name       # FIXME: Or is F already a Path?
+                skip = False
+
+                while (not skip) and new_loc.exists():
+                    new_loc = filedialog.asksaveasfilename(initialdir=new_dest,
+                                                           initialfile=str(new_loc.name),
+                                                           title=f"{f.name} already exists. New name?")
+                    if new_loc:
+                        new_loc = Path(new_loc)
+                    else:
+                        if Dialog(self, title="Skip or cancel?", bitmap='questhead', default=0,
+                                  text="Skip just this file, or cancel the whole process",
+                                  strings=('Skip this file', 'Cancel the process')) == 0:
+                            skip = True     # ensure we skip this file when loop ends
+                            continue
+                        else:
+                            return
+                if not skip:
+                    copy_func(f, new_loc)
+        finally:
+            self.set_window_status('{action_name} finished', immediate=True, then_set_default=True)
+
+    @only_if_DB_loaded
+    @trap_and_report_errors
+    def do_selective_copy(self) -> None:
+        """Selectively copy files to another location. This collapses any directory
+        structure that might exist amongst the relative files. If any files already exist
+        with the same names in the destination directory, the user can rename the files to
+        be copied, skip the files, or cancel the process.
+
+        In some cases, esoteric file metadata is not copied, in the standard way of things
+        that Python's shutil.copy2 routine can't copy, especially under Windows.
+        """
+        data = self._get_copy_params(True)
+        self.set_window_status('Gathering files ...', immediate=True)
+        which_files = list(self.displayed_database.complex_video_select_by_tags(data['Only files with these tags'],
+                                                                                data['Skip files with these tags'],
+                                                                                data['Infer tags from file names']))
+        self._do_copy_or_whatever(which_files, data['Destination'], action_name="Copying",
+                                  copy_func=lambda src, dest: shutil.copy2(str(src), str(dest), follow_symlinks=not data['Copy symlinks as symlinks (not files)']))
+
+    @only_if_DB_loaded
+    @not_under_windows('Microsoft Windows does not support symbolic links.')
+    @trap_and_report_errors
+    def do_create_selected_symlinks(self) -> None:
+        """Create symlinks to selected files in another location.
+        """
+        data = self._get_copy_params(False)
+        self.set_window_status('Gathering files ...', immediate=True)
+        which_files = list(self.displayed_database.complex_video_select_by_tags(data['Only files with these tags'],
+                                                                                data['Skip files with these tags'],
+                                                                                data['Infer tags from file names']))
+        self._do_copy_of_whatever(which_files, data['Destination'], action_name="Linking",
+                                  copy_func=lambda src, dest: dest.symlink_to(src))
+
+    @only_if_DB_loaded
+    @trap_and_report_errors
+    def do_create_windows_batch_file(self) -> None:
+        """Create a Windows batch script to handle copying selected files under Windows.
+        """
+        data = self._get_copy_params(False)
+        self.set_window_status("Gathering files ...", immediate=True)
+        which_files = list(self.displayed_database.complex_video_select_by_tags(data['Only files with these tags'],
+                                                                                data['Skip files with these tags'],
+                                                                                data['Infer tags from file names']))
+        batch_file_name = filedialog.asksaveasfilename(initialfile='script.bat', title="Save batch file as ...")
+        if not batch_file_name:
+            self.set_window_status("Canceled.", immediate=True, then_set_default=True)
+            return
+        destination = str(data['Destination'].resolve()).strip()
+        if not destination.endswith(os.path.sep):
+            destination += os.path.sep
+        with io.open(batch_file_name, mode='wt', encoding='utf-8', newline='\r\n') as batch_file:      # use Windows line endings, regardless of current OS
+            batch_file.write('@ECHO OFF\r\n\r\n')
+            batch_file.writelines([f'copy {shlex.quote(str(Path(f).resolve()))} {shlex.quote(destination)}\r\n' for f in which_files])
+            batch_file.write('\r\n\r\nECHO "Copying finished!')
+        self.set_window_status('Windows batch file created!', immediate=True, then_set_default=True)
+
+    @only_if_DB_loaded
+    @trap_and_report_errors
+    def do_create_sh_script(self) -> None:
+        """Get a set of parameters for selective by-tag copying, as in the previous few
+        methods, and then, instead of copying, create a .sh script that will do the
+        copying. Unlike the Windows version, this is unlikely to be particularly useful:
+        the Windows version is occasionally useful because Windows system utilities can
+        copy esoteric data that Python cannot. This is much less a problem under POSIX-
+        type systems because they are typically designed from the ground up to be open
+        to the user and programmable.
+
+        But it's provided anyway in case there are obscure situations in which this
+        generalization does not hold.
+        """
+        data = self._get_copy_params(False)
+        self.set_window_status("Gathering files ...", immediate=True)
+        which_files = list(self.displayed_database.complex_video_select_by_tags(data['Only files with these tags'],
+                                                                                data['Skip files with these tags'],
+                                                                                data['Infer tags from file names']))
+        batch_file_name = filedialog.asksaveasfilename(initialfile='script.sh', title="Save copying script as ...")
+        if not batch_file_name:
+            self.set_window_status("Canceled.", immediate=True, then_set_default=True)
+            return
+        destination = str(data['Destination'].resolve()).strip()
+        if not destination.endswith(os.path.sep):
+            destination += os.path.sep
+        with open(batch_file_name, mode='wt', encoding='utf-8') as batch_file:
+            batch_file.write('#!/bin/sh\n\n')
+            batch_file.writelines([f'cp {shlex.quote(str(Path(f).resolve()))} {shlex.quote(destination)}\n' for f in which_files])
+            batch_file.write('\n\necho "Copying finished!')
+
+        # Now make it world-executable.
+        os.chmod(batch_file_name, os.stat(batch_file_name).st_mode | 0o111)
+        self.set_window_status("Script created!", immediate=True, then_set_default=True)
 
     @only_if_DB_loaded
     @trap_and_report_errors
@@ -3361,10 +3619,26 @@ class MainWindow(tk.Tk):
         top_level_menu.add_cascade(label="Processing", menu=tracked_dirs_menu)
 
         utils_menu = tk.Menu(top_level_menu, tearoff=pref('allow-tearoffs'))
-        utils_menu.add_command(label="Incremental tagging ...", command=self.do_incremental_tag)
-        utils_menu.add_command(label="Tags in database ...", command=self.display_tags_window)
-        top_level_menu.add_cascade(label="Utilities", menu=utils_menu)
 
+        tag_utils_menu = tk.Menu(utils_menu, tearoff=pref('allow-tearoffs'))
+
+        tag_utils_menu.add_command(label="Incremental tagging ...", command=self.do_incremental_tag)
+        tag_utils_menu.add_command(label="Tags in database ...", command=self.display_tags_window)
+        utils_menu.add_cascade(label="Tagging utilities", menu=tag_utils_menu)
+
+        selective_copy_menu = tk.Menu(utils_menu, tearoff=pref('allow-tearoffs'))
+        selective_copy_menu.add_command(label="Copy selected files to ...", command=self.do_selective_copy)
+        selective_copy_menu.add_command(label="Create symlinks to selected files ...", command=self.do_create_selected_symlinks)
+        selective_copy_menu.add_separator()
+
+        copy_script_menu = tk.Menu(selective_copy_menu, tearoff=pref('allow-tearoffs'))
+        copy_script_menu.add_command(label="batch file (Windows)", command=self.do_create_windows_batch_file)
+        copy_script_menu.add_command(label=".sh script (macOS/Linux/other Unix)", command=self.do_create_sh_script)
+
+        selective_copy_menu.add_cascade(label='Create copying script', menu=copy_script_menu)
+        utils_menu.add_cascade(label="Selective copying", menu=selective_copy_menu)
+
+        top_level_menu.add_cascade(label="Utilities", menu=utils_menu)
         help_menu = tk.Menu(top_level_menu, tearoff=pref('allow-tearoffs'))
         help_menu.add_command(label='About {} ...'.format(utils.__progname__), command=do_about_box)
         help_menu.add_command(label=utils.__progname__ + ' website ...', command=open_program_website)

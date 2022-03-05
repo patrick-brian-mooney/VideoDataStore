@@ -12,6 +12,7 @@ import datetime
 import functools
 import json
 import os
+import pickle
 import shlex
 import shutil
 import subprocess
@@ -284,14 +285,18 @@ class MetadataWriter(threading.Thread):
 
     def queue_for_write(self, data: dict,
                         completion_notification_func: typing.Optional[typing.Callable] = None) -> None:
-        """Adds  DATA (a structured file record) to the to-write queue.
+        """Adds  DATA (a structured file record) to the to-write queue. We pickle it on
+        adding, then unpickle right before writing, because we want a snapshot of the
+        data when it enters the queue, not a reference to data that may continue to
+        change, including right while we're serializing it to JSON. Queueing a pickled
+        snapshot ensures we're getting a copy of the data, not a reference to it.
 
         JSON encoding is done by the _write method because it is relatively slow, and
         doing this in the background helps to keep the process responsive when dealing
         with large files.
         """
         with self.mutex:
-            self.to_write.append((data, completion_notification_func))
+            self.to_write.append((pickle.dumps(data, protocol=-1), completion_notification_func))
             if len(self.to_write) > self._max_writing_queue_length:  # Grown too long? Just keep most recent entries.
                 self.to_write = self.to_write[-self._max_writing_queue_length:]
 
@@ -308,7 +313,7 @@ class MetadataWriter(threading.Thread):
                     data = self.to_write.pop(0)
                 completion_func = data[1] or completion_func                          # Track the latest non-nil completion function.
                 with bz2.open(fname, 'wt') as metadata_file:
-                    metadata_file.write(json.dumps(data[0], indent='\t'))
+                    metadata_file.write(json.dumps(pickle.loads(data[0]), indent='\t'))
                 if self.parent.file_location.exists():
                     new_name = Path(str(self.parent.file_location) + '.bak')
                     self.parent.file_location.rename(new_name)
@@ -348,7 +353,7 @@ class MetadataStore(MutableMapping):
     the location.
 
     Calling WRITE_METADATA before the object is destroyed is NECESSARY; the object
-    does not attempt to update automatically on close_window. Many convenience functions
+    does not attempt to update automatically on do_close. Many convenience functions
     write on metadata change by default, but not every change automatically results
     in a write, so it's a FANTASTIC idea to explicitly write when all changes have
     been made.
@@ -1796,6 +1801,78 @@ class MetadataStore(MutableMapping):
         """
         return len(self._raw_incrementally_skipped_list)
 
+    def complex_video_select_by_tags(self, must_include_one_of_these_tags: typing.Iterable[str] = (),
+                                     may_not_include_any_of_these_tags: typing.Iterable[str] = (),
+                                     infer_tags_from_filenames: bool = False,
+                                     ) -> typing.Generator[typing.Union[Path, str], None, None]:
+        """Return a list of videos in the database that meet the specified criteria. This
+        list includes no files tagged with any of the tags specified in the list
+        MAY_NOT_INCLUDE_ANY_OF_THESE_TAGS. If MUST_INCLUDE_ONE_OF_THESE_TAGS is not
+        empty, then all files specified must be tagged with at least one of those tags.
+        (Otherwise, the returned file set includes all files in the database, excluding
+        those excluded by the MAY_NOT_INCLUDE_ ... parameter.) If bother iterables are
+        empty, the function returns every file in the database.
+
+        If INFER_TAGS_FROM_FILENAMES is True, then any chunk of a filename that is also
+        a tag on any file in the database counts as a tag for the file including that
+        chunk in its name. For instance, if "music" is a tag on at least one file in the
+        database, and INFER_TAGS_ ... is True, then any file with the string "music" as
+        part of its name will be treated as if it were tagged "music". This can be handy
+        if the database has been inadequately or incompletely tagged.
+
+        Tag comparison is always performed case-insensitively. It also strips whitespace
+        from both ends of all tags, both those on files and those supplied as search
+        parameters.
+
+        Though some attention has been paid to making this routine as efficient as
+        it can easily be made, more work could probably be done to make it more
+        efficient. It is always, however, going to be relatively slow.
+        """
+        @functools.lru_cache(maxsize=None)
+        def cmp_form(w: typing.Union[str, Path]) -> str:
+            if not isinstance(w, str):
+                w = str(w)
+            return w.strip().casefold()
+        cmp_form.cache_clear()                  # FIXME! Is this necessary? Or is the cache cleared every time the outer function is entered?
+
+        must_include_one_of_these_tags = set(must_include_one_of_these_tags)
+        may_not_include_any_of_these_tags = set(may_not_include_any_of_these_tags )
+
+        if infer_tags_from_filenames:
+            all_tags_in_db = set(self.all_tags)
+        else:
+            all_tags_in_db = set()
+
+        for p in self:
+            if 'tags' in self[p]:
+                tags_for_current_file = set([cmp_form(t) for t in self[p]['tags']])
+            else:
+                tags_for_current_file = set()
+
+            found_in_name = False
+            tag_overlap = must_include_one_of_these_tags.intersection(tags_for_current_file)
+            if not tag_overlap:
+                for t in (all_tags_in_db.intersection(must_include_one_of_these_tags)):
+                    if cmp_form(t) in cmp_form(p):
+                        found_in_name = True
+                        break
+
+            if (not must_include_one_of_these_tags) or found_in_name or tag_overlap:
+                if (not may_not_include_any_of_these_tags):
+                    yield p
+                else:
+                    found_in_name = False
+                    tag_overlap = may_not_include_any_of_these_tags.intersection(tags_for_current_file)
+                    if tag_overlap:
+                        continue
+                    if not tag_overlap:
+                        for t in (all_tags_in_db.intersection(may_not_include_any_of_these_tags)):
+                            if cmp_form(t) in cmp_form(p):
+                                found_in_name = True
+                                break
+                    if not found_in_name:
+                        yield p
+
     @property
     def _raw_video_process_list(self) -> typing.List:
         """Convenience function for the next two properties: gets the raw list of indexable
@@ -2097,9 +2174,8 @@ if __name__ == "__main__":
     if force_test:
         import sys
         import gui
-        # w = gui.MainWindow(Path('/media/patrick/b42ae87d-c564-4aaf-957d-23f0072ac43d/.oubliette/.metadata.dat'))
-        w = gui.MainWindow(Path('/home/patrick/Documents/programming/python_projects/VideoDataStore/samples/.metadata.dat'))
-        w.video_list.scroller.rebuild_single_list_item('MVI_0411.mp4')
+        w = gui.MainWindow(Path('/media/patrick/b42ae87d-c564-4aaf-957d-23f0072ac43d/.oubliette/.metadata.dat'))
+
         sys.exit()
 
     print("Sorry, no self-test code in this module!")

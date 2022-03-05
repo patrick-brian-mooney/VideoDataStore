@@ -123,6 +123,12 @@ def blank_metadata_template() -> dict:
 
 
 # Next, some utility functions.
+def running_under_windows() -> bool:
+    """Return True if we're running under Microsoft Windows, False otherwise.
+    """
+    return os.name in ['nt', 'ce']
+
+
 def _flatten_list(l: typing.Iterable[typing.Any]) -> typing.Generator[typing.Any, None, None]:
     """Regardless of how deep the list L is, return a list that has the non-list atoms
     that compose the list L and its sublists, if any. If L contains any lists, the
