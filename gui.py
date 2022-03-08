@@ -413,7 +413,7 @@ def rename_tag(database: mh.MetadataStore,
         else:
             main_window.set_window_status(f"Tag '{to_rename}' not found in any file!", True, True)
     else:
-        main_window.set_window_status("Canceled.", True, True)
+        main_window.set_window_status_to_canceled(True, True)
 
 
 def delete_tag(database: mh.MetadataStore,
@@ -445,7 +445,7 @@ def delete_tag(database: mh.MetadataStore,
                 database.write_data()
                 main_window.status_bar.queue_default_text()
         else:
-            main_window.set_window_status('Canceled.', True, True)
+            main_window.set_window_status_to_canceled(True, True)
     else:
         main_window.set_window_status('Nothing to do!', True, True)
 
@@ -572,12 +572,23 @@ class StatusBarStreamRedirector(object):
     """A stream to which stdout/stderr can be redirected. Instead of printing ot a
     console, output is directed to a StatusBar object that sits at the bottom of a
     window.
+
+    Only writes one line at a time (if a multi-line string is passed in, it calls
+    itself recursively to print one line after another). #IXME: Myabe just the last line? After all, that's what the user will see.
+
+    It strips whitespace from the end of each line it prints.
     """
     def __init__(self, the_status_bar: 'StatusBar'):
         self.the_status_bar = the_status_bar
 
     def write(self, text: str) -> None:
-        self.the_status_bar.set_text(text, immediate=True)
+        text = text.strip()
+        if '\n' in text:
+            for line in text.split('\n'):
+                self.write(line)
+        else:
+            if text:
+                self.the_status_bar.set_text(text, immediate=True)
 
     def writelines(self, lines: typing.List[str]) -> None:
         for line in lines:
@@ -596,6 +607,16 @@ def redirect_prints_to_text_box(func: typing.Callable, *pargs, **kwargs) -> typi
         return func(*pargs, **kwargs)
     finally:
         sys.stdout, sys.stderr = save_streams
+
+
+def TextBoxRedirector(func: typing.Callable) -> typing.Callable:
+    """Wraps the function redirect_prints_to_text_box in a decorator so it can easily
+    be used to wrap functions and methods and director their text output to a pop-up
+    window.
+    """
+    def on_call(*args, **kwargs):
+        return redirect_prints_to_text_box(func, *args, **kwargs)
+    return on_call
 
 
 def redirect_prints_to_status_bar(the_status_bar: 'StatusBar',
@@ -1151,7 +1172,7 @@ class FlexibleTreeview(ttk.Treeview):
                 new_sort = self['columns'][0]
             self.sort_by_column(col=new_sort, reverse=False)
 
-    def sort_by_column(self, col: str, reverse: bool=False) -> None:
+    def sort_by_column(self, col: str, reverse: bool = False) -> None:
         """Sort the Treeview in COL order. If REVERSE is True, sort it in reversed COL
         order. Based partly on https://stackoverflow.com/a/1967793/5562328.
         """
@@ -1349,7 +1370,10 @@ class FileInfoWindow(tk.Toplevel):
         tk.Label(self, text="Recompressed: ").grid(row=20, column=0, sticky=tk.E)
         tk.Label(self, text=str(file_info['recompressed'] if 'recompressed' in file_info else str(False))).grid(row=20, column=1, sticky=tk.W, columnspan=3)
         tk.Label(self, text="Incrementally tagged: ").grid(row=21, column=0, sticky=tk.E)
-        tk.Label(self, text=str(file_info['incrementally_tagged'] if 'incrementally_tagged' in file_info['movie_metadata'] else False)).grid(row=21, column=1, sticky=tk.W, columnspan=3)
+        inc_tagged_str = str(file_info['incrementally_tagged'] if 'incrementally_tagged' in file_info['movie_metadata'] else False)
+        if ('incremental_temp_skip' in file_info) and (file_info['incremental_temp_skip']):
+            inc_tagged_str += " (skipped during this tagging pass)"
+        tk.Label(self, text=inc_tagged_str).grid(row=21, column=1, sticky=tk.W, columnspan=3)
 
         tk.Label(self, text="Tags: ").grid(row=30, column=0, sticky=(tk.E + tk.N))
         self.tags_pane = FileTaggerPane(self, suppress_label=True)
@@ -1672,6 +1696,34 @@ class MultiFileTaggingWindow(tk.Toplevel):
 class TagsTreeView(FlexibleTreeview):
     """A TreeView scroller used to display the list of all tags in the database.
     """
+    def __init__(self, *pargs, **kwargs) -> None:
+        FlexibleTreeview.__init__(self, *pargs, **kwargs)
+        self['show'] = 'headings'
+        columns = ('tag', 'count')
+        self['columns'] = columns
+        self['displaycolumns'] = columns
+        self.configure(columns=columns)
+        self.column('tag', anchor='w', stretch=True)
+        self.column('count', anchor='e', stretch=True)
+        self.heading('tag', text='tag', command=lambda: self.sort_by_column('tag'))
+        self.heading('count', text='count', command=lambda: self.sort_by_column('count'))
+
+    def sort_by_column(self, col: str, reverse: bool = False) -> None:
+        self.default_sort = (col, reverse)  # Make this the new default sort for the list.
+
+        l = [(self.set(k, col), k) for k in self.get_children()]
+        if not l:  # If we're dealing with an empty database, don't bother trying to sort, which will throw errors anyway.
+            return
+        if col == "tag":
+            l.sort(key=lambda t: utils.default_sort(t[0]), reverse=reverse)
+        elif col == "count":
+            l.sort(key=lambda t: int(t[0]), reverse=reverse)
+
+        for index, (_, k) in enumerate(l):  # rearrange items in sorted positions
+            self.move(k, '', index)
+
+        self.heading(col, command=lambda *args: self.sort_by_column(col, not reverse))  # next time, reverse sort
+
     def empty_list(self) -> None:
         """Empty the list by deleting all of the children.
         """
@@ -1681,8 +1733,8 @@ class TagsTreeView(FlexibleTreeview):
         """Rebuild the list, based on the tags in the currently displayed database.
         """
         self.empty_list()
-        for t in sorted(self.master.database_to_display.all_tags, key=str.casefold):
-            self.insert('', 'end', iid=t, text=t)
+        for t, count in self.master.database_to_display.all_tags_with_counts(sorted_order=True).items():
+            self.insert('', 'end', iid=t, text=t, values=(t, str(count)))
 
     def do_rename_tag(self) -> None:
         """Rename the currently selected tag.
@@ -1968,7 +2020,7 @@ class MainTreeview(FlexibleTreeview):
             }
         data = get_data_from_user(data_needed=data_requested, window_title=f'Create playlist for {len(which_files)}...')
         if not data:
-            self._root().set_window_status("Canceled.", True, True)
+            self._root().set_window_status_to_canceled(True, True)
             return
         if data['Playlist type'] == '.m3u, relative':
             format, relative = 'm3u', True
@@ -1992,7 +2044,7 @@ class MainTreeview(FlexibleTreeview):
                 apps_to_open.append(pref('helper-apps')[data['Which helper application']])
         save_location = filedialog.asksaveasfilename()
         if not save_location:
-            self._root().set_window_status("Canceled.", True, True)
+            self._root().set_window_status_to_canceled(True, True)
             return
         save_location = Path(save_location)
         utils.produce_playlist([Path(p) for p in which_files], save_location, format, not relative)
@@ -2140,7 +2192,7 @@ class MainTreeview(FlexibleTreeview):
                  'initial': 'Full path to program executable' },
         }, window_title="Helper application to add")
         if not data:
-            self._root().set_window_status('Canceled.', True, True)
+            self._root().set_window_status_to_canceled(True, True)
             return
         utils.prefs.set_helper_app(executable_path=data['program location'], executable_description=data['displayed name'])
         redirect_prints_to_status_bar(self._root().status_bar, True, utils.prefs.save_preferences)
@@ -2754,12 +2806,23 @@ class MainWindow(tk.Tk):
     def set_window_status(self, what_text: str,
                           immediate: bool = False,
                           then_set_default: bool = False) -> None:
+        """Convenience function to set the status in the status bar without having to
+        dereference the SELF object to get its STATUS_BAR attribute.
+        """
         self.status_bar.set_text(what_text=what_text, immediate=immediate)
         if then_set_default:
             self.set_default_window_status(immediate=False)
 
     def set_default_window_status(self, immediate=True):
+        """Convenience function to set the window's status bar to its default text.
+        """
         self.status_bar.set_default_text(immediate=immediate)
+
+    def set_window_status_to_canceled(self, immediate=True, then_set_default=True):
+        """Convenience function to set the window's status bar to display the text
+        "Canceled."
+        """
+        self.set_window_status("Canceled.", immediate=immediate, then_set_default=then_set_default)
 
     def yield_current_selection(self) -> typing.Generator[Path, None, None]:
         """Generator function that yields index-IDs for the currently selected rows in
@@ -2846,7 +2909,7 @@ class MainWindow(tk.Tk):
             self.set_window_status('Changes discarded.', True, True)
             return True
         elif ans.num == 2:
-            self.set_window_status('Canceled.', True, True)
+            self.set_window_status_to_canceled(True, True)
             return False
 
     def quit(self, event=None) -> None:
@@ -2977,7 +3040,7 @@ class MainWindow(tk.Tk):
             self.do_save()
             self.set_title()
         else:
-            self.set_window_status('Canceled.', True, False)
+            self.set_window_status_to_canceled(True, True)
 
     @trap_and_report_errors
     def do_open(self, *event) -> None:
@@ -3040,7 +3103,7 @@ class MainWindow(tk.Tk):
             self.displayed_database.move_database(new_location=Path(new_path))
             self.rebuild_list()
         else:
-            self.set_window_status("Canceled.", True, True)
+            self.set_window_status_to_canceled(True, True)
 
     @only_if_DB_loaded
     @trap_and_report_errors
@@ -3118,6 +3181,69 @@ class MainWindow(tk.Tk):
             self.set_window_status("Gathering tags ...", True)
             self.subwindows['tags in database'] = TagsInDatabaseWindow(self.displayed_database, self)
             self.status_bar.queue_default_text()
+
+    def do_mark_all_inc_tagged(self) -> None:
+        """Mark all files in the database as incrementally tagged.
+        """
+        if not confirm_prompt("Really mark all files as having been incrementally tagged?"):
+            self.set_window_status_to_canceled(immediate=True, then_set_default=True)
+            return
+        self.set_window_status('Marking all files as incrementally tagged ...', immediate=True)
+        for i, f in enumerate(self.displayed_database):
+            if (i + 1) % 100 == 0:
+                self.set_window_status(f"Marked {i+1} files incrementally tagged", immediate = True)
+            self.displayed_database[f]['incrementally_tagged'] = True
+        self.set_window_status("Marked all files as incrementally tagged!", immediate=True)
+        self.do_save()
+
+    def do_mark_all_not_inc_tagged(self) -> None:
+        """Mark all files in the database as not incrementally tagged.
+        """
+        if not confirm_prompt("Really mark all files as not being incrementally tagged?"):
+            self.set_window_status_to_canceled(immediate=True, then_set_default=True)
+            return
+        self.set_window_status('Marking all files as not incrementally tagged ...', immediate=True)
+        for i, f in enumerate(self.displayed_database):
+            if (i + 1) % 100 == 0:
+                self.set_window_status(f"Marked {i + 1} files not incrementally tagged", immediate=True)
+            self.displayed_database[f]['incrementally_tagged'] = False
+        self.set_window_status("Marked all files as not incrementally tagged!", immediate=True)
+        self.do_save()
+
+    def do_mark_any_tagged_as_inc_tagged(self) -> None:
+        """Mark every file in the database that has any tags at all as being incrementally
+        tagged.
+        """
+        if not confirm_prompt("Really mark all tagged files as having already been incrementally tagged?"):
+            self.set_window_status_to_canceled(immediate=True, then_set_default=True)
+            return
+        self.set_window_status("Marking all files with tags as incrementally tagged", immediate=True)
+        previously_marked = len([f for f in self.displayed_database if (('incrementally_tagged' in self.displayed_database[f]) and self.displayed_database[f]['incrementally_tagged'])])
+        for f in self.displayed_database:
+            if 'tags' in self.displayed_database[f] and self.displayed_database[f]['tags']:
+                self.displayed_database[f]['incrementally_tagged'] = True
+        now_marked = len([f for f in self.displayed_database if (('incrementally_tagged' in self.displayed_database[f]) and self.displayed_database[f]['incrementally_tagged'])])
+        self.set_window_status(f'Marked {now_marked - previously_marked} as incrementally tagged.', immediate=True)
+        self.do_save()
+
+    def do_mark_untagged_as_not_inc_tagged(self) -> None:
+        """Mark every file in the database that has no tags as being not incrementally
+        tagged. Probably not particularly useful, since it's generally impossible to
+        mark a file "incrementally tagged" without assigning tags to it, but it's
+        possible to remove tags from a file without changing its "incrementally tagged"
+        status, so may come in handy occasionally.
+        """
+        if not confirm_prompt("Really mark all untagged files as not being incrementally tagged?"):
+            self.set_window_status_to_canceled(immediate=True, then_set_default=True)
+            return
+        self.set_window_status("Marking all files without tags as not incrementally tagged ...", immediate=True)
+        previously_marked = len([f for f in self.displayed_database if (('incrementally_tagged' in self.displayed_database[f]) and self.displayed_database[f]['incrementally_tagged'])])
+        for f in self.displayed_database:
+            if ('tags' not in self.displayed_database[f]) or (not self.displayed_database[f]['tags']):
+                self.displayed_database[f]['incrementally_tagged'] = False
+        now_marked = len([f for f in self.displayed_database if (('incrementally_tagged' in self.displayed_database[f]) and self.displayed_database[f]['incrementally_tagged'])])
+        self.set_window_status(f'Marked {previously_marked - now_marked} as not incrementally tagged.', immediate=True)
+        self.do_save()
 
     def _get_copy_params(self, include_copy_symlinks_option: bool = True) -> dict:
         """Utility function for the next few methods: get the copy-or-symlink-to parameters
@@ -3220,7 +3346,7 @@ class MainWindow(tk.Tk):
                                                                                 data['Infer tags from file names']))
         batch_file_name = filedialog.asksaveasfilename(initialfile='script.bat', title="Save batch file as ...")
         if not batch_file_name:
-            self.set_window_status("Canceled.", immediate=True, then_set_default=True)
+            self.set_window_status_to_canceled(immediate=True, then_set_default=True)
             return
         destination = str(data['Destination'].resolve()).strip()
         if not destination.endswith(os.path.sep):
@@ -3252,7 +3378,7 @@ class MainWindow(tk.Tk):
                                                                                 data['Infer tags from file names']))
         batch_file_name = filedialog.asksaveasfilename(initialfile='script.sh', title="Save copying script as ...")
         if not batch_file_name:
-            self.set_window_status("Canceled.", immediate=True, then_set_default=True)
+            self.set_window_status_to_canceled(immediate=True, then_set_default=True)
             return
         destination = str(data['Destination'].resolve()).strip()
         if not destination.endswith(os.path.sep):
@@ -3307,6 +3433,44 @@ class MainWindow(tk.Tk):
         redirect_prints_to_text_box(self.displayed_database.prune_missing_files)
         self.rebuild_list()
         self.set_window_status(f"Pruned {oldlen - len(self.displayed_database)} entries!", True, True)
+
+    @only_if_DB_loaded
+    @trap_and_report_errors
+    @TextBoxRedirector
+    def do_force_update_file_status(self) -> None:
+        """Force all of the data in the database to match what's on disk in the same-named
+        files, except for the file mtime, which is forced to match the file mtime that's
+        already stored in the database.
+
+        This is useful in a processing chain that goes like this:
+
+        1. Update database so information is current, using File/Re-Scan ... and
+           File/Prune ...
+        2. Process files using some other application, which alters their sizes and mtimes.
+        3. Use this method (File/Force-update ...) to update the database's stored file
+           sizes (and any other relevant data), and to update the file's mtime on disk
+           to match what's in the database.
+
+        Crucial to the workflow above is that filenames must not change in step 2, nor
+        be changed at any other point, ever, outside the database application itself.
+        """
+        if not confirm_prompt("Are you SURE you want to force-update the database to match the files as they exist on disk? (Read the manual to see what you're getting into before doing ihis.)"):
+            self.set_window_status_to_canceled(True, True)
+            return
+        self.set_window_status("Force-updating database ...", True)
+        db = self.displayed_database
+        for i, f in enumerate(db):
+            try:
+                old_mtime = db[f]['file_metadata']['st_mtime']
+                db.add_file_to_database(Path(f))
+                os.utime(f, times=(os.stat(f).st_atime, old_mtime))
+            except Exception as errrr:
+                print(f"Can't operate on {Path(f).name}: the system said: {errrr}")         # FIXME: wrap in a pop-up text box!
+            if ((i + 1) % 1000) == 0:
+                self.set_window_status(f"Updated {i+1} entries.", True)
+        self.rebuild_list()
+        self.set_window_status("Finished!", True, False)
+        self.do_save()
 
     @only_if_DB_loaded
     @trap_and_report_errors
@@ -3393,7 +3557,7 @@ class MainWindow(tk.Tk):
             self.set_window_status(f'Added {len(strips)} strip phrases to database.', True, True)
             self.displayed_database.write_data()
         else:
-            self.set_window_status('Canceled.', True, True)
+            self.set_window_status_to_canceled(True, True)
 
     @only_if_DB_loaded
     @trap_and_report_errors
@@ -3403,7 +3567,6 @@ class MainWindow(tk.Tk):
         """
         if not self.displayed_database.settings['strip phrases']:
             assert False, "There are no strip phrases currently associated with the database"
-            return
         strip_phrases = {phrase.strip(): {'kind': bool, 'validator': None, 'initial': True} for phrase in sorted(self.displayed_database.settings['strip phrases'], key=str.casefold)}
         validated_phrases = get_data_from_user(strip_phrases, 'View/Edit Strip Phrases')
         if validated_phrases:
@@ -3449,7 +3612,7 @@ class MainWindow(tk.Tk):
             self.status_bar.queue_default_text()
         dir_to_move_files_to = filedialog.askdirectory(title="Directory to move files into", initialdir=self.displayed_database.file_location.parent)
         if not dir_to_move_files_to:
-            self.set_window_status('Canceled.', True, True)
+            self.set_window_status_to_canceled(True, True)
             return
         dir_to_move_files_to = Path(dir_to_move_files_to)
         files_to_move = list()
@@ -3479,7 +3642,7 @@ class MainWindow(tk.Tk):
                                                             initialfile=str(new_file_path.name),
                                                             title=f"Move {current_file.name} to ...")
                     if not new_file:
-                        self.set_window_status('Canceled.', True, True)
+                        self.set_window_status_to_canceled(True, True)
                         return                                      # FIXME! Should we just move along to next file instead?
                     new_file_path = Path(new_file)
             new_file_path = shutil.move(src=current_file, dst=new_file_path)        # Move the file, get its new Path.
@@ -3520,7 +3683,7 @@ class MainWindow(tk.Tk):
         file_to_save = filedialog.asksaveasfilename()
         if file_to_save:
             self.displayed_database.export_metadata(Path(file_to_save))
-            self.set_window_status(f"Exported database to {file_to_save}.", False, True)
+            self.set_window_status(f"Exported database to {file_to_save}.", True, True)
 
     @only_if_DB_loaded
     @trap_and_report_errors
@@ -3533,7 +3696,6 @@ class MainWindow(tk.Tk):
             self.displayed_database.import_metadata(Path(file_to_merge))
             self.rebuild_list()
             self.set_window_status(f"Added {len(self.displayed_database) - oldlen} files by merging {file_to_merge}", True, True)
-            self.status_bar.queue_default_text()
 
     @trap_and_report_errors
     def do_current_debugging_command(self) -> None:
@@ -3563,7 +3725,8 @@ class MainWindow(tk.Tk):
         file_menu.add_command(label="Merge exported metadata ...", command=self.do_merge_exported_JSON)
         file_menu.add_separator()
         file_menu.add_command(label="Re-scan known directories for new files ...", command=self.do_scan_for_new_files)
-        file_menu.add_command(label="Remove missing files from database ...", command=self.do_prune_missing_files)
+        file_menu.add_command(label="Prune missing files from database ...", command=self.do_prune_missing_files)
+        file_menu.add_command(label="Force-update database info to current file status ...", command = self.do_force_update_file_status)
         file_menu.add_separator()
 
         tracked_dirs_menu = tk.Menu(file_menu, tearoff=pref('allow-tearoffs'))
@@ -3621,9 +3784,17 @@ class MainWindow(tk.Tk):
         utils_menu = tk.Menu(top_level_menu, tearoff=pref('allow-tearoffs'))
 
         tag_utils_menu = tk.Menu(utils_menu, tearoff=pref('allow-tearoffs'))
-
         tag_utils_menu.add_command(label="Incremental tagging ...", command=self.do_incremental_tag)
         tag_utils_menu.add_command(label="Tags in database ...", command=self.display_tags_window)
+        tag_utils_menu.add_separator()
+
+        tag_utils_marking_menu = tk.Menu(tag_utils_menu, tearoff=pref('allow-tearoffs'))
+        tag_utils_marking_menu.add_command(label="... all files as incrementally tagged", command=self.do_mark_all_inc_tagged)
+        tag_utils_marking_menu.add_command(label="... all files as not incrementally tagged", command=self.do_mark_all_not_inc_tagged)
+        tag_utils_marking_menu.add_separator()
+        tag_utils_marking_menu.add_command(label="... all files with any tags as incrementally tagged", command=self.do_mark_any_tagged_as_inc_tagged)
+        tag_utils_marking_menu.add_command(label="... all files without any tags as not incrementally tagged", command=self.do_mark_untagged_as_not_inc_tagged)
+        tag_utils_menu.add_cascade(label="Mark files ...", menu=tag_utils_marking_menu)
         utils_menu.add_cascade(label="Tagging utilities", menu=tag_utils_menu)
 
         selective_copy_menu = tk.Menu(utils_menu, tearoff=pref('allow-tearoffs'))
@@ -3676,5 +3847,5 @@ if __name__ == "__main__":
     elif len(sys.argv) == 2:    # Open database specified on command line.
         setup().mainloop(Path(sys.argv[1]))
     else:
-        print("Only one database can be opened from teh command line!")
+        print("Only one database can be opened from the command line!")
         sys.exit(3)

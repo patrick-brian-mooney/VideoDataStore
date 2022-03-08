@@ -478,6 +478,28 @@ class MetadataStore(MutableMapping):
         """
         return set(self._all_tags_yielder)
 
+    def all_tags_with_counts(self, sorted_order: bool = False) -> typing.Dict[str, int]:
+        """Return a dictionary mapping each tag used in the database to the number of times
+        it was used. If SORTED is True, the returned dict has its keys in increasing
+        (case-insensitive) alphabetical order; otherwise the order of entries is
+        undefined.
+
+        There is no one-by-one yielder for this function; there's no point, because it
+        needs to see every tag in every file before it can report counts.
+
+        (#FIXME: I guess we could *yield* tags as we come across them, then *return* a
+        list of counts corresponding to it, but there's no current need for this.
+        """
+        ret = collections.defaultdict(int)
+        for f in self:
+            if 'tags' in self[f]:
+                for t in self[f]['tags']:
+                    ret[t] += 1
+        if sorted_order:
+            return {key: ret[key] for key in sorted(ret.keys(), key=utils.default_sort)}
+        else:
+            return dict(ret)
+
     def __repr__(self) -> str:
         ret = "file metadata store"
         try:
