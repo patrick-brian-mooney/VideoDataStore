@@ -50,7 +50,7 @@ defaults = {
     'deprecated_audio_codecs': ['adpcm_', 'pcm_'],
     'known_video_types': ['.3gp', '.3g2', '.avi', '.fid', '.flv', '.iso', '.m4v', '.mkv', '.mov', '.mp4', '.mpg',
                           '.mpeg', '.ms-wmv', '.ogm', '.rmvb', '.sfv', '.swf', '.webm', '.wmv', ],
-    'known_audio_types': ['.flac', '.m4a', '.mp3', '.wav', 'wma', '.ogg', '.aa', '.m4p', '.ape'],
+    'known_audio_types': ['.flac', '.m4a', '.mp3', '.wav', '.wma', '.ogg', '.aa', '.m4p', '.ape'],
     'never_process_types': ['.iso', ],
     'ffmpeg_loc': None,                 # if not overriden in another config file, try to find it with Unix WHICH.
     'ffprobe_loc': None,                # As above. Note that Unix WHICH doesn't work under stock Windows, of course.

@@ -1,0 +1,1220 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+""""Provides utility GUI code VideoDataStore.
+"""
+
+
+import collections
+import os
+from pathlib import Path
+import platform
+import random
+import shlex
+import subprocess
+import sys
+import typing
+import webbrowser
+
+import tkinter as tk
+from tkinter import messagebox as tk_msgbox
+from tkinter import filedialog as filedialog
+from tkinter.scrolledtext import ScrolledText
+
+
+import metadata_handling as mh
+import utils
+from utils import pref
+
+
+# Utility decorators
+def only_if_DB_loaded(func: typing.Callable) -> typing.Callable:
+    """A decorator for methods of the MainWindow class. It checks to see whether the
+    MainWindow has a video database associated with it; if not, it prints a warning
+    to stdout and returns without doing anything visible other than printing that
+    warning.
+
+    If multiple decorators are applied to a method, this should be the outermost:
+    eventually, menu items will be auto-enabled and -disabled when decorated with
+    this decorator. #FIXME: make that happen.
+    """
+    def on_call(inst: 'MainWindow', *args, **kwargs) -> typing.Any:
+        if inst.displayed_database is not None:
+            return func(inst, *args, **kwargs)
+        else:
+            inst.set_window_status(f"WARNING! {func.__name__} called when no database was loaded! Doing nothing ...", True, True)
+    return on_call
+
+
+def trap_and_report_errors(func: typing.Callable) -> typing.Callable:
+    """A decorator for methods (primarily of the MainWindow class, but should be useful
+    for other classes as well). It runs the FUNC method call, trapping any uncaught
+    errors and reporting them by popping up a dialog box.
+
+    This is a rough way to report errors, but it's better than nothing.
+    """
+    def on_call(inst: object, *args, **kwargs) -> typing.Any:
+        try:
+            func(inst, *args, **kwargs)
+        except Exception as errrr:
+            error_message_box("Unable to complete task!", errrr)
+    return on_call
+
+
+def not_under_windows(message: str = 'It is not possible to do that under Microsoft Windows.') -> typing.Callable:
+    """A decorator for methods that are not worth bothering to try to run under Windows.
+    Under windows, simply displays an error message.
+
+    Based partly on https://www.geeksforgeeks.org/decorators-with-parameters-in-python/
+    """
+    def Windoze(func):
+        def wrapper(*args, **kwargs):
+            error_message_box(message)
+        return wrapper
+
+    def NonWindoze(func):
+        def wrapper(*args, **kwargs):
+            func(*args, **kwargs)
+        return wrapper
+
+    return Windoze if utils.running_under_windows() else NonWindoze
+
+
+# small and medium utility functions next
+def error_message_box(explanatory_text: str, system_error: typing.Optional[Exception] = None) -> None:
+    """Show an error message box, reporting the system error as well.
+    #FIXME: ugly dialog box.
+    """
+    tk_msgbox.showwarning('Error', '{}\n\nThe system said:\n{}.'.format(explanatory_text, system_error or "error not caught"))
+
+
+def confirm_prompt(message: str, title: str = "Confirm") -> bool:
+    """Ask the user to conform the action.
+    """
+    return tk_msgbox.askokcancel(title=title, message=message)
+
+
+def not_implemented_GUI() -> None:
+    """Complains that a function is not yet implemented in code.
+    """
+    tk_msgbox.showwarning('Sorry', 'That function is not implemented yet.')
+
+
+def do_about_box() -> None:
+    """Display an about box.
+    """
+    box = tk.Toplevel()
+
+    title_label = tk.Label(box, text='{} ({})'.format(utils.__progname__, utils.__version__))
+    title_label.config(font=utils.prefs['title-font'])
+    title_label.grid(columnspan=5, row=0)
+    URL_label = tk.Label(box, text=utils.website_URL + '\n', fg='blue', font=utils.prefs['statusbar-font'])
+    URL_label.bind('<1>', func=lambda *e: open_program_website())
+    URL_label.grid(columnspan=5, row=1)
+
+    subheading = tk.Message(box, text='Metadata tracker and batch-processing utility for video files.\n\nCopyright ©'
+                                      ' 2021 by Patrick Mooney. This program is released under the GNU GPL, either'
+                                      ' version 3 or (at your option) any later version. See the file LICENSE.txt'
+                                      ' for details.',
+                            width=500, justify=tk.LEFT, padx=10, pady=5)
+    subheading.grid(row=2, column=0, columnspan=5, sticky=tk.W)
+
+    tk.Label(box, text='\nDetails:').grid(row=3, columnspan=2, sticky=tk.E)
+
+    this_label = tk.Label(box, text='Python version:')
+    this_label.grid(sticky=tk.E, columnspan=2, row=4)
+    this_label.config(font=utils.prefs['label-font'])
+    tk.Label(box, text='{} ({}; {})'.format(platform.python_implementation(), platform.python_version(),
+                                            platform.python_build())).grid(row=4, column=2, columnspan=3, sticky=tk.W)
+
+    this_label = tk.Label(box, text='Tcl/Tk version:')
+    this_label.grid(sticky=tk.E, columnspan=2, row=5, column=0)
+    this_label.config(font=utils.prefs['label-font'])
+    tk.Label(box, text='{} / {}'.format(tk.TclVersion, tk.TkVersion)).grid(row=5, column=2, columnspan=3, sticky=tk.W)
+
+    this_label = tk.Label(box, text='Platform:')
+    this_label.grid(sticky=tk.E, columnspan=2, row=6, column=0)
+    this_label.config(font=utils.prefs['label-font'])
+    tk.Label(box, text='{}'.format(platform.platform(aliased=True))).grid(row=6, column=2, columnspan=3, sticky=tk.W)
+
+    this_label = tk.Label(box, text='Windowing system:')
+    this_label.grid(sticky=tk.E, columnspan=2, row=7, column=0)
+    this_label.config(font=utils.prefs['label-font'])
+    tk.Label(box, text="{}".format(box.tk.call('tk', 'windowingsystem'))).grid(row=7, column=2, columnspan=3, sticky=tk.W)
+
+    next_row = 8
+    if any(utils.flatten_list(platform.java_ver())):
+        tk.Label(box, text='Java version:').grid(sticky=tk.E, columnspan=2, row=next_row, column=0)
+        tk.Label(box, text='{}'.format(platform.java_ver())).grid(row=next_row, columnspan=3, sticky=tk.W, column=2)
+        next_row += 1
+    if any(utils.flatten_list(platform.win32_ver())):
+        tk.Label(box, text='Windows version:').grid(sticky=tk.E, columnspan=2, row=next_row, column=0)
+        tk.Label(box, text='{}'.format(platform.win32_ver())).grid(columnspan=3, sticky=tk.W, row=next_row, column=2)
+        next_row += 1
+    if any(utils.flatten_list(platform.mac_ver())):
+        tk.Label(box, text='macOS version:').grid(sticky=tk.E, columnspan=2, row=next_row, column=0)
+        tk.Label(box, text='{}'.format(platform.mac_ver())).grid(columnspan=3, sticky=tk.W, row=next_row, column=2)
+        next_row += 1
+
+    tk.Button(box, text="Got it", command=box.destroy).grid(sticky=tk.E, column=3, columnspan=2)
+    box.columnconfigure(0, weight=0)
+    box.columnconfigure(1, weight=1)
+    box.columnconfigure(2, weight=3)
+    box.columnconfigure(3, weight=1)
+    box.columnconfigure(4, weight=0)
+
+    box.bind('<Return>', lambda *e: box.destroy())
+    box.bind('<Escape>', lambda *e: box.destroy())
+
+    box.lift()
+    box.focus_set()
+    box.grab_set()
+    box.wait_window()
+
+
+def open_program_website() -> None:
+    """Open the the program's website in the user's default web browser.
+    """
+    webbrowser.open(utils.website_URL)
+
+
+def right_click_bind(w: tk.Widget, callback: typing.Callable) -> None:
+    """Bind an appropriate callback to the 'right-click' event on a widget, taking into
+    account that macOS has special needs here: local convention there is to use
+    button 2, not 3, and to also bind the menu popup to Ctrl-click, for people with
+    a one-button mouse.
+
+    #FIXME: we need to test this under both Windows and macOS.
+    """
+    def honor_macOS_customs():
+        """Determine whether we're following macOS conventions on "right-clicking".
+        """
+        if pref('right-click-mode') == 2:     # prefs specify macOS-type behavior, explicitly
+            return True
+        elif pref('right-click-mode') == 1:  # prefs specify Windows/X11-type bevhior, explicitly.
+            return False
+        else:                                       # auto-detect
+            return (w.tk.call('tk', 'windowingsystem') == 'aqua')
+
+    if honor_macOS_customs():
+        w.bind('<2>', callback)
+        w.bind('<Control-1>', callback)
+    else:
+        w.bind('<3>', callback)
+
+
+# Utility functions that provide an abstract interface to database functionality that's still more friendly and
+# GUI-centric than directly calling database functions.
+@trap_and_report_errors
+def view_media(which_files: typing.List[typing.Union[str, Path]]) -> None:
+    """Open the files in WHICH_FILES using the editor configured in the preferences
+    chain.
+
+    Files listed in WHICH_FILES must either be absolute paths or relative to the
+    current working directory.
+    """
+    for p in which_files:
+        assert isinstance(p, (str, Path))
+    files = [str(p) for p in which_files]
+    subprocess.Popen([pref('media-viewer')] + files)
+
+
+def text_to_clipboard(source_widget,                    # Any widget or window or other Tkinter object, since Tkinter calls have to be made on an object
+                      the_text: str) -> None:
+    """Push THE_TEXT to the system clipboard. Requires that a widget be specified
+    because that's how the Tkinter bindings work in Python.
+    """
+    assert isinstance(the_text, str)
+    source_widget.clipboard_clear()
+    source_widget.clipboard_append(the_text)
+    source_widget.update_idletasks()
+
+
+def delete_video(which_database: mh.MetadataStore,
+                 which_file: Path,
+                 suppress_write: bool = False) -> None:
+    """Delete the entry with NODE_ID as its ID from the database, permanently
+    (after confirming, if we are allowed to confirm).
+    """
+    assert isinstance(which_file, Path)
+    try:
+        if which_file not in which_database:
+            return
+        if pref('confirm_delete_db_entry'):
+            if not confirm_prompt("Do you really want to to delete this entry from the database?"):
+                return
+        del which_database[which_file]       # FIXME: offer to re-add if delete fails
+        if not pref('delete_file_with_db_entry'):
+            return
+        if pref('confirm_file_deletion'):
+            if not confirm_prompt("Do you also want to delete the file %s from disk ?" % which_file):
+                return
+        which_file.unlink()
+    finally:
+        if not suppress_write:
+            which_database.write_data()
+
+
+def rename_video(old_name: Path,
+                 which_database: mh.MetadataStore) -> typing.Union[Path, bool]:
+    """Handle a "rename video" event.
+    """
+    new_name = filedialog.asksaveasfilename(title=f"Rename {old_name.name} to ...", initialfile=str(old_name.name),
+                                            initialdir=old_name.resolve().parent)
+    if new_name:
+        which_database.rename_file(Path(old_name), Path(new_name))
+        return Path(new_name)
+    else:
+        return False
+
+
+def schedule_video_resize(which_database: mh.MetadataStore,
+                          which_file: Path) -> None:
+    """Friendly GUI-centered interface to video-resizing-scheduling operations that's
+    more abstract than the function actually called directly from various GUI
+    elements, but more configurable than the methods directly on the MetadataStore.
+    """
+    data = get_data_from_user(data_needed={
+                'height': {
+                    'kind': int,
+                    'validator': positive_integer_validator_func,
+                    'initial': which_database[which_file]['movie_metadata']['frame height']
+                },
+                'width': {
+                    'kind': int,
+                    'validator': positive_integer_validator_func,
+                    'initial': which_database[which_file]['movie_metadata']['frame width']
+                }}, window_title=f"New video dimensions for {utils.relative_to(which_database.file_location, which_file)}")
+    if data:
+        which_database.schedule_video_resize(which_file, new_height=data['height'], new_width=data['width'], suppress_write=True)
+
+
+def schedule_audio_downsampling(which_database: mh.MetadataStore,
+                                which_file: Path,
+                                suppress_write: bool = False) -> None:
+    """Friendly, GUI-centric interface to scheduling audio downsampling.
+    """
+    data = get_data_from_user(data_needed={'bitrate':
+                                               {'kind': int,
+                                                'validator': acceptable_audio_bitrate_validator_func,
+                                                'initial': which_database[which_file]['movie_metadata']['audio sample rate']}
+                                           },
+                              window_title=f'New audio bitrate for {utils.relative_to(which_database.file_location, which_file)}')
+    if data:
+        which_database.schedule_audio_downsampling(which_file, bitrate=data['bitrate'], suppress_write=suppress_write)
+
+
+@trap_and_report_errors
+def schedule_aspect_ratio_change(database: mh.MetadataStore,
+                                 which_files: typing.Iterable[typing.Union[str, Path]]) -> None:
+    """Schedule a change of aspect ratio, either "soft" (i.e., simply encode a new
+    aspect ratio in the video's metadata, which not all players will honor, but
+    which doesn't require re-encoding the video stream); or else "hard" (fully
+    re-encodes the video stream, with all that that implies, including that it's
+    time-consuming and necessarily reduces quality, but is of course honored by all
+    video players).
+    """
+    changed = False
+
+    try:
+        for f in which_files:
+            movie_metadata = database[f]['movie_metadata']
+            current_aspect_ratio = movie_metadata['frame width'] / movie_metadata['frame height']
+            data = get_data_from_user({
+                'current aspect ratio': {'kind': 'text', 'validator': None, 'initial': f"{current_aspect_ratio:.4f}"},
+                'new aspect ratio': {'kind': list,
+                                     'validator': None,
+                                     'initial': ['16:9', '4:3', '1:1', '16:10', '2.21:1', '2.35:1', '2.39:1', '5:4',
+                                                 '9:16', '3:4', '10:16', '1:2.21', '1:2.35', '1:2.39', '4:5']},
+                're-encode video': {'kind': bool, 'validator': None, 'initial': True},
+                '': {'kind': 'text', 'validator': None, 'initial': 're-encoding video is time-consuming and lossy, but works in all video players'},
+            }, window_title=f"New aspect ratio for {f.name}")
+            if data:
+                changed = True
+                new_aspect_ratio = data['new aspect ratio']
+                relative_width, relative_height = new_aspect_ratio.strip().split(':')
+                new_aspect_ratio = float(relative_width) / float(relative_height)
+                new_height = int(movie_metadata['frame height'])
+                new_width = round(new_height * new_aspect_ratio)
+                database.schedule_aspect_ratio_change(which_file=f, new_height=new_height, new_width=new_width,
+                                                      fully_reencode=data['re-encode video'])
+    finally:
+        if changed:
+            database.write_data()
+
+
+def generic_add_ffmpeg_parameters(which_database: mh.MetadataStore,
+                                  which_file: Path) -> None:
+    """Prompt the user to free-enter parameters to be passed to ffmpeg on the next
+    processing run. Does no validation.
+    """
+    already_sched_params = which_database[which_file]['next_processing'] if ('next_processing' in which_database[which_file]) else list()
+    data = get_data_from_user(data_needed={
+        'parameters':
+            {'kind': str,
+             'validator': None,
+             'initial': shlex.join(already_sched_params) or ""},
+        'Warning':
+            {'kind': 'text',
+             'validator': None,
+             'initial': 'Incorrect parameters will prevent ffmpeg from processing this file!'},
+    }, window_title=f'Add raw ffmpeg parameters for {which_file.name} to next processing run')
+    if data:
+        which_database[which_file]['next_processing'] = shlex.split(data['parameters'])
+
+
+def rename_tag(database: mh.MetadataStore,
+               main_window: 'MainWindow',
+               tags_window: typing.Optional['TagsInDatabaseWindow'] = None,
+               tag_to_rename: str = '',
+               new_tag_after_renaming: str = '') -> None:
+    """Prompt the user for an existing tag and a tag to replace it. The existing tag
+    will be replaced with the new tag in all tags for every file throughout the
+    database.
+    """
+    data = get_data_from_user(data_needed={
+        'tag to rename': {'kind': str, 'validator': None, 'initial': tag_to_rename, },
+        'case-insensitive match': {'kind': bool, 'validator': None, 'initial': False},
+        'rename to': {'kind': str, 'validator': None, 'initial': new_tag_after_renaming or tag_to_rename},
+        '': {'kind': 'text', 'validator': None, 'initial': "Replacement tags are always applied case-sensitively."},
+    }, window_title="Tag to rename ...")
+    if data:
+        if data['tag to rename'].strip() == data['rename to'].strip():
+            error_message_box("Cannot rename tag to same original name! Canceling.")
+            return
+        changed = 0
+        cmp_func = utils.case_insensitive_tag_comparator if (data['case-insensitive match']) else utils.case_sensitive_tag_comparator
+        to_rename, rename_to = data['tag to rename'], data['rename to']
+
+        for f in database:
+            cmp_tags = [cmp_func(s) for s in database[f]['tags']]
+            if cmp_func(to_rename) in cmp_tags:
+                where = cmp_tags.index(cmp_func(to_rename))                             # preserve relative location of tag
+                database[f]['tags'][where] = rename_to
+                database[f]['tags'] = list(collections.OrderedDict.fromkeys(database[f]['tags']).keys())      # eliminate duplicates
+                main_window.video_list.scroller.rebuild_single_list_item(which_file=f, which_database=database)
+                changed += 1
+        if changed:
+            main_window.set_window_status(f"Changed tag {to_rename} to {rename_to} in {changed} files", True)
+            if tags_window:
+                tags_window.rebuild_tags_list()
+            database.write_data()
+            main_window.status_bar.queue_default_text()
+        else:
+            main_window.set_window_status(f"Tag '{to_rename}' not found in any file!", True, True)
+    else:
+        main_window.set_window_status_to_canceled(True, True)
+
+
+def delete_tag(database: mh.MetadataStore,
+               main_window: 'MainWindow',
+               tags_window: typing.Optional['TagsInDatabaseWindow'] = None,
+               tag_to_delete: str = '') -> None:
+    """Delete a specified tag from every file in the database that has it.
+    """
+    data = get_data_from_user(data_needed={
+        'tag to delete': {'kind': str, 'validator': None, 'initial': tag_to_delete, },
+        'case-insensitive match': {'kind': bool, 'validator': None, 'initial': False},
+    }, window_title="Tag to delete ...")
+    if data and data['tag to delete'].strip():
+        if confirm_prompt(f"Really delete tag {data['tag to delete']} from all files in database?"):
+            changed = 0
+            cmp_func = utils.case_insensitive_tag_comparator if data['case-insensitive match'] else utils.case_sensitive_tag_comparator
+            to_delete = cmp_func(data['tag to delete'])
+            for f in database:
+                cmp_tags = [cmp_func(t) for t in database[f]['tags']]
+                if to_delete in cmp_tags:
+                    where = cmp_tags.index(to_delete)
+                    del database[f]['tags'][where]
+                    changed += 1
+                    main_window.video_list.scroller.rebuild_single_list_item(which_file=f, which_database=database)
+            if changed:
+                main_window.set_window_status(f"Deleted tag {to_delete} from {changed} files", True, True)
+                if tags_window:
+                    tags_window.rebuild_tags_list()
+                database.write_data()
+                main_window.status_bar.queue_default_text()
+        else:
+            main_window.set_window_status_to_canceled(True, True)
+    else:
+        main_window.set_window_status('Nothing to do!', True, True)
+
+
+# Wrapper classes to make Tkinter controls have a consistent interface so they can be called abstractly.
+class WrappedCheckbutton(tk.Checkbutton):
+    """Wrapper for the TK Checkbutton class that automatically creates the necessary
+    Tkinter variable to track its state and provides a .get() method to get that state.
+    """
+    def __init__(self, *pargs, **kwargs):
+        assert 'variable' not in kwargs, "The WrappedCheckbutton constructor cannot take a VARIABLE parameter! Use a standard Tkinter Checkbutton if you want to do that."
+        self.underlying_variable = tk.IntVar()
+        tk.Checkbutton.__init__(self, variable=self.underlying_variable, *pargs, **kwargs)
+
+    def _getval(self) -> bool:
+        """Get the value of the widget. Annoyingly, Tkinter widgets don't all have a
+        unified name for the routine that gets the current value of the control, and
+        though several use .get(), at least one control widget uses that name to mean
+        something else, and at least one doesn't have a .get() method at all.
+        """
+        return bool(self.underlying_variable.get())
+
+    def _setval(self, value: bool = True) -> None:
+        """Set the current value of the Checkbutton to True (checked) or False (not
+        checked).
+        """
+        assert isinstance(value, bool)
+        self.underlying_variable.set(int(value))
+
+
+class WrappedListbox(tk.Listbox):
+    """Just a wrapper for a Listbox that presents a consistent interface for use with
+    a DataGetter frame.
+    """
+    def __init__(self, *pargs,
+                 options: typing.List,
+                 **kwargs):
+        tk.Listbox.__init__(self, *pargs, **kwargs)
+        l = [str(l) for l in options]
+        self.insert(tk.END, *l)
+        self.selection_set(0)
+
+    def _getval(self) -> str:
+        """Get the value of the widget. Annoyingly, Tkinter widgets don't all have a
+        unified name for the routine that gets the current value of the control, and
+        though several use .get(), at least one control widget uses that name to mean
+        something else, and at least one doesn't have a .get() method at all.
+        """
+        return self.get(self.curselection())
+
+
+class WrappedEntry(tk.Entry):
+    """Just a wrapper for an Entry field that presents a consistent interface for use
+    with a DataGetter frame.
+    """
+    def _getval(self) -> str:
+        """Get the value of the widget. Annoyingly, Tkinter widgets don't all have a
+        unified name for the routine that gets the current value of the widget, and
+        though several use .get(), at least one control widget uses that name to mean
+        something else, and at least one doesn't have a .get() method at all.
+        """
+        return self.get()
+
+
+class WrappedText(tk.Text):
+    """Just a wrapper for a Text field that presents a consistent interface for use
+    with dialog boxes.
+    """
+    def __init__(self, parent, wrap=tk.WORD, *pargs, **kwargs):
+        tk.Text.__init__(self, parent, wrap=wrap, *pargs, **kwargs)
+
+    def _getval(self) -> str:
+        """Get the value of the widget. Annoyingly, Tkinter widgets don't all have a
+        unified name for the routine that gets the current value of the widget, and
+        though several use .get(), at least one control widget uses that name to mean
+        something else, and at least one doesn't have a .get() method at all.
+        """
+        return self.get("1.0", tk.END)
+
+
+class WrappedLabel(tk.Label):
+    """Just a wrapper for a Label widget that presents a consistent interface for use
+    with a DataGetter frame.
+    """
+    def _getval(self) -> str:
+        """Get the value of the widget. Annoyingly, Tkinter widgets don't all have a
+        unified name for the routine that gets the current value of the widget, and
+        though several use .get(), at least one control widget uses that name to mean
+        something else, and at least one doesn't have a .get() method at all.
+        """
+        return self.cget('text')
+
+
+# GUI tools for redirecting output streams to GUI widgets
+
+# This first redirects streams to a text box. It is based on Mark Lutz, *Programming Python*, pp. 624-25.
+class TextBoxStreamRedirector(object):
+    """Wraps a TKinter ScrolledText object to manage output from a function printing to
+    stdout/stderr.
+    """
+    def __init__(self, parent: typing.Optional[typing.Union[tk.Toplevel, tk.Frame]] = None):
+        self.text = None
+        if parent:
+            self.popupnow(parent)
+
+    def popupnow(self, parent: typing.Optional[typing.Union[tk.Toplevel, tk.Frame]] = None) -> None:
+        if self.text:
+            return
+        self.text = ScrolledText(parent or tk.Toplevel())
+        self.text.config(font=pref('output-font'))
+        self.text.pack(expand=True, fill=tk.BOTH)
+
+    def write(self, text: str) -> None:
+        self.popupnow()
+        self.text.insert(tk.END, text)
+        self.text.see(tk.END)
+        self.text.update()
+
+    def writelines(self, lines: typing.List[str]) -> None:
+        for line in lines:
+            self.write(line)
+
+
+class StatusBarStreamRedirector(object):
+    """A stream to which stdout/stderr can be redirected. Instead of printing ot a
+    console, output is directed to a StatusBar object that sits at the bottom of a
+    window.
+
+    Only writes one line at a time (if a multi-line string is passed in, it calls
+    itself recursively to print one line after another). #IXME: Myabe just the last line? After all, that's what the user will see.
+
+    It strips whitespace from the end of each line it prints.
+    """
+    def __init__(self, the_status_bar: 'StatusBar'):
+        self.the_status_bar = the_status_bar
+
+    def write(self, text: str) -> None:
+        text = text.strip()
+        if '\n' in text:
+            for line in text.split('\n'):
+                self.write(line)
+        else:
+            if text:
+                self.the_status_bar.set_text(text, immediate=True)
+
+    def writelines(self, lines: typing.List[str]) -> None:
+        for line in lines:
+            self.write(line)
+
+
+def redirect_prints_to_text_box(func: typing.Callable, *pargs, **kwargs) -> typing.Any:
+    """Call a function, re-routing stdout and stderr to a TextBoxStreamRedirector
+     object. Note that, unlike in Lutz's example code and perhaps counter-
+     intuitively, stdin is not rerouted here.
+    """
+    save_streams = sys.stdout, sys.stderr
+    try:
+        sys.stdout = TextBoxStreamRedirector()
+        sys.stderr = sys.stdout
+        return func(*pargs, **kwargs)
+    finally:
+        sys.stdout, sys.stderr = save_streams
+
+
+def TextBoxRedirector(func: typing.Callable) -> typing.Callable:
+    """Wraps the function redirect_prints_to_text_box in a decorator so it can easily
+    be used to wrap functions and methods and director their text output to a pop-up
+    window.
+    """
+    def on_call(*args, **kwargs):
+        return redirect_prints_to_text_box(func, *args, **kwargs)
+    return on_call
+
+
+#FIXME! We need a decorator version of this utility function.
+def redirect_prints_to_status_bar(the_status_bar: 'StatusBar',
+                                  also_redirect_stderr: bool,
+                                  func: typing.Callable, *pargs, **kwargs) -> typing.Any:
+    """Call a function, redirecting stdout (and, optionally, stderr) to a GUI status
+    bar. As with redirect_prints_to_text_box(), above, stdin is not redirected.
+    """
+    assert isinstance(the_status_bar, StatusBar)
+    save_streams = sys.stdout, sys.stderr
+    try:
+        sys.stdout = StatusBarStreamRedirector(the_status_bar)
+        if also_redirect_stderr:
+            sys.stderr = sys.stdout
+        return func(*pargs, **kwargs)
+    finally:
+        sys.stdout, sys.stderr = save_streams
+        the_status_bar.queue_default_text()
+
+
+# General-purpose dialog for requesting user input, and utility functions, including a friendly interface that creates,
+# handles, and destroys a data-requesting dialog and returns the requested data.
+def sample_validator_func(value: typing.Any) -> bool:
+    """Accepts any VALUE passed to it. By the time this has been called, VALUE will
+    already be known to be of the appropriate type. Returns True if the value is
+    acceptable, or False if it is not.
+    """
+    return True
+
+
+def acceptable_audio_bitrate_validator_func(value: typing.Any) -> bool:
+    """Determines whether VALUE can be legitimately passed to ffmpeg as a plausible
+    audio bitrate for resampling.
+
+    Currently just uses a large list of acceptable values reported by the aac
+    encoder for one version of ffmpeg. #FIXME: we should be parsing ffmpeg's own
+    self-reported audio bitrates, but we're not.
+    """
+    allowed_values = (96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350)
+    try:
+        val = int(value)
+        assert abs(val - float(value)) < 0.000001, "The audio bitrate must be an integer."
+    except (ValueError, AssertionError, TypeError):
+        error_message_box(f"The audio bitrate must be an integer.", None)
+        return False
+    if val in allowed_values:
+        return True
+    else:
+        error_message_box(f"The only legal values for audio bitrates are {allowed_values}.", None)
+        return False
+
+
+def positive_integer_validator_func(value: typing.Any) -> bool:
+    """Determines whether VALUE is a positive integer, or can be type-coerced into
+    a positive integer.
+    """
+    try:
+        assert int(value) > 0
+        assert abs(float(value) - int(value)) < 0.00000001
+        return True
+    except (ValueError, AssertionError):
+        error_message_box(f"The value {value} must be a positive integer.", None)
+        return False
+
+
+def file_exists_validator(value: typing.Any) -> bool:
+    """Determine whether VALUE is a path to a regular file that actually exists (or a
+    symlink to one). If this is not the case, complain to the user.
+    """
+    try:
+        p = Path(value)
+        assert p.exists()
+        assert p.is_file()
+        return True
+    except (TypeError, AssertionError) as errrr:
+        error_message_box(f"The value {value} is not a path to an existing file.", errrr)
+        return False
+
+
+def directory_exists_validator(value: typing.Any) -> bool:
+    """Determine whether VALUE is (or "effectively is," as in the case of symlinks) a
+    Path to a real directory that actually exists, or can be type-coerced to one.
+    """
+    try:
+        p = Path(value)
+        assert p.exists()
+        assert p.is_dir()
+        return True
+    except (TypeError, AssertionError) as errrr:
+        error_message_box(f"The value {value} is not a path to an existing directory.", errrr)
+
+
+def executable_file_validator(value: typing.Any) -> bool:
+    """Determine whether VALUE is a path to an actually existing regular file that is
+    executable, or a symlink to one.
+    """
+    if not file_exists_validator(value):            # Will have reported an error already.
+        return False
+    if not os.access(str(value), os.X_OK):
+        error_message_box(f"The file {value} does not seem to be an existing program!", None)
+        return False
+    return True
+
+
+class ShellQuotedParametersPane(tk.Frame):
+    """A pane that contains a few widgets allowing the user to specify a series of
+    string-type parameters in manner analogous to shell-quoting syntax. For
+    instance, this is the ancestor of a pane allowing files to be tagged with space-
+    separated tags that can be quoted to allow tags to contain spaces.
+    """
+    label_text = ''  # These are overridden by subclasses
+    note_text = ''
+
+    def __init__(self, parent: typing.Optional[typing.Union[tk.Frame, tk.Toplevel, tk.Tk]] = None,
+                 suppress_label: bool = False,
+                 suppress_note: bool = False, *pargs, **kwargs):
+        """A Frame containing widgets that, together, prompt the user for the data needed.
+           A PARENT Frame must be passed in, and a data_needed dictionary, which has the same
+           structure as is documented in the helper function get_data_from_user(), below.
+           """
+        tk.Frame.__init__(self, parent, *pargs, **kwargs)
+        self.make_widgets(suppress_label=suppress_label, suppress_note=suppress_note)
+
+    def make_widgets(self, suppress_label: bool = False,
+                     suppress_note: bool = False):
+        """Sets up the frame.
+        """
+        if not suppress_label:
+            tk.Label(self, text=self.label_text).grid(row=0, column=0, sticky=tk.E)
+        self.params_field = tk.Entry(self, width=80)
+        self.params_field.grid(row=0, column=1, sticky=tk.W + tk.E)
+        if not suppress_note:
+            the_note = tk.Label(self, text=self.note_text)
+            the_note.config(font=pref('small-label-font'))
+            the_note.grid(row=1, column=1, sticky=tk.W)
+        self.columnconfigure(1, weight=1)
+
+    def _extract_quoted_params(self) -> typing.List[str]:
+        """Extract the text from the tags field of SELF and turn it into a list of tags.
+        """
+        return shlex.split(self.params_field.get())
+
+    def _set_params(self, params: typing.List[str]) -> None:
+        """Set the value of the tags field to a properly expressed set of tag strings,
+        where "properly expressed" means "quoted as necessary in a shell-like way."
+        """
+        self.params_field.delete(0, tk.END)
+        self.params_field.insert(0, shlex.join(params))
+
+
+class FileTaggerPane(ShellQuotedParametersPane):
+    """A frame containing widgets asking for tags to be applied to one or more files.
+    Note that this is not itself a dialog box -- it does not contain OK/Cancel buttons
+    or have a title bar -- but rather a pane that goes in a window.
+
+    Has a _getval() method so it can be used in a DataGetter window.
+    """
+    label_text = "Tags: "
+    note_text = "Separate tags with spaces. Shell-style quoting or escaping allows tags to contain whitespace."
+
+    def extract_tags(self) -> typing.List[str]:
+        return list(collections.OrderedDict.fromkeys(self._extract_quoted_params()).keys())
+
+    def _getval(self) -> typing.List[str]:
+        return self.extract_tags()
+
+    def set_tags(self, tags: typing.List[str]) -> None:
+        self._set_params(tags)
+
+
+def fill_selected_file_path_button_factory(text_field: tk.Entry) -> typing.Callable:
+    """Factory function that produces a function to be used by a "Choose File" button
+    in a DataGetter pane. The returned function, when called, will pop up a file
+    opening dialog and, if a file is selected, fill its path in the TEXT_FIELD Entry
+    field. TEXT_FIELD is saved in the outer scope of the returned function.
+    """
+    def wrapped() -> None:
+        ret = filedialog.askopenfilename(title="Choose a file")
+        if ret:
+            text_field.delete(0, tk.END)
+            text_field.insert(0, ret)
+    return wrapped
+
+
+def fill_selected_directory_path_button_factory(text_field:tk.Entry) -> typing.Callable:
+    """Factory function that produces a function to be used by a "Choose Directory"
+    button in a DataGetter pane. The returned function, when called, will pop up a
+    directory-selection dialog and, if a file is selected, fill its path in the
+    TEXT_FIELD Entry.
+    """
+    def wrapped() -> None:
+        ret = filedialog.askdirectory(title="Which directory?")
+        if ret:
+            text_field.delete(0, tk.END)
+            text_field.insert(0, ret)
+    return wrapped
+
+
+class DataGetter(tk.Frame):
+    """A Frame full of widgets that make up a dialog box for getting information from
+    the user. Needs to be put into a dialog window, of course; get_data_from_user(),
+    below, does that and handles the resulting user actions.
+    """
+    def __init__(self, parent: typing.Union[tk.Frame, tk.Toplevel, tk.Tk],
+                 data_needed: typing.Dict[str, typing.Any],
+                 *pargs, **kwargs):
+        """A Frame containing widgets that, together, prompt the user for the data_needed.
+        A PARENT Frame must be passed in, and a data_needed dictionary, which has the same
+        structure as is documented in the helper function get_data_from_user(), below.
+        """
+        assert data_needed, "No data requested from DataGetter.__init__()!"
+        tk.Frame.__init__(self, parent, *pargs, **kwargs)
+        self.data_needed = data_needed
+        self.make_widgets()
+
+    def make_widgets(self):
+        """Iterates over the (key, data) pairs in self.data_needed and constructs a form
+        requesting that information. If there are at least as many options as in
+        pref('options-for-scrollbar'), a vertical scroll bar is created so that the
+        options pane can be scrolled vertically.
+
+        #FIXME! Currently, the supplied default values are validated. This is a bad
+        idea, though I'm leaving it in place during development: I want to catch any of
+        my own errors in this regard. But there are times when the database stores, for
+        instance, "???" instead of an integer because ffmpeg or os.stat() can't
+        determine a real value, and we need the dialog-box UI to not barf at the data
+        when this happens.
+        """
+        canvas = tk.Canvas(self)        # Put it on a Canvas, in case we need to scroll it. Christ, we CAN'T scroll a FRAME! What monster would want to do that?
+        scroll = tk.Scrollbar(self, orient=tk.VERTICAL, command=canvas.yview)
+        scroll.pack(side=tk.RIGHT, fill=tk.Y)
+        canvas.pack(side=tk.LEFT, fill=tk.BOTH)
+        canvas['yscrollcommand'] = scroll.set
+        grid = tk.Frame(canvas)
+        grid.pack(side=tk.LEFT, fill=tk.BOTH)
+        for row_num, (name, constraints) in enumerate(self.data_needed.items()):
+            left_label = tk.Label(grid, text=(name.strip() + ": " if name.strip() else name.strip()))
+            left_label.grid(column=0, row=row_num, sticky=(tk.E, tk.N))
+            if constraints['kind'] == 'text':
+                right_field = WrappedLabel(grid, text=constraints['initial'])
+                right_field.grid(column=1, row=row_num, sticky=tk.W, columnspan=2)
+            elif constraints['kind'] == Path:
+                right_field = WrappedEntry(grid, relief=tk.SUNKEN, width=40)
+                right_field.grid(column=1, row=row_num, sticky=(tk.W, tk.E))
+                choose_file_button = tk.Button(grid, text="Choose ...", command=fill_selected_file_path_button_factory(right_field))
+                choose_file_button.grid(column=2, row=row_num, sticky=(tk.W, tk.E))
+            elif constraints['kind'] == 'pathdir':
+                right_field = WrappedEntry(grid, relief=tk.SUNKEN, width=40)
+                right_field.grid(column=1, row=row_num, sticky=(tk.W, tk.E))
+                choose_file_button = tk.Button(grid, text="Choose ...", command=fill_selected_directory_path_button_factory(right_field))
+                choose_file_button.grid(column=2, row=row_num, sticky=(tk.W, tk.E))
+            elif constraints['kind'] == list:
+                assert ('validator' not in constraints) or (constraints['validator'] is None), f"Item {name} requested from DataGetter is a ListBox, but was passed a VALIDATOR function, which is not allowed!"
+                assert isinstance(constraints['initial'], typing.Iterable), f"Item {name} requested from DataGetter is supposed to be a ListBox, but specified ListBox options don't make sense"
+                assert len(constraints['initial']) >= 1, f"Item {name} is supposed to be a ListBox, but fewer than one option were provided to the constructor!"
+                right_field = WrappedListbox(grid, options=constraints['initial'], height=min(5, len(constraints['initial'])), selectbackground='Black', selectforeground='White', activestyle='none', exportselection=False)
+                right_field.grid(column=1, row=row_num, sticky=(tk.W, tk.E), columnspan=2)
+            elif constraints['kind'] in (float, int):
+                right_field = WrappedEntry(grid, relief=tk.SUNKEN, width=16)
+                right_field.grid(column=1, row=row_num, sticky=tk.W, columnspan=2)
+            elif constraints['kind'] == str:
+                right_field = WrappedEntry(grid, relief=tk.SUNKEN, width=40)
+                if constraints['initial']:
+                    right_field.insert(0, constraints['initial'])
+                right_field.grid(column=1, row=row_num, sticky=(tk.W, tk.E), columnspan=2)
+            elif constraints['kind'] == bool:
+                right_field = WrappedCheckbutton(grid, anchor=tk.W, relief=tk.SUNKEN)
+                right_field.grid(column=1, row=row_num, sticky=tk.W, columnspan=2)
+                if constraints['initial']:
+                    right_field._setval(True)
+            elif constraints['kind'] == ProcessingParameterPane:
+                right_field = ProcessingParameterPane(grid)
+                right_field.grid(column=1, row=row_num, sticky=(tk.W, tk.E), columnspan=2)
+            elif constraints['kind'] == FileTaggerPane:
+                right_field = FileTaggerPane(grid, suppress_label=True)
+                right_field.grid(column=1, row=row_num, sticky=(tk.W, tk.E), columnspan=2)
+            else:
+                raise RuntimeError(f"make_widgets() was requested to get data of type {constraints['kind']} for field "
+                                   f"{name}; no idea how to comply!")
+            if ('initial' in constraints) and (constraints['initial']) and (not isinstance(constraints['initial'], str)):            # FIXME! 'initial' values for type 'str' are never set!
+                try:
+                    _ = constraints['kind'](constraints['initial'])
+                except (ValueError,):
+                    raise RuntimeError(f'make_widgets() was requested to get data of type {constraints["kind"]} for '
+                                       f'label {name} but passed incompatible initial value {constraints["initial"]}!')
+                if (constraints['validator']) and (not constraints['validator'](constraints['initial'])):
+                    raise RuntimeError(f"make_widgets() was passed default value {constraints['initial']} for label "
+                                       f"{name}, but that value doesn't validate!")
+                if constraints['kind'] == bool:
+                    right_field.underlying_variable.set(int(constraints['initial']))
+                elif constraints['kind'] == list:
+                    right_field.selection_set(0)
+                else:
+                    right_field.insert(0, str(constraints['initial']))
+            constraints['widget'] = right_field                # keep a reference to the created widget
+            grid.rowconfigure(row_num, weight=1)
+        grid.columnconfigure(1, weight=1)
+        canvas.configure(scrollregion=canvas.bbox("all"))
+
+    def validate_data(self) -> bool:
+        """Validates that the data in the dialog constitutes an acceptable response. If it
+        is, returns True. If it isn't, displays a message to the user and returns False.
+
+        What "acceptable" means depends on the type of data being validated. At a minimum,
+        it means that the data meets the promises made in the long comment for the
+        get_data_from_user() function, below, about what data types be returned, and
+        that any validator functions originally supplied in the data_needed dictionary
+        pass the data the user has supplied.
+        """
+        for name, constraints in self.data_needed.items():
+            try:
+                if constraints['kind'] in (FileTaggerPane, ShellQuotedParametersPane):
+                    try:
+                        _ = constraints['widget']._getval()
+                    except (ValueError,) as errrr:
+                        error_message_box(f'Cannot break the entered text "{constraints["widget"].params_field}" down into components.', None)
+                        return False
+                elif constraints['kind'] == 'pathdir':
+                    _ = Path(constraints['widget']._getval())
+                elif constraints['kind'] not in (bool, list, 'text'):
+                    _ = constraints['kind'](constraints['widget']._getval())
+            except (ValueError,) as errrr:
+                error_message_box(f"Parameter {name} needs to be of type {constraints['kind'].__name__}!", errrr)
+                return False
+            if constraints['validator']:
+                if not constraints['validator'](constraints['widget']._getval()):
+                    return False
+        return True
+
+    def extract_data(self) -> typing.Dict[str, typing.Any]:
+        """Extract the data encoded in the SELF pane and return it. By the time this
+        function is called, the entered data has already been validated as acceptable
+        by self.validate_daa().
+        """
+        ret = dict()
+        for name, constraints in self.data_needed.items():
+            if constraints['kind'] in [list, 'text', FileTaggerPane, ProcessingParameterPane]:
+                data = constraints['widget']._getval()      # The list type has a special meaning: _getval() doesn't RETURN a list, it returns a string.
+            elif constraints['kind'] == 'pathdir':
+                data = Path(constraints['widget']._getval())
+            else:
+                data = constraints['kind'](constraints['widget']._getval())
+            ret[name] = data
+        return ret
+
+
+def get_data_from_user(data_needed: typing.Dict[str, dict],
+                       window_title: typing.Optional[str] = "Parameters") -> typing.Union[bool, typing.Dict[str, typing.Any]]:
+    """Get some information from the user. This is a general routine that assembles a
+    query pane specifying what information is needed and how to present it; the
+    structure of the data is described below. It assembles a general dialog box,
+    shows it to the user, validates it, and then returns the requested data. It also
+    handles user interactions along the way. Returns False if the user cancels the
+    operation.
+
+    Structure of the data_needed dictionary:
+        { 'label':
+            { 'kind': type,         # currently allowed: float, int, str, bool, list, Path, FileTaggerPane,
+                        # ProcessingParameterPane, and the strings "text" and "pathdir".
+              'validator': func,    # described below; None is also a valid option.
+              'initial': value,     # initial value for this label. Need not be specified.
+            },
+        }
+
+    The function assembles a pane to request the data and validates that it is of
+    the requested type, or can be coerced to the specified type, before returning it
+    (after type coercion, if necessary).
+
+    If 'kind' is the list type, then the 'initial' key *must* be specified, and must
+    be a list. A listbox showing stringified versions of the elements of that list
+    will be presented to the user, who will be made to choose exactly one item. The
+    returned value will be a string regardless of the types of the items originally
+    in the list. Validator functions (see below) are not allowed for list items.
+
+    If 'kind' is the Path type, an interface for selecting a file will be presented,
+    giving both a "choose file ..." selection button an an entry widget allowing the
+    user to enter a full pathname. Automatic validation is performed (without
+    needing to provide an additional validator function) to ensure that the data
+    entered is a path to an actually existing regular file (or something that can be
+    resolved to one, such as a valid symlink pointing to an actually existing
+    regular file).
+
+    If 'kind' is the (case-sensitive) string "pathdir", then there will be an
+    interface for selecting a directory, much as with Path selection of individual
+    files, above. Just as Path interfaces require an actually existing regular
+    file, the result of a "pathdir" query must be an actually existing actual
+    directory or something that Python thinks is equivalent.
+
+    If 'kind' is the (case-sensitive) string "text", then there will be a non-
+    editable label created instead of a control or text-entry field. In this case,
+    'validator' must be None, and 'initial' must be the text of the label to be
+    displayed. The displayed label will still have a two-column setup, like the rest
+    of the dialog box, along the form of [text of 'label']: [text of 'initial'].
+    The return value for the 'text' label will be the contents of the 'initial'
+    field.
+
+    If 'kind' is the FileTaggerPane or ProcessingParameterPane types, that pene will
+    be created and its relevant data will be returned.
+
+    If the VALIDATOR key is specified, that function will be called to validate the
+    user's selection when the user presses OK and passed the value entered by the
+    user; it should return True if the value is acceptable, or False if it is not.
+    Validator functions are not allowed for list-type items; all options in the list
+    are assumed to be valid selections. Validator functions returning False should
+    also display a message to the user explaining what is wrong with the data
+    entered by the user so that the user knows how to correct the problem.
+
+    If 'initial' isn't specified, the default value for the type's constructor is
+    used (zero, False, empty string). If it is, must pass validation according to
+    the 'validator' parameter. Note that 'initial' has a different meaning of 'kind'
+    is the list type: it specifies the options in the listbox presented.
+    """
+    assert data_needed, "No data requested in request to get_data_from_user()!"
+    data_form_window = tk.Toplevel()
+    returned_data = None
+
+    def handle_OK():
+        """Handle the OK button: destroy the window and, if there have been any changes,
+        set the nonlocal EDIT_SUCCESSFUL flag so the new info can be integrated into the
+        database.
+        """
+        nonlocal returned_data
+        if data_form_window.data_input_frame.validate_data():
+            returned_data = data_form_window.data_input_frame.extract_data()
+            data_form_window.destroy()
+
+    def handle_cancel():
+        """Handle window-closing events that don't constitute "successful editing that
+        results in changed information."
+        """
+        data_form_window.destroy()
+
+    data_form_window.title(window_title)
+    button_frame = tk.Frame(data_form_window)
+    tk.Button(button_frame, text="OK", command=handle_OK).pack(side=tk.RIGHT)
+    tk.Button(button_frame, text="Cancel", command=handle_cancel).pack(side=tk.RIGHT)
+    button_frame.grid(row=1, column=0, sticky=(tk.S, tk.E))
+    data_form_window.data_input_frame = DataGetter(parent=data_form_window, data_needed=data_needed)
+    data_form_window.data_input_frame.grid(row=0, column=0, sticky=(tk.S, tk.E, tk.W, tk.N))
+    data_form_window.bind('<Escape>', lambda e: handle_cancel())
+    data_form_window.bind('<Return>', lambda e: handle_OK())
+    data_form_window.lift()
+    data_form_window.focus_set()
+    data_form_window.grab_set()
+    data_form_window.wait_window()
+
+    if returned_data:                           # User entered valid data, then hit OK!
+        return returned_data
+    else:                                       # User canceled!
+        return False
+
+
+def get_incremental_tag_mode(which_store: mh.MetadataStore) -> typing.Iterable[typing.Union[str, Path]]:
+    """Presents the user with a dialog box asking the order in which they want to see
+    files listed as those files are being incrementally_tagged. Returns a function
+    that sorts a list of those files.
+
+    The function must take a single parameter, a MetaDataStore; it must return a list of
+    items to be examined, sorted in whatever way it needs to be sorted.
+    """
+    options = get_data_from_user(data_needed={
+        'Video order': {
+            'kind': list,
+            'validator': None,
+            'initial': ['Alphabetic', 'Random', 'By file date', 'Folder by folder'],
+        },
+        'Reverse order': {
+            'kind': bool,
+            'validator': None,
+            'initial': False,
+        }
+    })
+    if not options:
+        return list()
+    if options['Video order'] == 'By file date':
+        ret = sorted([i for i in which_store], key=lambda item: which_store[item]['file_metadata']['st_mtime'])
+    elif options['Video order'] == "Alphabetic":
+        ret = sorted([i for i in which_store], key=lambda item: Path(item).resolve().name)
+    elif options['Video order'] == "Random":
+        ret = [i for i in which_store]
+        for _ in range(random.randint(4, 9)):
+            random.shuffle(ret)
+    elif options['Video order'] == 'Folder by folder':
+        ret = sorted([i for i in which_store], key=str)
+    else:
+        raise RuntimeError("user somehow selected invalid option from 'how to sort?' Listbox!")
+    if options['Reverse order']:
+        ret = ret[::-1]
+    return ret
+
+
+def do_tag_files(which_files: typing.Iterable[Path],
+                 which_database: mh.MetadataStore) -> typing.Union[typing.List[str], bool, None]:
+    """Assemble a dialog box to ask for tags that will be applied to each file in
+    WHICH_FILES. The tags are entered in a single text field, space-separated;
+    POSIX-shell-like quoting allows whitespace inside of tags.
+
+    If the user enters tags and clicks OK, returns a list of strings; these strings
+    are the tags that should be applied to each file.
+
+    If the user clicks Cancel, or leaves the field blank and clicks OK, returns
+    False. (The function *never* returns the boolean value True.)
+
+    If WHICH_FILES is empty, returns None, as a special case.
+    """
+    if not which_files:         # Passed an empty list? Silently do nothing.
+        return
+
+    tags_window = tk.Toplevel()
+    entered_tags = list()
+
+    def handle_OK():
+        """Handle the OK button: destroy the window and, if there have been any changes,
+        set the nonlocal EDIT_SUCCESSFUL flag so the new info can be integrated into the
+        database.
+        """
+        nonlocal entered_tags
+        entered_tags = shlex.split(tags_window.data_input_frame.params_field.get().strip())
+        tags_window.destroy()
+
+    def handle_cancel():
+        """Handle window-closing events that don't constitute "successful editing that
+        results in changed information."
+        """
+        tags_window.destroy()
+
+    window_title = "Enter tags for "
+    if len(which_files) == 1:
+        window_title += f"{which_files[0].name}"
+    else:
+        window_title = f"these {len(which_files)} files"
+    tags_window.title(window_title)
+    tags_window.data_input_frame = FileTaggerPane(parent=tags_window)
+    tags_window.data_input_frame.pack(expand=tk.YES, fill=tk.BOTH)
+    tk.Button(tags_window, text="OK", command=handle_OK).pack(side=tk.RIGHT)
+    tk.Button(tags_window, text="Cancel", command=handle_cancel).pack(side=tk.RIGHT)
+    tags_window.bind('<Escape>', lambda e: handle_cancel())
+    tags_window.bind('<Return>', lambda e: handle_OK())
+    tags_window.lift()
+    tags_window.focus_set()
+    tags_window.grab_set()
+    tags_window.wait_window()
+
+    if entered_tags:                           # User entered valid data, then hit OK!
+        return entered_tags
+    else:                                       # User canceled!
+        return False
+
+
+class ProcessingParameterPane(ShellQuotedParametersPane):
+    label_text = "Parameters: "
+    note_text = "Enter parameters exactly as they will be passed to ffmpeg. Use quotes around parameters containing spaces or special characters."
+
+    def extract_params(self) -> typing.List[str]:
+        return self._extract_quoted_params()
+
+    def _getval(self) -> typing.List[str]:
+        return self.extract_params()
+
+    def set_params(self, params: typing.List[str]) -> None:
+        self._set_params(params)
+
+
+class StatusBar(tk.Label):
+    def __init__(self, parent, *pargs, **kwargs):
+        tk.Label.__init__(self, parent, *pargs, **kwargs, anchor='w', relief=tk.SUNKEN)
+        self.config(font=pref('statusbar-font'))
+        self.receptive = True
+        self.message_queue = collections.deque(['no file open'])
+        self.rotate_text_queue()
+
+    def rotate_text_queue(self) -> None:
+        """If there's any text waiting to be displayed in the status bar, display the next
+        bit of text and schedule the next rotation. If there's no text waiting to be
+        displayed, leave any existing text where it is.
+        """
+        if len(self.message_queue) == 0:
+            self.receptive = True
+            return
+        self.config(text=self.message_queue.popleft())
+        self.receptive = False
+        self.after(1000 * int(pref('statusbar-delay')), self.rotate_text_queue)
+
+    def set_text(self, what_text: str,
+                 immediate: bool = False) -> None:
+        """Set the text in the window's status bar to WHAT_TEXT. If IMMEDIATE is True,
+        the text is displayed immediately, pre-empting any other messages that are
+        waiting to be displayed, and emptying the queue of waiting status messages;
+        otherwise, it is queued, and will roll in when other messages have cycled
+        through already.
+        """
+        if immediate:
+            self.config(text='')
+            self.message_queue.clear()
+            self.receptive = True
+        self.message_queue.append(what_text)
+        if self.receptive:
+            self.rotate_text_queue()
+        self.update_idletasks()
+
+    def set_default_text(self, immediate=False) -> None:
+        """Set the status bar text to its default value."""
+        self.set_text(
+            f'{len(self.master.displayed_database) if self.master.displayed_database else "No"} media files in this database.',
+            immediate=immediate)
+
+    def queue_default_text(self) -> None:
+        """Convenience function: more self-documenting code.
+        """
+        self.set_default_text(False)
