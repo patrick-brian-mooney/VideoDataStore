@@ -55,6 +55,7 @@ defaults = {
     'ffmpeg_loc': None,                 # if not overriden in another config file, try to find it with Unix WHICH.
     'ffprobe_loc': None,                # As above. Note that Unix WHICH doesn't work under stock Windows, of course.
     'nice_loc': None,                   # As above, for the Unix `nice` program.
+    'plugins_loc': 'plugins/',          # plugins directory, either absolute, or relative to the script's home directory
     'nice_value': 15,                   # `nice` value to use when launching ffmpeg on systems with `nice` installed.
 
     'debugging': False,                  # Are we currently adding debugging code?

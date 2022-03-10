@@ -54,7 +54,7 @@ def trap_and_report_errors(func: typing.Callable) -> typing.Callable:
     """
     def on_call(inst: object, *args, **kwargs) -> typing.Any:
         try:
-            func(inst, *args, **kwargs)
+            return func(inst, *args, **kwargs)
         except Exception as errrr:
             error_message_box("Unable to complete task!", errrr)
     return on_call
@@ -73,7 +73,7 @@ def not_under_windows(message: str = 'It is not possible to do that under Micros
 
     def NonWindoze(func):
         def wrapper(*args, **kwargs):
-            func(*args, **kwargs)
+            return func(*args, **kwargs)
         return wrapper
 
     return Windoze if utils.running_under_windows() else NonWindoze
@@ -372,7 +372,7 @@ def rename_tag(database: mh.MetadataStore,
     database.
     """
     data = get_data_from_user(data_needed={
-        'tag to rename': {'kind': str, 'validator': None, 'initial': tag_to_rename, },
+        'tag to rename': {'kind': 'text', 'validator': None, 'initial': tag_to_rename, },
         'case-insensitive match': {'kind': bool, 'validator': None, 'initial': False},
         'rename to': {'kind': str, 'validator': None, 'initial': new_tag_after_renaming or tag_to_rename},
         '': {'kind': 'text', 'validator': None, 'initial': "Replacement tags are always applied case-sensitively."},

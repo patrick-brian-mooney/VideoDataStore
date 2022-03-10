@@ -3,7 +3,11 @@
 """"Provides basic GUI functionality for the VideoDataStore project.
 """
 
-import pyximport; pyximport.install()           # FIXME! decide whether we actually want to do this
+import pyximport;
+
+import plugins
+
+pyximport.install()           # FIXME! decide whether we actually want to do this
 
 import collections
 import datetime
@@ -2621,7 +2625,10 @@ class MainWindow(tk.Tk):
         selective_copy_menu.add_cascade(label='Create copying script', menu=copy_script_menu)
         utils_menu.add_cascade(label="Selective copying", menu=selective_copy_menu)
 
+        utils_menu.add_separator()
+        utils_menu.add_cascade(label="Plug-ins", menu=plugins.init_plugins(self, utils_menu))
         top_level_menu.add_cascade(label="Utilities", menu=utils_menu)
+
         help_menu = tk.Menu(top_level_menu, tearoff=pref('allow-tearoffs'))
         help_menu.add_command(label='About {} ...'.format(utils.__progname__), command=gu.do_about_box)
         help_menu.add_command(label=utils.__progname__ + ' website ...', command=gu.open_program_website)
