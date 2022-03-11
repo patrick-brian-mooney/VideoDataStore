@@ -80,6 +80,10 @@ defaults = {
     'title-font': ('system', 14, 'bold'),  # Font for graphically significant titles, e.g. in about box.
     'label-font': ('system', 10, 'bold'),  # Font info for GUI labels.
     'small-label-font': ('system', 8, 'italic'),  # Font info for GUI labels.
+
+    'default-vis-width': 800,
+    'default-vis-height': 600,
+
 }
 
 

@@ -19,6 +19,9 @@ import tkinter as tk
 from tkinter import messagebox as tk_msgbox
 from tkinter import filedialog as filedialog
 from tkinter.scrolledtext import ScrolledText
+from tkinter.scrolledtext import ScrolledText
+
+from PIL import ImageTk, Image          # https://python-pillow.org/
 
 
 import metadata_handling as mh
@@ -668,8 +671,20 @@ def positive_integer_validator_func(value: typing.Any) -> bool:
         assert int(value) > 0
         assert abs(float(value) - int(value)) < 0.00000001
         return True
-    except (ValueError, AssertionError):
-        error_message_box(f"The value {value} must be a positive integer.", None)
+    except (ValueError, AssertionError) as errr:
+        error_message_box(f"The value {value} must be a positive integer.", errrr)
+        return False
+
+
+def positive_number_validator_func(value: typing.Any) -> bool:
+    """Determines whether VALUE is a positive number (int or float), or can be coerced
+    to be one.
+    """
+    try:
+        assert float(value) > 0
+        return True
+    except (AssertionError, ValueError) as errrr:
+        error_message_box(f"The value {value} is not a positive number.", errrr)
         return False
 
 
@@ -1218,3 +1233,199 @@ class StatusBar(tk.Label):
         """Convenience function: more self-documenting code.
         """
         self.set_default_text(False)
+
+
+# Here follows a series of classes used to display graphical information.
+class ScrolledCanvas(tk.Canvas):
+    """A scrollable frame, based on TKinter's Canvas widget. Based largely on Mark
+    Lutz's example in *Programming Python*, 4th ed., ch. 11, p. 723ff.
+    """
+
+    def __init__(self, container: tk.Frame, *pargs, **kwargs):
+        tk.Canvas.__init__(self, master=container, *pargs, **kwargs)
+        self.config(borderwidth=0)
+        self.vbar = tk.Scrollbar(container)
+        self.hbar = tk.Scrollbar(container, orient='horizontal')
+        self.vbar.pack(side=tk.RIGHT, fill=tk.Y)
+        self.hbar.pack(side=tk.BOTTOM, fill=tk.X)
+        self.pack(side=tk.TOP, fill=tk.BOTH, expand=tk.YES)
+        self.vbar.config(command=self.yview)
+        self.hbar.config(command=self.xview)
+        self.config(yscrollcommand=self.vbar.set)
+        self.config(xscrollcommand=self.hbar.set)
+
+
+class GraphicDisplayWindow(tk.Toplevel):
+    """A window for displaying graphics -- not used directly by the main code, but
+    useful for visualizations, etc.
+
+    Based largely on sample code in Mark Lutz's *Programming Python*, 4th ed.,
+    pp. 724ff.
+
+    # FIXME: can we dump the image data to a BytesIO object instead to avoid the
+    temp file? Maybe we can dump the data to a temp file, then read it into a
+    BytesIO object after that.
+    """
+
+    def __init__(self, parent: typing.Union[tk.Frame, None],
+                 image_location: typing.Union[Path, str],
+                 title: str,
+                 forcesize: typing.Tuple[int, int] = (),
+                 *pargs, **kwargs):
+        tk.Toplevel.__init__(self, master=parent, *pargs, **kwargs)
+        self.title(title)
+        self.zoom_factor = 1.0
+        self.make_top_level_menus()
+        self.image_location = image_location if (isinstance(image_location, Path)) else Path(image_location)
+        self.original_image = Image.open(self.image_location)  # the original, never-touched copy of the image.
+        self.working_image_copy = Image.open(self.image_location)  # The working copy of the image.
+        self.canvas = ScrolledCanvas(self)
+        self.drawImage(forcesize)
+        # self.graphic_object = PictureFrame(parent=self.canvas, image_loc=image_location)
+        # self.graphic_object.pack(side=tk.TOP, fill=tk.BOTH, expand=tk.YES)
+        self.canvas.pack(side=tk.TOP, fill=tk.BOTH, expand=tk.YES)
+        # self.graphic_object.image_panel.draw()
+        self.protocol("WM_DELETE_WINDOW", self.handle_close)
+        self.focus()
+        # FIXME: Lutz's sample code binds various events here for UI usability purposes. Implement at least some of this.
+
+    def drawImage(self, forcesize: typing.Tuple[int, int] = ()):
+        """Actually craw the image. If FORCESIZE is specified, the image is drawn to that
+        exact (w, h) size; otherwise, a reasonable size is computed.
+        """
+        self.save_photo = ImageTk.PhotoImage(self.working_image_copy)
+        scrwide, scrhigh = forcesize or self.maxsize()
+        imgwide = self.save_photo.width()
+        imghigh = self.save_photo.height()
+
+        fullsize = (0, 0, imgwide, imghigh)
+        viewwide = min(imgwide, scrwide)
+        viewhigh = min(imghigh, scrhigh)
+
+        canvas = self.canvas
+        canvas.delete('all')
+        canvas.config(height=viewhigh, width=viewwide)
+        canvas.config(scrollregion=fullsize)
+        canvas.create_image(0, 0, image=self.save_photo, anchor=tk.NW)
+
+        if imgwide <= scrwide and imghigh <= scrhigh:
+            self.state('normal')
+        elif sys.platform[:3] == 'win':
+            self.state('zoomed')
+
+    def sizeToDisplaySide(self, scaler: typing.Callable):
+        """Uses SCALER to reize the image to its new size, then draws the image in its
+        canvas. Selects an appropriate filtering algorithm. Updates the
+        .working_image_copy of the image, not the no-touch
+        """
+        scrwide, scrhigh = self.maxsize()
+        imgwide, imghigh = self.working_image_copy.size
+        newwide, newhigh = scaler(scrwide, scrhigh, imgwide, imghigh)
+        if (newwide * newhigh < imgwide * imghigh):
+            filter = Image.ANTIALIAS
+        else:
+            filter = Image.BICUBIC
+        self.working_image_copy = self.working_image_copy.resize((newwide, newhigh), filter)
+        self.drawImage()
+
+    def onSizeToDisplayHeight(self, event: tk.Event):
+        """Resize, fitting to the computed new height of the embedded canvas.
+        """
+
+        def scaleHigh(scrwide: typing.Union[int, float],
+                      scrhigh: typing.Union[int, float],
+                      imgwide: typing.Union[int, float],
+                      imghigh: typing.Union[int, float]):
+            newhigh = scrhigh
+            newwide = int(scrhigh * (imgwide / imghigh))
+            return (newwide, newhigh)
+
+        self.sizeToDisplaySide(scaleHigh)
+
+    def onSizeToDisplayWidth(self, event: tk.Event):
+        """Resize, fitting ot the computed new width of the embedded canvas.
+        """
+
+        def scaleWide(scrwide: typing.Union[int, float],
+                      scrhigh: typing.Union[int, float],
+                      imgwide: typing.Union[int, float],
+                      imghigh: typing.Union[int, float]):
+            newwide = scrwide
+            newhigh = int(scrwide * (imghigh / imgwide))
+            return (newwide, newhigh)
+
+        self.sizeToDisplaySide(scaleWide)
+
+    def zoom(self, delta: float):
+        """Zoom in or out, based on the value of DELTA, the amount to apply geometrically
+        to SELF's current .zoom_factor. Typical values for DELTA are 0.9 or 1.1.
+        """
+        wide, high = self.original_image.size
+        self.zoom_factor = self.zoom_factor * delta
+        if self.zoom_factor < 1.0:
+            filter = Image.ANTIALIAS
+        else:
+            filter = Image.BICUBIC
+        self.working_image_copy = self.original_image.resize(
+            (int(wide * self.zoom_factor), int(high * self.zoom_factor)), filter)
+        self.drawImage()
+
+    def onZoomIn(self,
+                 event: typing.Optional[tk.Event] = None,
+                 incr: float = 0.1):
+        """High-level hook to be called to handle resizing when zooming in.
+        """
+        self.zoom(1.0 + incr)
+
+    def onZoomOut(self,
+                  event: typing.Optional[tk.Event] = None,
+                  decr: float = 0.1):
+        """High-level hook to be called to handle resizing when zooming out.
+        """
+        self.zoom(1.0 - decr)
+
+    def png_export(self) -> None:
+        """Export the visualization as a PNG file.
+        """
+        filename = tk.filedialog.asksaveasfilename()
+        if filename:
+            Path(filename).write_bytes(self.image_location.read_bytes())
+
+    def make_file_menu(self, top_level_menu: tk.Menu) -> None:
+        """Add a File menu with very basic options: Save As and Close.
+        """
+        file_menu = tk.Menu(top_level_menu, tearoff=pref('allow-tearoffs'))
+        file_menu.add_command(label="Save image ...", command=self.png_export)  # , accelerator="Ctrl+N")
+        file_menu.add_separator()
+        file_menu.add_command(label="Close", command=self.handle_close, accelerator="Ctrl+W")
+        file_menu.bind_all("<Control-w>", lambda *a: self.handle_close())
+        top_level_menu.add_cascade(label="File", menu=file_menu)
+
+    def make_edit_menu(self, top_level_menu: tk.Menu) -> None:
+        """Currently, this method does nothing, but we'll eventually want to be able to
+        copy the visualization to the clipboard.
+        """
+        pass
+
+    def make_view_menu(self, top_level_menu: tk.Menu) -> None:
+        """Make a 'View' menu for the visualization window.
+        """
+        view_menu = tk.Menu(top_level_menu, tearoff=pref('allow-tearoffs'))
+        view_menu.add_command(label="Zoom in", command=self.onZoomIn)  # , accelertor="Ctrl-+"
+        view_menu.bind_all("<Control-plus>", lambda *a: self.onZoomIn())
+        view_menu.add_command(label="Zoom out", command=self.onZoomOut)  # , accelerator="Ctrl+-"
+        view_menu.bind_all("<Control-minus>", lambda *a: self.onZoomOut())
+        top_level_menu.add_cascade(label="View", menu=view_menu)
+
+    def make_top_level_menus(self):
+        """Create the top-level menu for this window.
+        """
+        top_level_menu = tk.Menu(self)
+        self.config(menu=top_level_menu)
+        self.make_file_menu(top_level_menu)
+        self.make_edit_menu(top_level_menu)
+        self.make_view_menu(top_level_menu)
+
+    def handle_close(self) -> None:
+        # FIXME: handle other cleanup tasks first. Is there a temporary file we should delete?
+        self.destroy()
