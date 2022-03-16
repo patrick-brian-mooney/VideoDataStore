@@ -79,7 +79,7 @@ class WordCloudVisualizer(plugins.BasePlugin):
                     wc.to_file(str(save_name))
 
         if new_window:
-            return str(rendered_image_path), new_window
+            return (str(rendered_image_path), new_window)
         else:
             return list()
 

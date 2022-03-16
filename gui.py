@@ -1740,43 +1740,62 @@ class MainWindow(tk.Tk):
         """
         self.quit(*pargs)
 
+    def _copy_multi_file_data(self, single_file_data_generator: typing.Callable[[typing.Union[Path, str]], str],
+                              multi_file_data_generator: typing.Callable[[typing.Iterable[typing.Union[Path, str]]], str]) -> None:
+        """Copies various types of data about files to the clipboard. This is a wrapper
+        function that handles the general logic for this case so there don't need to be
+        a bunch of ten-line functions where a one- or two-line function will do.
+
+        SINGLE_FILE_DATA_GENERATOR is a function that takes a single filename, as
+        reported by the database, and returns a string that constitutes the data that
+        should be copied to the clipboard. MULTI_FILE_DATA_GENERATOR does the same, but
+        must operate on an iterable of filenames. Both must accept filenames as either
+        str or Path -- this is not currently necessary, but may be required by future
+        changes.
+
+        COPY_MULTI_FILE_DATA is arguably a misnomer: it can also copy data for a single
+        file. The name is long enough already that it's worth avoiding making it longer,
+        though.
+        """
+        sel = self.entire_current_selection()           # FIXME: annotate types!
+        if len(sel) == 0:
+            self.set_window_status("Nothing to copy: no files selected!", True, True)
+            return
+        elif len(sel) == 1:
+            data = single_file_data_generator(sel[0])
+        else:
+            data = multi_file_data_generator(sel)
+        gu.text_to_clipboard(self, data)
+        self.set_window_status("Data copied.", True, True)
+
     def do_copy_name(self) -> None:
         """Copy the name(s) of any selected files to the clipboard.
         """
-        sel = self.entire_current_selection()
-        if len(sel) == 0:
-            return
-        elif len(sel) == 1:
-            data = sel[0].name
-        else:
-            data = pprint.pformat([f.name for f in sel], compact=True)
-        gu.text_to_clipboard(self, data)
+        self._copy_multi_file_data(lambda d: d.name,
+                                   lambda d: pprint.pformat([f.name for f in d], compact=True))
 
     def do_copy_name_and_path(self) -> None:
         """Copy the name(s) of any selected files to the clipboard, including the fully-
         qualified canonical paths to those names.
         """
-        sel = self.entire_current_selection()
-        if len(sel) == 0:
-            return
-        elif len(sel) == 1:
-            data = str(sel[0].resolve())
-        else:
-            data = pprint.pformat([str(f.resolve()) for f in sel], compact=True)
-        gu.text_to_clipboard(self, data)
+        self._copy_multi_file_data(lambda d: str(d.resolve()),
+                                   lambda d: pprint.pformat([str(f.resolve()) for f in d], compact=True))
+
+    def do_copy_tags_as_quoted_string(self) -> None:
+        """Copy the tags associated with the selected file(s) to the clipboard. If a single
+        file is selected, the tags are copied as a shell-quoted string. If multiple
+        files are selected, what is copied is a JSON-encoded dictionary mapping
+        filenames to shell-quoted strings representing the tags for those files.
+        """
+        self._copy_multi_file_data(lambda d: shlex.join(self.displayed_database[d]['tags']),
+                                   lambda d: utils.jsonify({str(f): shlex.join(self.displayed_database[f]['tags']) for f in d}))
 
     def do_copy_JSON_data(self) -> None:
         """Copy the full data stored about any selected files in the database to the
         clipboard, in JSON format for easy parsing by other applications.
         """
-        sel = self.entire_current_selection()
-        if len(sel) == 0:
-            return
-        elif len(sel) == 1:
-            data = dict(self.displayed_database[sel[0]])
-        else:
-            data = {str(f): dict(self.displayed_database[f]) for f in sel}
-        gu.text_to_clipboard(self, json.dumps(data, indent=2, ensure_ascii=False, sort_keys=True))
+        self._copy_multi_file_data(lambda d: utils.jsonify(dict(self.displayed_database[d])),
+                                   lambda d: utils.jsonify({str(f): self.displayed_database[f] for f in d}))
 
     @gu.trap_and_report_errors
     def do_new(self, event = None) -> None:
@@ -1820,11 +1839,13 @@ class MainWindow(tk.Tk):
     @gu.trap_and_report_errors
     def do_save(self, event=None) -> None:
         """Handle the File/Save command (and other pathways that do the same thing) by
-        writing the database to disk. Unlike very early versions, this
+        writing the database to disk. Unlike very early versions, this pushes the
+        actual data-writing operation to another thread so the main application thread
+        can remain responsive.
         """
         if not self.displayed_database:
             self._save_as()           # We'll wind up back here after the file dialog ...
-            return                      # ... so by the time that call returns, we will have already saved.
+            return                    # ... so by the time that call returns, we will have already saved.
         try:
             self.displayed_database.write_data(completion_notification_func=self.say_save_finished)
             self.untarnish()
@@ -2578,6 +2599,7 @@ class MainWindow(tk.Tk):
         copy_menu = tk.Menu(edit_menu, tearoff=pref('allow-tearoffs'))
         copy_menu.add_command(label="File name", command=self.do_copy_name)
         copy_menu.add_command(label="File name and full path", command=self.do_copy_name_and_path)
+        copy_menu.add_command(label="Tags as quoted string", command=self.do_copy_tags_as_quoted_string)
         copy_menu.add_command(label="All database info as JSON", command=self.do_copy_JSON_data)
         edit_menu.add_cascade(label="Copy", menu=copy_menu)
 

@@ -163,13 +163,16 @@ def flatten_list(l: typing.Iterable[typing.Any]) -> typing.Iterable[typing.Any]:
     return list(_flatten_list(l))
 
 
-def kush_gauge(width, height) -> int:
-    """Return the 'Kush Gauge' value for what the bitrate of a video of dimensions
-    WIDTH x HEIGHT 'should be'. MOTION_PREDICTION is a value indicating how much to
-    account for motion in the calculation. Common values for streaming are 1, 2, and
-    4.
+def jsonify(what: typing.Any) -> str:
+    """Takes WHAT and serializes it as a JSON string. WHAT must obey the general rules
+    for JSON serializability.
+
+    This is just a utility function that wraps json.dumps so that other code doesn't
+    have to specify the same parameters over and over.
+
+    #FIXME: deploy this evenly.
     """
-    return int(width * height * pref('kush_gauge_motion_prediction') * 0.07)
+    return json.dumps(what, indent=2, ensure_ascii=False, sort_keys=True)
 
 
 def clean_name(suggested_name: Path,
@@ -204,6 +207,15 @@ def clean_name(suggested_name: Path,
         new_name = "%s%s" % (new_name, " (%s)" % count if count else "")
         count += 1
     return suggested_name.with_name(new_name).with_suffix(suffix)
+
+
+def kush_gauge(width, height) -> int:
+    """Return the 'Kush Gauge' value for what the bitrate of a video of dimensions
+    WIDTH x HEIGHT 'should be'. MOTION_PREDICTION is a value indicating how much to
+    account for motion in the calculation. Common values for streaming are 1, 2, and
+    4.
+    """
+    return int(width * height * pref('kush_gauge_motion_prediction') * 0.07)
 
 
 _channel_textual_descriptions = {'mono': 1, 'stereo': 2, "5.1": 6}
