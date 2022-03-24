@@ -158,10 +158,8 @@ def get_plugin(f: Path) -> typing.Union[BasePlugin, None]:
 
 
 def register_windows(main_window: 'MainWindow',
-                     window_data: typing.List[typing.Tuple]) -> None:    # FIXME: annotate type!
+                     window_data: typing.List[typing.Tuple[str, typing.Type[typing.Union[tk.Tk, tk.Toplevel]]]]) -> None:    # FIXME: annotate type!
     """Take each window produced by a plugin and register it as a subwindow of MAIN_WINDOW.
-
-    #FIXME: document format of WINDOW_DATA and annotate more fully.
     """
     for name, win in window_data:
         while name in main_window.subwindows:
@@ -200,7 +198,7 @@ def call_plugin(main_window: 'MainWindow',
         main_window.rebuild_list()
         main_window.do_save()
 
-    register_windows(main_window, window_data)
+    register_windows(main_window, [window_data])
 
 
 def init_plugins(main_window: 'MainWindow',

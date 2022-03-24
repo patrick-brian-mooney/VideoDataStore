@@ -38,8 +38,8 @@ class WordCloudVisualizer(plugins.BasePlugin):
         import wordcloud
 
         params = gu.get_data_from_user({
-            'width': {'kind': int, 'validator': gu.positive_integer_validator_func, 'initial': pref('default-vis-height')},
-            'height': {'kind': int, 'validator': gu.positive_integer_validator_func, 'initial': pref('default-vis-width')},
+            'width': {'kind': int, 'validator': gu.positive_integer_validator_func, 'initial': pref('default-vis-width')},
+            'height': {'kind': int, 'validator': gu.positive_integer_validator_func, 'initial': pref('default-vis-height')},
             'scale': {'kind': float, 'validator': gu.positive_number_validator_func, 'initial': 1.0},
             'save to disk': {'kind': bool, 'validator': None, 'initial': False},
             'display in window': {'kind': bool, 'validator': None, 'initial': True},
