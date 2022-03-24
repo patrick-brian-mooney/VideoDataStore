@@ -55,9 +55,9 @@ def trap_and_report_errors(func: typing.Callable) -> typing.Callable:
 
     This is a rough way to report errors, but it's better than nothing.
     """
-    def on_call(inst: object, *args, **kwargs) -> typing.Any:
+    def on_call(*args, **kwargs) -> typing.Any:
         try:
-            return func(inst, *args, **kwargs)
+            return func(*args, **kwargs)
         except Exception as errrr:
             error_message_box("Unable to complete task!", errrr)
     return on_call
@@ -69,12 +69,12 @@ def not_under_windows(message: str = 'It is not possible to do that under Micros
 
     Based partly on https://www.geeksforgeeks.org/decorators-with-parameters-in-python/
     """
-    def Windoze(func):
+    def Windoze(func) -> None:
         def wrapper(*args, **kwargs):
             error_message_box(message)
         return wrapper
 
-    def NonWindoze(func):
+    def NonWindoze(func) -> typing.Any:
         def wrapper(*args, **kwargs):
             return func(*args, **kwargs)
         return wrapper
@@ -612,7 +612,6 @@ def TextBoxRedirector(func: typing.Callable) -> typing.Callable:
     return on_call
 
 
-#FIXME! We need a decorator version of this utility function.
 def redirect_prints_to_status_bar(the_status_bar: 'StatusBar',
                                   also_redirect_stderr: bool,
                                   func: typing.Callable, *pargs, **kwargs) -> typing.Any:
@@ -631,8 +630,27 @@ def redirect_prints_to_status_bar(the_status_bar: 'StatusBar',
         the_status_bar.queue_default_text()
 
 
+class StatusBarRedirector():
+    """"A decorator version of redirect_prints_to_status_bar. (Actually, any decorator
+    that takes parameters" is in fact a decorator FACTORY; many thanks to the people
+    who helped me work this out:
+
+    https://www.reddit.com/r/learnpython/comments/tj6jz2/on_the_mechanics_of_function_decoration/
+    """
+    def __init__(self, the_status_bar: 'StatusBar',
+                 also_redirect_stderr: bool):
+        self.the_status_bar = the_status_bar
+        self.also_redirect_stderr = also_redirect_stderr
+
+    def __call__(self, func):
+        def on_call(*args, **kwargs) -> typing.Any:
+            return redirect_prints_to_status_bar(self.the_status_bar, self.also_redirect_stderr, func, *args, **kwargs)
+        return on_call
+
+
 # General-purpose dialog for requesting user input, and utility functions, including a friendly interface that creates,
-# handles, and destroys a data-requesting dialog and returns the requested data.
+# handles, and destroys a data-requesting dialog and returns the requested data, and also including some validator
+# functions.
 def sample_validator_func(value: typing.Any) -> bool:
     """Accepts any VALUE passed to it. By the time this has been called, VALUE will
     already be known to be of the appropriate type. Returns True if the value is
@@ -902,7 +920,7 @@ class DataGetter(tk.Frame):
             else:
                 raise RuntimeError(f"make_widgets() was requested to get data of type {constraints['kind']} for field "
                                    f"{name}; no idea how to comply!")
-            if ('initial' in constraints) and (constraints['initial']) and (not isinstance(constraints['initial'], str)):            # FIXME! 'initial' values for type 'str' are never set!
+            if ('initial' in constraints) and (constraints['initial']) and (not isinstance(constraints['initial'], str)):
                 try:
                     _ = constraints['kind'](constraints['initial'])
                 except (ValueError,):
@@ -1134,6 +1152,7 @@ def do_tag_files(which_files: typing.Iterable[Path],
     tags_window = tk.Toplevel()
     entered_tags = list()
 
+    @trap_and_report_errors
     def handle_OK():
         """Handle the OK button: destroy the window and, if there have been any changes,
         set the nonlocal EDIT_SUCCESSFUL flag so the new info can be integrated into the
@@ -1261,10 +1280,6 @@ class GraphicDisplayWindow(tk.Toplevel):
 
     Based largely on sample code in Mark Lutz's *Programming Python*, 4th ed.,
     pp. 724ff.
-
-    # FIXME: can we dump the image data to a BytesIO object instead to avoid the
-    temp file? Maybe we can dump the data to a temp file, then read it into a
-    BytesIO object after that.
     """
 
     def __init__(self, parent: typing.Union[tk.Frame, None],

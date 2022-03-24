@@ -11,6 +11,7 @@ import inspect
 import subprocess
 import sys
 import typing
+import uuid
 
 
 from pathlib import Path
@@ -98,7 +99,7 @@ class BasePlugin(object, metaclass=abc.ABCMeta):
 
         Windows created need not be tk.Toplevel windows; if the method is annotated,
         though, it should be annotated accurately to ensure that it is performant if
-        the application and its plugins are compiled with Cython or otherwize analyzed.
+        the application and its plugins are compiled with Cython or otherwise analyzed.
 
         Plugins should try to create a unique identifier for the string parameter, but
         must not assume that the identifier will not be further modified: the plugin
@@ -125,7 +126,7 @@ def get_plugin(f: Path) -> typing.Union[BasePlugin, None]:
 
     try:
         # These next few lines thanks to https://stackoverflow.com/a/67692/5562328
-        spec = importlib.util.spec_from_file_location(str(f), f)     # FIXME: first parameter whould be unique module name.
+        spec = importlib.util.spec_from_file_location(str(f), f)
         plugin_module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(plugin_module)
 
@@ -156,8 +157,16 @@ def get_plugin(f: Path) -> typing.Union[BasePlugin, None]:
         return None
 
 
-def register_windows(main_window, window_data) -> None:
-    pass            # FIXME!
+def register_windows(main_window: 'MainWindow',
+                     window_data: typing.List[typing.Tuple]) -> None:    # FIXME: annotate type!
+    """Take each window produced by a plugin and register it as a subwindow of MAIN_WINDOW.
+
+    #FIXME: document format of WINDOW_DATA and annotate more fully.
+    """
+    for name, win in window_data:
+        while name in main_window.subwindows:
+            name = f"{name}-{uuid.uuid4()}"
+        main_window.subwindows[name] = win
 
 
 def call_plugin(main_window: 'MainWindow',
@@ -174,6 +183,8 @@ def call_plugin(main_window: 'MainWindow',
         2. If the user approves, then the plug-in is run, and is passed a reference
            to the database in memory, rather than to a copy of it.
         3. After the plugin is run, the file list in the main window is re-built.
+
+    #FXIME: we should allow the user to say "Always" to "Allow write access?".
     """
     if plugin.needs_write_access:
         if not gu.confirm_prompt(f"The plug-in {plugin_name} wants write access to the database. Allow?"):
@@ -235,7 +246,7 @@ def init_plugins(main_window: 'MainWindow',
             if (ret.index(tk.END) is not None) and (added_folders) and (not added_separator):
                 ret.add_separator()
                 added_separator = True
-            ret.add_command(label=p.plugin_name, command=lambda: call_plugin(main_window, p, plug_file))       # FIXME: name it properly
+            ret.add_command(label=p.plugin_name, command=lambda: call_plugin(main_window, p, plug_file))
 
     i = ret.index(tk.END)
     if isinstance(i, int):

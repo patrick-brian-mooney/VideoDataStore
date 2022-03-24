@@ -173,7 +173,9 @@ def _read_movie_metadata_from_file(which_file: Path) -> dict:
         duration_line = [l for l in data if l.lower().startswith('duration:')][0]
         d, _, br = [i.strip() for i in duration_line.split(',')]
         ret['length'] = d.lower().lstrip("duration:").strip()
-        ret['bitrate'] = br.lower().lstrip("bitrate:").strip().rstrip("kb/s").strip()       # FIXME! .lstrip() treats an input string as an iterable!
+        ret['bitrate'] = br.lower().lstrip("bitrate:").strip()
+        if ret['bitrate'].endswith('kb/s'):
+            ret['bitrate'] = ret['bitrate'][:-4].strip()
 
         #   Stream #0:0(und): Video: h264 (Constrained Baseline) (avc1 / 0x31637661)
         stream_lines = [l.strip().lower() for l in data if l.strip().lower().startswith('stream #')]
@@ -269,7 +271,7 @@ class MetadataWriter(threading.Thread):
     abstracted away by the MetadataStore's .write_data() method, which handles
     the whole writing kerfuffle.
     """
-    _max_writing_queue_length = 6      # Maximum number of to-write objects tracked. 6 is DEFINITELY overkill already.
+    _max_writing_queue_length = 4      # Maximum number of to-write objects tracked. 4 is overkill already.
 
     def __init__(self, parent: 'MetadataStore',
                  data: typing.Optional[dict] = None,
@@ -285,20 +287,28 @@ class MetadataWriter(threading.Thread):
 
     def queue_for_write(self, data: dict,
                         completion_notification_func: typing.Optional[typing.Callable] = None) -> None:
-        """Adds  DATA (a structured file record) to the to-write queue. We pickle it on
+        """Adds DATA (a structured file record) to the to-write queue. We pickle it on
         adding, then unpickle right before writing, because we want a snapshot of the
         data when it enters the queue, not a reference to data that may continue to
         change, including right while we're serializing it to JSON. Queueing a pickled
         snapshot ensures we're getting a copy of the data, not a reference to it.
 
         JSON encoding is done by the _write method because it is relatively slow, and
-        doing this in the background helps to keep the process responsive when dealing
+        doing that in the background helps to keep the process responsive when dealing
         with large files.
+
+        Along with the data itself and the completion notification function, we also
+        queue a string representing the current time, which helps when overlooking the
+        process during debugging.
         """
         with self.mutex:
-            self.to_write.append((pickle.dumps(data, protocol=-1), completion_notification_func))
+            self.to_write.append((pickle.dumps(data, protocol=-1), completion_notification_func, datetime.datetime.now().isoformat(' ')))
             if len(self.to_write) > self._max_writing_queue_length:  # Grown too long? Just keep most recent entries.
+                sorted_queue = sorted(self.to_write, key=lambda i: i[2])
+                print(f"DEBUG: pruning save queue ... there are {len(sorted_queue)} entries queued from {sorted_queue[0][2]} to {sorted_queue[-1][2]}")
                 self.to_write = self.to_write[-self._max_writing_queue_length:]
+                sorted_queue = sorted(self.to_write, key=lambda i: i[2])
+                print(f"    ... sorted! Queue now contains {len(sorted_queue)} entries, queued from {sorted_queue[0][2]} to {sorted_queue[-1][2]}")
 
     def _write(self) -> None:
         """Writes the data that is waiting to be written to disk.
@@ -313,7 +323,7 @@ class MetadataWriter(threading.Thread):
                     data = self.to_write.pop(0)
                 completion_func = data[1] or completion_func                          # Track the latest non-nil completion function.
                 with bz2.open(fname, 'wt') as metadata_file:
-                    metadata_file.write(json.dumps(pickle.loads(data[0]), indent='\t'))
+                    metadata_file.write(utils.jsonify(pickle.loads(data[0])))
                 if self.parent.file_location.exists():
                     new_name = Path(str(self.parent.file_location) + '.bak')
                     self.parent.file_location.rename(new_name)
@@ -488,7 +498,7 @@ class MetadataStore(MutableMapping):
         needs to see every tag in every file before it can report counts.
 
         (#FIXME: I guess we could *yield* tags as we come across them, then *return* a
-        list of counts corresponding to it, but there's no current need for this.
+        list of counts corresponding to it, but there's no current need for this.)
         """
         ret = collections.defaultdict(int)
         for f in self:
@@ -508,6 +518,10 @@ class MetadataStore(MutableMapping):
             pass
         try:
             ret = ret.strip() + f" (with {len(self.all_tags)} unique tags) "
+        except Exception:
+            pass
+        try:
+            ret = ret.strip() + f" (with {sum([len(f['tags'])  if ('tags' in f) else 0 for f in self])} total tags) "
         except Exception:
             pass
         try:
@@ -984,7 +998,7 @@ class MetadataStore(MutableMapping):
         else:
             assert isinstance(export_location, Path)
             assert not export_location.is_dir()
-        export_location.write_text(json.dumps(self.mapping, indent=2))
+        export_location.write_text(utils.jsonify(self.mapping))
 
     def import_metadata(self, import_location: typing.Optional[Path] = None,
                         suppress_write: bool = False) -> None:

@@ -163,16 +163,15 @@ def flatten_list(l: typing.Iterable[typing.Any]) -> typing.Iterable[typing.Any]:
     return list(_flatten_list(l))
 
 
-def jsonify(what: typing.Any) -> str:
+def jsonify(what: typing.Any, **kwargs) -> str:
     """Takes WHAT and serializes it as a JSON string. WHAT must obey the general rules
     for JSON serializability.
 
     This is just a utility function that wraps json.dumps so that other code doesn't
-    have to specify the same parameters over and over.
-
-    #FIXME: deploy this evenly.
+    have to specify the same parameters over and over. Additional parameters not
+    specified here can be passed in as **kwargs.
     """
-    return json.dumps(what, indent=2, ensure_ascii=False, sort_keys=True)
+    return json.dumps(what, indent=2, ensure_ascii=False, sort_keys=True, **kwargs)
 
 
 def clean_name(suggested_name: Path,
@@ -443,7 +442,7 @@ class PrefsTracker(collections.abc.MutableMapping):
                     pass
             try:
                 data_to_write = dict(collections.ChainMap(self.changed_data, old_data))
-                p.write_text(json.dumps(data_to_write, ensure_ascii=False, indent=4, default=repr), encoding='utf-8')
+                p.write_text(jsonify(data_to_write, default=repr), encoding='utf-8')
                 saved = True
                 self.writeable_prefs_dir = dir      # Keep track of where we last saved prefs.
 
