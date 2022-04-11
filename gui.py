@@ -27,6 +27,7 @@ import tkinter as tk
 from tkinter import ttk
 import tkinter.filedialog as filedialog
 import tkinter.simpledialog as simpledialog
+from tkinter import messagebox as tk_msgbox
 from tkinter.dialog import Dialog
 
 import gui_utils as gu
@@ -289,58 +290,63 @@ class FileInfoWindow(tk.Toplevel):
         self.make_widgets()
 
     def make_widgets(self) -> None:
+        content = ttk.Frame(self, padding=5)
         file_info = self.which_database[self.which_file]
 
-        tk.Label(self, text="Full path: ").grid(row=0, column=0, sticky=tk.E)
-        tk.Label(self, text=str(self.which_file.resolve().parent)).grid(row=0, column=1, sticky=tk.W, columnspan=3)
-        tk.Label(self, text="Originally cached: ").grid(row=1, column=0, sticky=tk.E)
-        tk.Label(self, text=utils.time_str_from_timestamp(file_info['file_metadata']['cache_time'])).grid(row=1, column=1, sticky=tk.W, columnspan=3)
-        tk.Label(self, text="Cached info updated: ").grid(row=2, column=0, sticky=tk.E)
-        tk.Label(self, text=utils.time_str_from_timestamp(file_info['original_mdate'])).grid(row=2, column=1, sticky=tk.W, columnspan=3)
-        tk.Label(self, text="Last file modification: ").grid(row=3, column=0, sticky=tk.E)
-        tk.Label(self, text=utils.time_str_from_timestamp(file_info['file_metadata']['st_mtime'])).grid(row=3, column=1, sticky=tk.W, columnspan=3)
-        tk.Label(self, text="File size: ").grid(row=4, column=0, sticky=tk.E)
-        tk.Label(self, text=str(file_info['file_metadata']['st_size'])).grid(row=4, column=1, sticky=tk.W, columnspan=3)
+        ttk.Label(content, text="Full path: ").grid(row=0, column=0, sticky=tk.E)
+        ttk.Label(content, text=str(self.which_file.resolve().parent)).grid(row=0, column=1, sticky=tk.W, columnspan=3)
+        ttk.Label(content, text="Originally cached: ").grid(row=1, column=0, sticky=tk.E)
+        ttk.Label(content, text=utils.time_str_from_timestamp(file_info['file_metadata']['cache_time'])).grid(row=1, column=1, sticky=tk.W, columnspan=3)
+        ttk.Label(content, text="Cached info updated: ").grid(row=2, column=0, sticky=tk.E)
+        ttk.Label(content, text=utils.time_str_from_timestamp(file_info['original_mdate'])).grid(row=2, column=1, sticky=tk.W, columnspan=3)
+        ttk.Label(content, text="Last file modification: ").grid(row=3, column=0, sticky=tk.E)
+        ttk.Label(content, text=utils.time_str_from_timestamp(file_info['file_metadata']['st_mtime'])).grid(row=3, column=1, sticky=tk.W, columnspan=3)
+        ttk.Label(content, text="File size: ").grid(row=4, column=0, sticky=tk.E)
+        ttk.Label(content, text=str(file_info['file_metadata']['st_size'])).grid(row=4, column=1, sticky=tk.W, columnspan=3)
 
-        tk.Label(self, text="Media playtime: ").grid(row=10, column=0, sticky=tk.E)
-        tk.Label(self, text=file_info['movie_metadata']['length']).grid(row=10, column=1, sticky=tk.W, columnspan=3)
-        tk.Label(self, text="Media bitrate: ").grid(row=11, column=0, sticky=tk.E)
-        tk.Label(self, text=file_info['movie_metadata']['bitrate']).grid(row=11, column=1, sticky=tk.W, columnspan=3)
-        tk.Label(self, text="Total number of streams: ").grid(row=12, column=0, sticky=tk.E)
-        tk.Label(self, text=str(len(file_info['movie_metadata']['all_streams']))).grid(row=12, column=1, sticky=tk.W, columnspan=3)
-        tk.Label(self, text="Number of audio streams: ").grid(row=13, column=0, sticky=tk.E)
-        tk.Label(self, text=str(file_info['movie_metadata']['audio stream count'])).grid(row=13, column=1, sticky=tk.W, columnspan=3)
-        tk.Label(self, text="Audio sample rate: ").grid(row=14, column=0, sticky=tk.E)
-        tk.Label(self, text=str(file_info['movie_metadata']['audio sample rate'])).grid(row=14, column=1, sticky=tk.W, columnspan=3)
-        tk.Label(self, text="Audio channels: ").grid(row=15, column=0, sticky=tk.E)
-        tk.Label(self, text=str(file_info['movie_metadata']['audio channels'])).grid(row=15, column=1, sticky=tk.W, columnspan=3)
-        tk.Label(self, text="Number of video streams: ").grid(row=16, column=0, sticky=tk.E)
-        tk.Label(self, text=str(file_info['movie_metadata']['video stream count'])).grid(row=16, column=1, sticky=tk.W, columnspan=3)
-        tk.Label(self, text="Video dimensions: ").grid(row=17, column=0, sticky=tk.E)
-        tk.Label(self, text=f"{file_info['movie_metadata']['frame width']} x {file_info['movie_metadata']['frame height']}").grid(row=17, column=1, sticky=tk.W, columnspan=3)
+        ttk.Label(content, text="Media playtime: ").grid(row=10, column=0, sticky=tk.E)
+        ttk.Label(content, text=file_info['movie_metadata']['length']).grid(row=10, column=1, sticky=tk.W, columnspan=3)
+        ttk.Label(content, text="Media bitrate: ").grid(row=11, column=0, sticky=tk.E)
+        ttk.Label(content, text=file_info['movie_metadata']['bitrate']).grid(row=11, column=1, sticky=tk.W, columnspan=3)
+        ttk.Label(content, text="Total number of streams: ").grid(row=12, column=0, sticky=tk.E)
+        ttk.Label(content, text=str(len(file_info['movie_metadata']['all_streams']))).grid(row=12, column=1, sticky=tk.W, columnspan=3)
+        ttk.Label(content, text="Number of audio streams: ").grid(row=13, column=0, sticky=tk.E)
+        ttk.Label(content, text=str(file_info['movie_metadata']['audio stream count'])).grid(row=13, column=1, sticky=tk.W, columnspan=3)
+        ttk.Label(content, text="Audio sample rate: ").grid(row=14, column=0, sticky=tk.E)
+        ttk.Label(content, text=str(file_info['movie_metadata']['audio sample rate'])).grid(row=14, column=1, sticky=tk.W, columnspan=3)
+        ttk.Label(content, text="Audio channels: ").grid(row=15, column=0, sticky=tk.E)
+        ttk.Label(content, text=str(file_info['movie_metadata']['audio channels'])).grid(row=15, column=1, sticky=tk.W, columnspan=3)
+        ttk.Label(content, text="Number of video streams: ").grid(row=16, column=0, sticky=tk.E)
+        ttk.Label(content, text=str(file_info['movie_metadata']['video stream count'])).grid(row=16, column=1, sticky=tk.W, columnspan=3)
+        ttk.Label(content, text="Video dimensions: ").grid(row=17, column=0, sticky=tk.E)
+        ttk.Label(content, text=f"{file_info['movie_metadata']['frame width']} x {file_info['movie_metadata']['frame height']}").grid(row=17, column=1, sticky=tk.W, columnspan=3)
 
-        tk.Label(self, text="Recompressed: ").grid(row=20, column=0, sticky=tk.E)
-        tk.Label(self, text=str(file_info['recompressed'] if 'recompressed' in file_info else str(False))).grid(row=20, column=1, sticky=tk.W, columnspan=3)
-        tk.Label(self, text="Incrementally tagged: ").grid(row=21, column=0, sticky=tk.E)
+        ttk.Label(content, text="Recompressed: ").grid(row=20, column=0, sticky=tk.E)
+        ttk.Label(content, text=str(file_info['recompressed'] if 'recompressed' in file_info else str(False))).grid(row=20, column=1, sticky=tk.W, columnspan=3)
+        ttk.Label(content, text="Incrementally tagged: ").grid(row=21, column=0, sticky=tk.E)
         inc_tagged_str = str(file_info['incrementally_tagged'] if 'incrementally_tagged' in file_info['movie_metadata'] else False)
         if ('incremental_temp_skip' in file_info) and (file_info['incremental_temp_skip']):
             inc_tagged_str += " (skipped during this tagging pass)"
-        tk.Label(self, text=inc_tagged_str).grid(row=21, column=1, sticky=tk.W, columnspan=3)
+        ttk.Label(content, text=inc_tagged_str).grid(row=21, column=1, sticky=tk.W, columnspan=3)
 
-        tk.Label(self, text="Tags: ").grid(row=30, column=0, sticky=(tk.E + tk.N))
-        self.tags_pane = gu.FileTaggerPane(self, suppress_label=True)
+        ttk.Label(content, text="Tags: ").grid(row=30, column=0, sticky=(tk.E + tk.N))
+        self.tags_pane = gu.FileTaggerPane(content, suppress_label=True)
         self.tags_pane.grid(row=30, column=1, columnspan=3, sticky=(tk.E + tk.W))
         self.tags_pane.set_tags(self.which_database[self.which_file]['tags'])
 
         self.which_database._ensure_next_processing(self.which_file)
-        tk.Label(self, text="Parameters:").grid(row=40, column=0, sticky=(tk.E + tk.N))
-        self.params_pane = gu.ProcessingParameterPane(self, suppress_label=True)
+        ttk.Label(content, text="Parameters:").grid(row=40, column=0, sticky=(tk.E + tk.N))
+        self.params_pane = gu.ProcessingParameterPane(content, suppress_label=True)
         self.params_pane.grid(row=40, column=1, columnspan=3, sticky=(tk.E + tk.W))
         self.params_pane.set_params(self.which_database[self.which_file]['next_processing'])
 
-        tk.Button(self, text="Cancel", command=self.handle_cancel).grid(row=100, column=2, sticky=tk.E)
-        tk.Button(self, text="OK", command=self.handle_OK).grid(row=100, column=3, sticky=tk.E)
+        buttons_pane = ttk.Frame(content)
+        ttk.Button(buttons_pane, text="OK", command=self.handle_OK).pack(side=tk.RIGHT, expand=tk.NO)
+        ttk.Button(buttons_pane, text="Cancel", command=self.handle_cancel).pack(side=tk.RIGHT, expand=tk.NO)
+        buttons_pane.grid(row=100, column=2, columnspan=2, sticky=tk.E)
 
+        content.columnconfigure(0, weight=1)
+        content.grid(row=0, column=0, sticky=(tk.W, tk.N, tk.E, tk.S))
         self.columnconfigure(1, weight=1)
 
     def close_window(self) -> None:
@@ -366,7 +372,7 @@ class FileInfoWindow(tk.Toplevel):
     def handle_cancel(self) -> None:
         """Handle the cancel button in the dialog box (or the close-window event).
         """
-        if gu.confirm_prompt("Discard changes to file data?"):
+        if gu.confirm_prompt("Discard changes to file data?", "Discard changes?", self):
             self.close_window()
 
 
@@ -383,7 +389,7 @@ class MultiFileTaggingWindow(tk.Toplevel):
         self.title(f"Tagging {database_to_modify.file_location.name}")
 
         self.files_to_skip = [f if (isinstance(f, str)) else str(f) for f in files_to_tag if (('incremental_temp_skip' in database_to_modify[f] and (database_to_modify[f]['incremental_temp_skip'])))]
-        # testing for inclusion is a set is much faster than in a lit, so build a set to test
+        # testing for inclusion is a set is much faster than in a list, so build a set to test
         files_to_skip = set(self.files_to_skip)
         self.files_to_tag = [f if (isinstance(f, str)) else str(f) for f in files_to_tag if str(f) not in files_to_skip]
         # Now replace both lists with Path() equivalents
@@ -400,27 +406,32 @@ class MultiFileTaggingWindow(tk.Toplevel):
     def make_widgets(self) -> None:
         """Set up the widgets in the dialog box.
         """
-        top_pane = tk.Frame(self)
         self.make_window_menus()
-        self.completion_label = tk.Label(top_pane)
+        content = ttk.Frame(self, padding=5)
+
+        top_pane = ttk.Frame(content)
+        self.completion_label = ttk.Label(top_pane)
         self.completion_label.grid(row=0, column=0, sticky=tk.W)
-        self.current_file_name_label = tk.Label(top_pane)
+        self.current_file_name_label = ttk.Label(top_pane)
         self.current_file_name_label.grid(row=1, column=0, sticky=tk.W)
         self.columnconfigure(0, weight=1)
         top_pane.pack(side=tk.TOP, expand=True, fill=tk.BOTH)
 
-        self.tags_pane = gu.FileTaggerPane(self)
+        self.tags_pane = gu.FileTaggerPane(content)
         self.tags_pane.pack(side=tk.TOP, expand=tk.YES, fill=tk.BOTH)
-        bottom_pane = tk.Frame(self)
-        self.next_file_button = tk.Button(bottom_pane, text="Next file", command=self.display_next_file)
+        bottom_pane = ttk.Frame(content)
+        self.next_file_button = ttk.Button(bottom_pane, text="Next file", command=self.display_next_file)
         self.next_file_button.pack(side=tk.RIGHT)
-        self.skip_this_file_button = tk.Button(bottom_pane, text="Skip this file", command=self.skip_this_file)
+        self.skip_this_file_button = ttk.Button(bottom_pane, text="Skip this file", command=self.skip_this_file)
         self.skip_this_file_button.pack(side=tk.RIGHT)
-        self.stop_button = tk.Button(bottom_pane, text="Done tagging", command=self.done_tagging)
+        self.stop_button = ttk.Button(bottom_pane, text="Done tagging", command=self.done_tagging)
         self.stop_button.pack(side=tk.RIGHT)
-        self.view_button = tk.Button(bottom_pane, text="View file", command=self.view_current_file_button_handler)
+        self.view_button = ttk.Button(bottom_pane, text="View file", command=self.view_current_file_button_handler)
         self.view_button.pack(side=tk.LEFT)
         bottom_pane.pack(side=tk.BOTTOM, expand=True, fill=tk.BOTH)
+
+        content.columnconfigure(0, weight=1)
+        content.grid(row=0, column=0, sticky=(tk.W, tk.N, tk.E, tk.S))
 
     def make_window_menus(self) -> None:
         """Add utility menus to the top of the dialog, so the user can do various
@@ -505,7 +516,7 @@ class MultiFileTaggingWindow(tk.Toplevel):
     def do_rename(self) -> None:
         """Rename the file we're currently tagging.
         """
-        new_name = gu.rename_video(self.current_file, self.database_to_modify)
+        new_name = gu.rename_video(self.current_file, self.database_to_modify, parent_window=self)
         if new_name:
             try:
                 if len(self.files_to_tag) > 0:
@@ -568,7 +579,7 @@ class MultiFileTaggingWindow(tk.Toplevel):
                 self.database_to_modify[self.current_file]['tags'] = self._extract_tags()
                 if self.current_file in self.files_to_tag:
                     self.files_to_tag.remove(self.current_file)
-                self.database_to_modify[self.current_file]['incrementally_tagged'] = True
+                self.database_to_modify[self.current_file]['incrementally_tagged'] = datetime.datetime.now()
                 self.num_already_tagged_files += 1
                 if 'incremental_temp_skip' in self.database_to_modify[self.current_file]:
                     del self.database_to_modify[self.current_file]['incremental_temp_skip']
@@ -602,12 +613,13 @@ class MultiFileTaggingWindow(tk.Toplevel):
             self.current_file = self.files_to_tag[0]
             self._populate_tags(self.database_to_modify[self.current_file]['tags'])
             self.update_status_labels()
-            self.parent_window.video_list.scroller.the_list.selection_set(self.current_file)
-            self.parent_window.video_list.scroller.the_list.see(self.current_file)
+            if self.parent_window.video_list.scroller.the_list.exists(self.current_file):
+                self.parent_window.video_list.scroller.the_list.selection_set(self.current_file)
+                self.parent_window.video_list.scroller.the_list.see(self.current_file)
+            if pref('auto-play-when-tagging'):
+                self.view_current_file_button_handler()
         else:
             self.wrap_up()
-        if pref('auto-play-when-tagging'):
-            self.view_current_file_button_handler()
 
     def skip_this_file(self) -> None:
         """Do not modify the tags for this file. Ignore any data entry that has occurred.
@@ -617,24 +629,25 @@ class MultiFileTaggingWindow(tk.Toplevel):
         if self.current_file in self.database_to_modify:
             # Theoretically, the file could have disappeared (been deleted, etc.) If so, nothing to do but move on.
             if (self._extract_tags() != self.database_to_modify[self.current_file]['tags']):
-                if not gu.confirm_prompt("Really abandon existing tags?"):
+                if not gu.ask_yes_or_no("Really abandon existing tags?", title="Really?", parent=self):
                     return
             skipped_file = self.current_file
             if skipped_file in self.files_to_tag:
                 self.files_to_tag.remove(skipped_file)
             self.files_to_skip.append(skipped_file)
-            self.database_to_modify[skipped_file]['incremental_temp_skip'] = True
+            self.database_to_modify[skipped_file]['incremental_temp_skip'] = datetime.datetime.now()
         self.current_file = None
         self.display_next_file()
 
+    @gu.trap_and_report_errors
     def done_tagging(self) -> None:
         """Confirm that the user is done tagging, then call the final wrap-up routines.
         """
         if (self._extract_tags()) and (self._extract_tags() != self.database_to_modify[self.current_file]['tags']):
-            if not (gu.confirm_prompt(f"Save changes to tags for {Path(self.current_file).name} and stop tagging?")):
+            if not (gu.ask_yes_or_no(f"Save changes to tags for {Path(self.current_file).name} and stop tagging?", title="Done?", parent=self)):
                 return
             self._approve_current_tags()
-        elif not gu.confirm_prompt("Stop tagging?"):
+        elif not gu.ask_yes_or_no("Stop tagging?", title="Finished?", parent=self):
             return
         self.wrap_up()
 
@@ -642,7 +655,9 @@ class MultiFileTaggingWindow(tk.Toplevel):
         """Handle the 'view' button.
         """
         gu.view_media([self.current_file])
-        self.parent_window.video_list.scroller.the_list.see(self.current_file)
+        if self.parent_window.video_list.scroller.the_list.exists(self.current_file):
+            self.parent_window.video_list.scroller.the_list.selection_set(self.current_file)
+            self.parent_window.video_list.scroller.the_list.see(self.current_file)
 
 
 class TagsTreeView(FlexibleTreeview):
@@ -685,22 +700,22 @@ class TagsTreeView(FlexibleTreeview):
         """Rebuild the list, based on the tags in the currently displayed database.
         """
         self.empty_list()
-        for t, count in self.master.database_to_display.all_tags_with_counts(sorted_order=True).items():
+        for t, count in self.master.master.database_to_display.all_tags_with_counts(sorted_order=True).items():
             self.insert('', 'end', iid=t, text=t, values=(t, str(count)))
 
     def do_rename_tag(self) -> None:
         """Rename the currently selected tag.
         """
         for t in self.selection():
-            gu.rename_tag(database=self.master.database_to_display, main_window=self._root(),
-                       tags_window=self.master, tag_to_rename=t)
+            gu.rename_tag(database=self.master.master.database_to_display, main_window=self._root(),
+                          tags_window=self.master.master, tag_to_rename=t)
 
     def do_delete_tag(self) -> None:
         """Delete the currently selected tag from the database.
         """
         for t in self.selection():
-            gu.delete_tag(database=self.master.displayed_database, tags_window=self,
-                       main_window=self.master, tag_to_delete=t)
+            gu.delete_tag(database=self.master.master.master.displayed_database, tags_window=self.master.master,
+                          main_window=self._root(), tag_to_delete=t)
 
     def do_select_items_with_tag(self) -> None:
         """Find all items in the database that have a specified tag and select them in the
@@ -708,8 +723,8 @@ class TagsTreeView(FlexibleTreeview):
         """
         tags, new_sel_files = self.selection(), set()
         for t in tags:
-            for entry in (f for f in self.master.database_to_display if f not in new_sel_files):
-                if t in self.master.database_to_display[entry]['tags']:
+            for entry in (f for f in self.master.master.database_to_display if f not in new_sel_files):
+                if t in self.master.master.database_to_display[entry]['tags']:
                     new_sel_files.add(entry)
         if new_sel_files:
             self._root().video_list.scroller.the_list.selection_set(*new_sel_files)
@@ -722,7 +737,7 @@ class TagsTreeView(FlexibleTreeview):
         self.column_body_popup.add_command(label="Select files with this tag in main window", command=self.do_select_items_with_tag)
         self.column_body_popup.add_separator()
         self.column_body_popup.add_command(label="Rename tag ...", command=self.do_rename_tag)
-        self.column_body_popup.add_command(label="Delete tag ...", command=self.do_delete_tag())
+        self.column_body_popup.add_command(label="Delete tag ...", command=self.do_delete_tag)
         self.column_body_popup.add_separator()
         self.column_body_popup.add_command(label="Refresh tag list", command=self.rebuild_list)
         gu.right_click_bind(self, self.popup)
@@ -754,19 +769,21 @@ class TagsInDatabaseWindow(tk.Toplevel):
     def make_widgets(self) -> None:
         """Put together the widgets for the window.
         """
-        button_frame = tk.Frame(self)
-        self.refresh_button = tk.Button(button_frame, text="Refresh", command=self.rebuild_tags_list)
+        content = ttk.Frame(self, padding=5)
+        button_frame = ttk.Frame(content)
+        self.refresh_button = ttk.Button(button_frame, text="Refresh", command=self.rebuild_tags_list)
         self.refresh_button.pack(side=tk.RIGHT)
-        self.rename_tag_button = tk.Button(button_frame, text="Rename tag...", command=self.rename_tag)
+        self.rename_tag_button = ttk.Button(button_frame, text="Rename tag...", command=self.rename_tag)
         self.rename_tag_button.pack(side=tk.LEFT)
-        self.delete_tag_button = tk.Button(button_frame, text="Delete tag...", command=self.delete_tag)
+        self.delete_tag_button = ttk.Button(button_frame, text="Delete tag...", command=self.delete_tag)
         self.delete_tag_button.pack(side=tk.LEFT)
-        button_frame.pack(side=tk.BOTTOM, fill=tk.X)
-        self.vscrollbar = tk.Scrollbar(self)
-        self.vscrollbar.pack(side=tk.RIGHT, fill=tk.Y)
-        self.tags_list = TagsTreeView(self, yscrollcommand=self.vscrollbar.set)
+        button_frame.pack(side=tk.BOTTOM, expand=tk.NO, fill=tk.X)
+        self.vscrollbar = ttk.Scrollbar(content)
+        self.vscrollbar.pack(side=tk.RIGHT, expand=tk.NO, fill=tk.Y)
+        self.tags_list = TagsTreeView(content, yscrollcommand=self.vscrollbar.set)
         self.tags_list.pack(side=tk.TOP, expand=tk.YES, fill=tk.BOTH)
         self.vscrollbar.config(command=self.tags_list.yview)
+        content.pack(side=tk.TOP, expand=tk.YES, fill=tk.BOTH)
         self.rebuild_tags_list()
 
     def do_close(self) -> None:
@@ -831,7 +848,7 @@ class MainTreeview(FlexibleTreeview):
         copy of the same window.
         """
         if len(self._root().entire_current_selection()) > pref('max-windows-opened-unwarned'):
-            if not gu.confirm_prompt(f"Really open {len(self._root().entire_current_selection())} windows?"):
+            if not gu.confirm_prompt(f"Really open {len(self._root().entire_current_selection())} windows?", parent=self):
                 return
         for f in self._root().yield_current_selection():
             if f in self._root().subwindows:
@@ -847,7 +864,7 @@ class MainTreeview(FlexibleTreeview):
         """
         db = self._root().displayed_database
         for id in self.master.master.master.entire_current_selection():
-            gu.rename_video(id, db)
+            gu.rename_video(id, db, self)
             # self.master.rebuild_single_list_item(id, db)      # FIXME: this won't work! we're changing the name of the file, which is how it's indexed!
         self.master.master.master.rebuild_list()                # FIXME! Really, we should be deleting and then re-adding rows in the same position each time through the loop!
 
@@ -897,7 +914,7 @@ class MainTreeview(FlexibleTreeview):
                 app_name = data['Which helper application']
                 app_path = str(helper_apps[app_name])
                 apps_to_open.append(pref('helper-apps')[data['Which helper application']])
-        save_location = filedialog.asksaveasfilename()
+        save_location = filedialog.asksaveasfilename(parent=self)
         if not save_location:
             self._root().set_window_status_to_canceled(True, True)
             return
@@ -930,7 +947,7 @@ class MainTreeview(FlexibleTreeview):
         """
         sel = self.master.master.master.entire_current_selection()
         db = self.master.master.master.displayed_database
-        if gu.confirm_prompt(f"Really clear tags from {len(sel)} file(s)?"):
+        if gu.confirm_prompt(f"Really clear tags from {len(sel)} file(s)?", title="Clear tags?", parent=self):
             for p in sel:
                 db[p]['tags'] = list()
                 db[p]['incrementally_tagged'] = False
@@ -1005,9 +1022,9 @@ class MainTreeview(FlexibleTreeview):
     def clear_scheduled_processing(self) -> None:
         """Clear the scheduled processing plans for all selected files.
         """
-        for f in self.master.master.yield_current_selection():
-            gu.schedule_video_resize[f] = list()
-        self.master.master.displayed_database.write_data()
+        for f in self.master.master.master.yield_current_selection():
+            self.master.master.master.displayed_database[f]['next_processing'] = list()
+        self.master.master.master.displayed_database.write_data()
 
     @gu.trap_and_report_errors
     def schedule_raw_ffmpeg_params(self) -> None:
@@ -1108,14 +1125,15 @@ class MainTreeview(FlexibleTreeview):
         menu_resize.add_separator()
         menu_resize.add_command(label="Flip horizontally", command=lambda: self.schedule_video_flip(horizontal=True, vertical=False))
         menu_resize.add_command(label="Flip vertically", command=lambda: self.schedule_video_flip(horizontal=False, vertical=True))
-        menu_resize.add_separator()
-        menu_resize.add_command(label="Add raw FFmpeg parameters ...", command=self.schedule_raw_ffmpeg_params)
         self.column_body_popup.add_separator()
 
         menu_schedule.add_separator()
         menu_schedule.add_command(label="Change aspect ratio ...", command=self.schedule_aspect_ratio_change)
 
-        self.column_body_popup.add_command(label="Clear scheduled processing ...", command=self.clear_scheduled_processing)
+        menu_schedule.add_separator()
+        menu_schedule.add_command(label="Add raw FFmpeg parameters ...", command=self.schedule_raw_ffmpeg_params)
+        menu_schedule.add_separator()
+        menu_schedule.add_command(label="Clear scheduled processing ...", command=self.clear_scheduled_processing)
         self.column_body_popup.bind("<FocusOut>", lambda *args: self.column_body_popup.unpost())
         FlexibleTreeview.make_popups(self)
 
@@ -1144,14 +1162,15 @@ class MainTreeview(FlexibleTreeview):
             self._root().set_window_status(f"Showing {p} media in this database", True, False)
 
 
-class VideoFilter(tk.Frame):
+class VideoFilter(ttk.Frame):
     """A filter box for the top of the database window, to help find items quickly.
     """
     def __init__(self,
-                 parent: tk.Frame,
+                 parent: ttk.Frame,
                  *pargs, **kwargs):
-        tk.Frame.__init__(self, parent, *pargs, **kwargs)
-        self.config(background="#eee")
+        ttk.Frame.__init__(self, parent, *pargs, **kwargs)
+        # self.config(background="#eee")        # FIXME!
+        self.config()
         self.make_widgets()
 
     def _list_filter(self, what_filter: str, id: str) -> bool:
@@ -1206,24 +1225,25 @@ class VideoFilter(tk.Frame):
         self.handle_entry_change(event)
 
     def make_widgets(self):
-        self.filter_label = tk.Label(self, text="Quick filter: ")
+        self.filter_label = ttk.Label(self, text="Quick filter: ")
         self.filter_label.pack(side=tk.LEFT, expand=tk.NO)
-        self.entry_text = tk.Entry(self)
+        self.entry_text = gu.WrappedEntry(self)
         self.entry_text.pack(side=tk.RIGHT, expand=tk.YES, fill=tk.X)
         self.entry_text.bind('<Key>', func=lambda e: self.after(500, self.handle_entry_change, e))
         self.entry_text.bind('<Escape>', func=lambda e: self.after(500, self.clear_filter, e))
         self.pack(side=tk.TOP, expand=tk.NO, fill=tk.X)
 
 
-class VideoScroller(tk.Frame):
+class VideoScroller(ttk.Frame):
     """A Frame that implements the list of known media known in the currently displayed
     database. It includes references to the Treeview and Scrollbar widgets that it
     initializes.
     """
     def __init__(self, parent=None, *pargs, **kwargs):
         """Create the Frame, then populate it with subordinate widgets."""
-        tk.Frame.__init__(self, parent, *pargs, **kwargs)
-        self.config(height=8, width=60, background="white")
+        ttk.Frame.__init__(self, parent, *pargs, **kwargs)
+        # self.config(height=8, width=60, background="white")       # FIXME!
+        self.config(height=8, width=60)
         self.make_widgets()
         self.pack(side=tk.BOTTOM, expand=tk.YES, fill=tk.BOTH)
 
@@ -1258,11 +1278,11 @@ class VideoScroller(tk.Frame):
         the_list = MainTreeview(self)
         the_list['show'] = 'headings'
 
-        sbar = tk.Scrollbar(self)
+        sbar = ttk.Scrollbar(self)
         sbar.config(command=the_list.yview)
         the_list.config(yscrollcommand=sbar.set)
         sbar.pack(side=tk.RIGHT, fill=tk.Y)
-        sbar = tk.Scrollbar(self, orient='horizontal')
+        sbar = ttk.Scrollbar(self, orient='horizontal')
         sbar.config(command=the_list.xview)
         the_list.config(xscrollcommand=sbar.set)
         sbar.pack(side=tk.BOTTOM, fill=tk.X)
@@ -1360,13 +1380,13 @@ class VideoScroller(tk.Frame):
         self.re_sort_list()
 
 
-class VideoList(tk.Frame):
+class VideoList(ttk.Frame):
     """A Frame that handles the interaction between a Treeview and a Scrollbar.
     """
-    def __init__(self, parent: tk.Frame, *pargs, **kwargs):
+    def __init__(self, parent: ttk.Frame, *pargs, **kwargs):
         """Create the new VideoList, pack it, and create its subordinate widgets.
         """
-        tk.Frame.__init__(self, parent, *pargs, **kwargs)
+        ttk.Frame.__init__(self, parent, *pargs, **kwargs)
         self.pack(side=tk.RIGHT, expand=tk.YES, fill=tk.BOTH)
         self.make_widgets()
 
@@ -1424,49 +1444,53 @@ class DatabaseInfoWindow(tk.Toplevel):
         """Set up the widgets describing the database and allowing the metadata to be
         edited.
         """
-        tk.Label(self, text="Location: ").grid(row=0, column=0, sticky=tk.E)
-        tk.Label(self, text=str(self.which_database.file_location.resolve().parent)).grid(row=0, column=1, sticky=tk.W, columnspan=3)
-        tk.Label(self, text="Created: ").grid(row=1, column=0, sticky=tk.E)
-        tk.Label(self, text=self.which_database.metadata['database created']).grid(row=1, column=1, sticky=tk.W, columnspan=3)
-        tk.Label(self, text="Files tracked: ").grid(row=2, column=0, sticky=tk.E)
-        tk.Label(self, text=str(len(self.which_database))).grid(row=2, column=1, sticky=tk.W, columnspan=3)
-        tk.Label(self, text="Queued for processing: ").grid(row=3, column=0, sticky=tk.E)
-        tk.Label(self, text=str(self.which_database._num_videos_to_process)).grid(row=3, column=1, sticky=tk.W, columnspan=3)
-        tk.Label(self, text="Incrementally tagged: ").grid(row=4, column=0, sticky=tk.E)
-        tk.Label(self, text=f"{self.which_database._num_incrementally_tagged_files} ({self.which_database._num_incrementally_skipped_files} temporarily skipped)").grid(row=4, column=1, sticky=tk.W, columnspan=3)
+        content = ttk.Frame(self, padding=5)
+        ttk.Label(content, text="Location: ").grid(row=0, column=0, sticky=tk.E)
+        ttk.Label(content, text=str(self.which_database.file_location.resolve().parent)).grid(row=0, column=1, sticky=tk.W, columnspan=3)
+        ttk.Label(content, text="Created: ").grid(row=1, column=0, sticky=tk.E)
+        ttk.Label(content, text=self.which_database.metadata['database created']).grid(row=1, column=1, sticky=tk.W, columnspan=3)
+        ttk.Label(content, text="Files tracked: ").grid(row=2, column=0, sticky=tk.E)
+        ttk.Label(content, text=str(len(self.which_database))).grid(row=2, column=1, sticky=tk.W, columnspan=3)
+        ttk.Label(content, text="Queued for processing: ").grid(row=3, column=0, sticky=tk.E)
+        ttk.Label(content, text=str(self.which_database._num_videos_to_process)).grid(row=3, column=1, sticky=tk.W, columnspan=3)
+        ttk.Label(content, text="Incrementally tagged: ").grid(row=4, column=0, sticky=tk.E)
+        ttk.Label(content, text=f"{self.which_database._num_incrementally_tagged_files} ({self.which_database._num_incrementally_skipped_files} temporarily skipped)").grid(row=4, column=1, sticky=tk.W, columnspan=3)
 
-        tk.Label(self, text="Unique tags: ").grid(row=6, column=0, sticky=tk.E)
-        tk.Label(self, text=str(len(self.which_database.all_tags))).grid(row=6, column=1, sticky=tk.W)
-        self.tracks_videos_checkbutton = gu.WrappedCheckbutton(self, text="Tracks videos")
+        ttk.Label(content, text="Unique tags: ").grid(row=6, column=0, sticky=tk.E)
+        ttk.Label(content, text=str(len(self.which_database.all_tags))).grid(row=6, column=1, sticky=tk.W)
+        self.tracks_videos_checkbutton = gu.WrappedCheckbutton(content, text="Tracks videos")
         if self.which_database.settings['include video']:
             self.tracks_videos_checkbutton._setval(True)
         self.tracks_videos_checkbutton.grid(row=7, column=1, sticky=tk.W, columnspan=3)
-        self.tracks_audio_checkbutton = gu.WrappedCheckbutton(self, text="Tracks audio files")
+        self.tracks_audio_checkbutton = gu.WrappedCheckbutton(content, text="Tracks audio files")
         if self.which_database.settings['include audio']:
             self.tracks_audio_checkbutton._setval(True)
         self.tracks_audio_checkbutton.grid(row=8, column=1, sticky=tk.W, columnspan=3)
-        self.tracks_other_checkbutton = gu.WrappedCheckbutton(self, text="Tracks other files")
+        self.tracks_other_checkbutton = gu.WrappedCheckbutton(content, text="Tracks other files")
         if self.which_database.settings['include others']:
             self.tracks_other_checkbutton._setval(True)
         self.tracks_other_checkbutton.grid(row=9, column=1, sticky=tk.W, columnspan=3)
 
-        tk.Label(self, text="Database title: ").grid(row=10, column=0, sticky=tk.E)
-        self.db_title_entry = gu.WrappedEntry(self, width=80)
+        ttk.Label(content, text="Database title: ").grid(row=10, column=0, sticky=tk.E)
+        self.db_title_entry = gu.WrappedEntry(content, width=80)
         self.db_title_entry.insert(0, self.which_database.metadata['database title'])
         self.db_title_entry.grid(row=10, column=1, sticky=(tk.W + tk.E), columnspan=3)
-        tk.Label(self, text="Database maintainer: ").grid(row=11, column=0, sticky=tk.E)
-        self.db_maintainer_entry = gu.WrappedEntry(self, width=80)
+        ttk.Label(content, text="Database maintainer: ").grid(row=11, column=0, sticky=tk.E)
+        self.db_maintainer_entry = gu.WrappedEntry(content, width=80)
         self.db_maintainer_entry.insert(0, self.which_database.metadata['database maintainer'])
         self.db_maintainer_entry.grid(row=11, column=1, sticky=(tk.W + tk.E), columnspan=3)
-        tk.Label(self, text="Database description: ").grid(row=12, column=0, sticky=tk.E)
-        self.db_desc_entry = gu.WrappedText(self, width=80, height=10)
+        ttk.Label(content, text="Database description: ").grid(row=12, column=0, sticky=tk.E)
+        self.db_desc_entry = gu.WrappedText(content, width=80, height=10)
         self.db_desc_entry.insert(tk.END, self.which_database.metadata['database description'])
         self.db_desc_entry.grid(row=12, column=1, sticky=(tk.W + tk.E), columnspan=3)
 
-        tk.Button(self, text="Cancel", command=self.handle_cancel).grid(row=100, column=2, sticky=tk.E)
-        tk.Button(self, text="OK", command=self.handle_OK).grid(row=100, column=3, sticky=tk.E)
+        ttk.Button(content, text="Cancel", command=self.handle_cancel).grid(row=100, column=2, sticky=tk.E)
+        ttk.Button(content, text="OK", command=self.handle_OK).grid(row=100, column=3, sticky=tk.E)
 
-        self.columnconfigure(1, weight=1)
+        content.columnconfigure(1, weight=1)
+        content.grid(row=0, column=0, sticky=(tk.W, tk.N, tk.E, tk.S))
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(0, weight=1)
 
     def handle_OK(self) -> None:
         """Handle the OK button in the dialog box.
@@ -1487,7 +1511,7 @@ class DatabaseInfoWindow(tk.Toplevel):
         self.which_database.metadata['database description'] = self.db_desc_entry._getval().strip()
 
         if re_scan_files:
-            if gu.confirm_prompt("You have changed which types of files are being tracked in this database. Would you like to re-scan the folders containing files and update the database?", title="Update database?"):
+            if gu.ask_yes_or_no("You have changed which types of files are being tracked in this database. Would you like to re-scan the folders containing files and update the database?", title="Update database?", parent=self):
                 self.parent_window.set_window_status("Updating database ...", True, False)
                 gu.redirect_prints_to_status_bar(self.parent_window.status_bar, False, self.which_database.prune_missing_files)
                 gu.redirect_prints_to_status_bar(self.parent_window.status_bar, False, self.which_database.scan_for_new_files)
@@ -1527,7 +1551,7 @@ class DatabaseInfoWindow(tk.Toplevel):
     def handle_cancel(self) -> None:
         """Handle the cancel button in the dialog box (or the close-window event).
         """
-        if self._is_changed() and not gu.confirm_prompt("Discard changes to file data?"):
+        if self._is_changed() and not gu.ask_yes_or_no("Discard changes to file data?", "Cancel?", parent=self):
             return
         self.do_close()
 
@@ -1805,7 +1829,7 @@ class MainWindow(tk.Tk):
         """
         if self.dirty and not self.confirm_close():        # Unsaved data? check with user first to see if we want to proceed!
             return
-        loc = filedialog.askdirectory(title="Directory to save metadata in")
+        loc = filedialog.askdirectory(title="Directory to save metadata in", parent=self)
         if not loc:
             return
         self.displayed_database = mh.MetadataStore(file_location=Path(loc), ignore_existing_and_overwrite=True)
@@ -1847,6 +1871,7 @@ class MainWindow(tk.Tk):
             self._save_as()           # We'll wind up back here after the file dialog ...
             return                    # ... so by the time that call returns, we will have already saved.
         try:
+            self.set_window_status("Saving ...", immediate=True)
             self.displayed_database.write_data(completion_notification_func=self.say_save_finished)
             self.untarnish()
             self.update_GUI_prefs()
@@ -1862,7 +1887,7 @@ class MainWindow(tk.Tk):
         should be no direct File/Save As ... command, because moving the MetadataStore
         to a new location requires a full File / Move ... operation.
         """
-        filename = filedialog.asksaveasfilename()
+        filename = filedialog.asksaveasfilename(parent=self)
         if filename:
             self.displayed_database.file_location = Path(filename)
             self.dirty = True
@@ -1877,7 +1902,7 @@ class MainWindow(tk.Tk):
         """
         if self.dirty and not self.confirm_close():
             return                                  # Unsaved data? check with user first to see if we want to proceed!
-        filename = filedialog.askopenfilename()
+        filename = filedialog.askopenfilename(parent=self)
         if filename:
             self._destroy_subwindows()              # Destroy any existing subwindows for the previous document.
             self._load_file(Path(filename))
@@ -1905,7 +1930,7 @@ class MainWindow(tk.Tk):
     @gu.trap_and_report_errors
     def do_revert(self) -> None:
         """Handle the Revert command."""
-        if gu.confirm_prompt("Discard all changes and revert to saved version?"):
+        if gu.confirm_prompt("Discard all changes and revert to saved version?", parent=self):
             self._load_file(self.displayed_database.file_location)
 
     @gu.only_if_DB_loaded
@@ -1927,7 +1952,7 @@ class MainWindow(tk.Tk):
         """Relocate the database to a new location, adjusting the internal references
         to external files to match their new relative location.
         """
-        new_path = filedialog.asksaveasfilename()
+        new_path = filedialog.asksaveasfilename(parent=self)
         if new_path:
             self.displayed_database.move_database(new_location=Path(new_path))
             self.rebuild_list()
@@ -2019,7 +2044,7 @@ class MainWindow(tk.Tk):
     def do_mark_all_inc_tagged(self) -> None:
         """Mark all files in the database as incrementally tagged.
         """
-        if not gu.confirm_prompt("Really mark all files as having been incrementally tagged?"):
+        if not gu.confirm_prompt("Really mark all files as having been incrementally tagged?", parent=self):
             self.set_window_status_to_canceled(immediate=True, then_set_default=True)
             return
         self.set_window_status('Marking all files as incrementally tagged ...', immediate=True)
@@ -2033,7 +2058,7 @@ class MainWindow(tk.Tk):
     def do_mark_all_not_inc_tagged(self) -> None:
         """Mark all files in the database as not incrementally tagged.
         """
-        if not gu.confirm_prompt("Really mark all files as not being incrementally tagged?"):
+        if not gu.confirm_prompt("Really mark all files as not being incrementally tagged?", parent=self):
             self.set_window_status_to_canceled(immediate=True, then_set_default=True)
             return
         self.set_window_status('Marking all files as not incrementally tagged ...', immediate=True)
@@ -2048,7 +2073,7 @@ class MainWindow(tk.Tk):
         """Mark every file in the database that has any tags at all as being incrementally
         tagged.
         """
-        if not gu.confirm_prompt("Really mark all tagged files as having already been incrementally tagged?"):
+        if not gu.confirm_prompt("Really mark all tagged files as having already been incrementally tagged?", parent=self):
             self.set_window_status_to_canceled(immediate=True, then_set_default=True)
             return
         self.set_window_status("Marking all files with tags as incrementally tagged", immediate=True)
@@ -2067,7 +2092,7 @@ class MainWindow(tk.Tk):
         possible to remove tags from a file without changing its "incrementally tagged"
         status, so may come in handy occasionally.
         """
-        if not gu.confirm_prompt("Really mark all untagged files as not being incrementally tagged?"):
+        if not gu.confirm_prompt("Really mark all untagged files as not being incrementally tagged?", parent=self):
             self.set_window_status_to_canceled(immediate=True, then_set_default=True)
             return
         self.set_window_status("Marking all files without tags as not incrementally tagged ...", immediate=True)
@@ -2117,7 +2142,7 @@ class MainWindow(tk.Tk):
                 skip = False
 
                 while (not skip) and new_loc.exists():
-                    new_loc = filedialog.asksaveasfilename(initialdir=new_dest,
+                    new_loc = filedialog.asksaveasfilename(initialdir=new_dest, parent=self,
                                                            initialfile=str(new_loc.name),
                                                            title=f"{f.name} already exists. New name?")
                     if new_loc:
@@ -2178,7 +2203,7 @@ class MainWindow(tk.Tk):
         which_files = list(self.displayed_database.complex_video_select_by_tags(data['Only files with these tags'],
                                                                                 data['Skip files with these tags'],
                                                                                 data['Infer tags from file names']))
-        batch_file_name = filedialog.asksaveasfilename(initialfile='script.bat', title="Save batch file as ...")
+        batch_file_name = filedialog.asksaveasfilename(initialfile='script.bat', title="Save batch file as ...", parent=self)
         if not batch_file_name:
             self.set_window_status_to_canceled(immediate=True, then_set_default=True)
             return
@@ -2210,7 +2235,7 @@ class MainWindow(tk.Tk):
         which_files = list(self.displayed_database.complex_video_select_by_tags(data['Only files with these tags'],
                                                                                 data['Skip files with these tags'],
                                                                                 data['Infer tags from file names']))
-        batch_file_name = filedialog.asksaveasfilename(initialfile='script.sh', title="Save copying script as ...")
+        batch_file_name = filedialog.asksaveasfilename(initialfile='script.sh', title="Save copying script as ...", parent=self)
         if not batch_file_name:
             self.set_window_status_to_canceled(immediate=True, then_set_default=True)
             return
@@ -2232,7 +2257,7 @@ class MainWindow(tk.Tk):
         """Clear the processing queue, so that we no longer have any plans to process any
         videos.
         """
-        if gu.confirm_prompt("Are you sure you want to empty the processing queue and forget all plans to reprocess videos?", "Really Empty Queue?"):
+        if gu.confirm_prompt("Are you sure you want to empty the processing queue and forget all plans to reprocess videos?", "Really Empty Queue?", parent=self):
             self.displayed_database.empty_processing_queue(confirm=True)
             self.set_window_status("Processing queue emptied.", True, True)
 
@@ -2290,7 +2315,7 @@ class MainWindow(tk.Tk):
         Crucial to the workflow above is that filenames must not change in step 2, nor
         be changed at any other point, ever, outside the database application itself.
         """
-        if not gu.confirm_prompt("Are you SURE you want to force-update the database to match the files as they exist on disk? (Read the manual to see what you're getting into before doing ihis.)"):
+        if not gu.confirm_prompt("Are you SURE you want to force-update the database to match the files as they exist on disk? (Read the manual to see what you're getting into before doing this.)", parent=self):
             self.set_window_status_to_canceled(True, True)
             return
         self.set_window_status("Force-updating database ...", True)
@@ -2313,7 +2338,7 @@ class MainWindow(tk.Tk):
     def do_add_ignore_directory(self) -> None:
         """Add a directory to the "directories to ignore" list for this database.
         """
-        dir = filedialog.askdirectory(title="Directory to ignore")
+        dir = filedialog.askdirectory(title="Directory to ignore", parent=self)
         if not dir:
             return
         dir = Path(dir)
@@ -2345,7 +2370,7 @@ class MainWindow(tk.Tk):
     def do_specify_holding_directory(self) -> None:
         """Specify a "holding directory," the directory from which files are imported.
         """
-        dir = filedialog.askdirectory(title="Directory to move files from")
+        dir = filedialog.askdirectory(title="Directory to move files from", parent=self)
         if dir:
             dir = utils.relative_to(self.displayed_database.file_location.resolve(), Path(dir).resolve())
             self.displayed_database.settings['holding directory'] = str(dir)
@@ -2358,7 +2383,7 @@ class MainWindow(tk.Tk):
         """
         if not self.displayed_database.settings['holding directory']:
             self.set_window_status('No holding directory set! Nothing to forget ...', True, True)
-        elif gu.confirm_prompt(f"Forget existing holding directory {self.displayed_database.settings['holding directory']}?"):
+        elif gu.confirm_prompt(f"Forget existing holding directory {self.displayed_database.settings['holding directory']}?", parent=self):
             self.displayed_database.settings['holding directory'] = None
             self.set_window_status("Forgot database's holding directory!", True, True)
 
@@ -2384,7 +2409,7 @@ class MainWindow(tk.Tk):
         I'ts just a plain-text list of strip phrases, not regexes or anything else
         fancy. For now, anyway.         # FIXME
         """
-        which_file = filedialog.askopenfilename(title="File to import strip phrases from")
+        which_file = filedialog.askopenfilename(title="File to import strip phrases from", parent=self)
         if which_file:
             with open(Path(which_file), 'rt') as strips_file:
                 strips = [l.strip() for l in strips_file.readlines() if (l.strip()) and not (l.strip().startswith('#'))]
@@ -2416,21 +2441,22 @@ class MainWindow(tk.Tk):
         a directory specified by the user, and track them in the current database.
         """
         if not self.displayed_database.settings['holding directory']:
-            if not gu.confirm_prompt('No holding directory is specified! Choose one now?'):
+            if not gu.ask_yes_or_no('No holding directory is specified! Choose one now?', title='Specify Holding Directory?', parent=self):
                 self.set_window_status('Importing files from holding directory canceled.', True, True)
             self.do_specify_holding_directory()
             if not self.displayed_database.settings['holding directory']:
                 self.set_window_status('Importing files from holding directory canceled.', True, True)
         data = gu.get_data_from_user(
             {
+                'Directory to move files to': {'kind': 'pathdir', 'validator': gu.directory_exists_validator},
                 'Auto-rename files': {'kind': bool, 'validator': None, 'initial': True},
                 'Remove strip phrases from file names': {'kind': bool, 'validator': None, 'initial': True},
-                'Incrementally tag files after moving': {'kind': bool, 'validator': None, 'initial': True},
+                'Manually approve each file name during move': {'kind': bool, 'validator': None, 'initial': True},
                 'Include video files': {'kind': bool, 'validator': None, 'initial': self.displayed_database.settings['include video']},
                 'Include audio files': {'kind': bool, 'validator': None, 'initial': self.displayed_database.settings['include audio']},
                 'Include other files': {'kind': bool, 'validator': None, 'initial': self.displayed_database.settings['include others']},
-                'Manually approve each file name during move': {'kind': bool, 'validator': None, 'initial': True}
-             })
+                'Incrementally tag files after moving': {'kind': bool, 'validator': None, 'initial': True},
+            })
         if not data:
             return
 
@@ -2439,18 +2465,14 @@ class MainWindow(tk.Tk):
                                                        ('Include audio files', 'include audio', 'audio'),
                                                        ('Include other files', 'include others', 'non-audio, non-video files')):
             if data[dialog_key] and not self.displayed_database.settings[settings_key]:
-                if gu.confirm_prompt(f"You checked '{dialog_key}', but this database is not currently tracking {textual_desc} files. Do you want to start tracking {textual_desc} files? (Answering 'no' will skip this time, too.)"):
+                if gu.ask_yes_or_no(f"You checked '{dialog_key}', but this database is not currently tracking {textual_desc} files. Do you want to start tracking {textual_desc} files? (Answering 'no' will skip this time, too.)", title="Track New Files?", parent=self):
                     tracking_settings_modified, self.displayed_database.settings[settings_key] = True, True
                     self.set_window_status(f'Database is now tracking {textual_desc} files.', True, True)
         if tracking_settings_modified:
             self.set_window_status('Scanning for files of newly specified types.', True, False)
             self.do_scan_for_new_files()
             self.status_bar.queue_default_text()
-        dir_to_move_files_to = filedialog.askdirectory(title="Directory to move files into", initialdir=self.displayed_database.file_location.parent)
-        if not dir_to_move_files_to:
-            self.set_window_status_to_canceled(True, True)
-            return
-        dir_to_move_files_to = Path(dir_to_move_files_to)
+        dir_to_move_files_to = Path(data['Directory to move files to'])
         files_to_move = list()
         for f in Path(self.displayed_database.settings['holding directory']).glob('*'):
             if f.suffix.lower() in pref('known_video_types') and data['Include video files']:
@@ -2463,37 +2485,39 @@ class MainWindow(tk.Tk):
             self.set_window_status('No files to move!', True, True)
             return
 
-        always_just_cancel_one = False                          # FIXME! We currently do nothing with this!
         moved_files = list()
-        while files_to_move:
-            current_file = files_to_move.pop(0)
-            new_file_path = utils.clean_name(suggested_name=dir_to_move_files_to / current_file.name,
-                                             fixes_to_strip=self.displayed_database.settings['strip phrases'] if data['Remove strip phrases from file names'] else None,
-                                             auto_rename=data['Auto-rename files'])
-            if data['Manually approve each file name during move']:
-                at_least_once = False
-                while (new_file_path.exists()) or not at_least_once:
-                    at_least_once = True
-                    new_file = filedialog.asksaveasfilename(initialdir=dir_to_move_files_to,
+        try:
+            while files_to_move:
+                current_file = files_to_move.pop(0)
+                new_file_path = utils.clean_name(suggested_name=dir_to_move_files_to / current_file.name,
+                                                 fixes_to_strip=self.displayed_database.settings['strip phrases'] if data['Remove strip phrases from file names'] else None,
+                                                 auto_rename=data['Auto-rename files'])
+                if data['Manually approve each file name during move']:
+                    new_file = filedialog.asksaveasfilename(initialdir=dir_to_move_files_to, parent=self,
                                                             initialfile=str(new_file_path.name),
                                                             title=f"Move {current_file.name} to ...")
                     if not new_file:
                         self.set_window_status_to_canceled(True, True)
-                        return                                      # FIXME! Should we just move along to next file instead?
+                        if "yes" == tk_msgbox.askquestion(message="Cancel the entire rest of the file-moving operation? ('No' just skips this single file.)"):
+                            return                                      # FIXME! Should we just move along to next file instead?
+                        else:
+                            continue
                     new_file_path = Path(new_file)
-            new_file_path = shutil.move(src=current_file, dst=new_file_path)        # Move the file, get its new Path.
-            new_file_path = Path(utils.relative_to(from_where=self.displayed_database.file_location, to_where=new_file_path))
-            moved_files.append(new_file_path)
-            self.displayed_database.add_file_to_database(new_file_path)
-
-        if moved_files and data['Incrementally tag files after moving']:
-            if self.subwindows['incremental tag']:
-                if not gu.confirm_prompt("Tagging the imported files will cancel the incremental tagging operation already in progress. Do you want to do that?"):
-                    return
-                self.subwindows['incremental tag'].done_tagging()
-            self.subwindows['incremental tag'] = MultiFileTaggingWindow(files_to_tag=moved_files,
-                                                                        database_to_modify=self.displayed_database,
-                                                                        num_already_tagged_files=0, parent_window=self)
+                new_file_path = shutil.move(src=current_file, dst=new_file_path)        # Move the file, get its new Path.
+                new_file_rel_loc = Path(utils.relative_to(from_where=self.displayed_database.file_location, to_where=new_file_path))
+                new_file_path = new_file_rel_loc / new_file_path.name
+                moved_files.append(new_file_path)
+                self.displayed_database.add_file_to_database(new_file_path)
+        finally:
+            if moved_files and data['Incrementally tag files after moving']:
+                if self.subwindows['incremental tag']:
+                    if not gu.confirm_prompt("Tagging the imported files will cancel the incremental tagging operation already in progress. Do you want to do that?", parent=self):
+                        return
+                    self.subwindows['incremental tag'].done_tagging()
+                self.subwindows['incremental tag'] = MultiFileTaggingWindow(files_to_tag=moved_files,
+                                                                            database_to_modify=self.displayed_database,
+                                                                            num_already_tagged_files=0,
+                                                                            parent_window=self)
 
     @gu.only_if_DB_loaded
     @gu.trap_and_report_errors
@@ -2502,7 +2526,7 @@ class MainWindow(tk.Tk):
         """Ask the user for a directory to scan recursively for files, then scan it
         recursively, adding files found to the database
         """
-        dir = filedialog.askdirectory(title="Directory to add")
+        dir = filedialog.askdirectory(title="Directory to add", parent=self)
         if dir:
             oldlen = len(self.displayed_database)
             self.displayed_database.populate_all_data(which_folder=Path(dir),
@@ -2517,7 +2541,7 @@ class MainWindow(tk.Tk):
     def do_export_JSON(self) -> None:
         """Export the database in JSON format.
         """
-        file_to_save = filedialog.asksaveasfilename()
+        file_to_save = filedialog.asksaveasfilename(parent=self)
         if file_to_save:
             self.displayed_database.export_metadata(Path(file_to_save))
             self.set_window_status(f"Exported database to {file_to_save}.", True, True)
@@ -2527,7 +2551,7 @@ class MainWindow(tk.Tk):
     def do_merge_exported_JSON(self) -> None:
         """Merge an exported JSON file into the database.
         """
-        file_to_merge = filedialog.askopenfilename()
+        file_to_merge = filedialog.askopenfilename(parent=self)
         if file_to_merge:
             oldlen = len(self.displayed_database)
             self.displayed_database.import_metadata(Path(file_to_merge))

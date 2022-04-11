@@ -16,9 +16,9 @@ import typing
 import webbrowser
 
 import tkinter as tk
+from tkinter import ttk
 from tkinter import messagebox as tk_msgbox
 from tkinter import filedialog as filedialog
-from tkinter.scrolledtext import ScrolledText
 from tkinter.scrolledtext import ScrolledText
 
 from PIL import ImageTk, Image          # https://python-pillow.org/
@@ -87,13 +87,26 @@ def error_message_box(explanatory_text: str, system_error: typing.Optional[Excep
     """Show an error message box, reporting the system error as well.
     #FIXME: ugly dialog box.
     """
-    tk_msgbox.showwarning('Error', '{}\n\nThe system said:\n{}.'.format(explanatory_text, system_error or "error not caught"))
+    if system_error:
+        tk_msgbox.showerror('Error', message=explanatory_text, detail=str(system_error))
+    else:
+        tk_msgbox.showerror("Error", message=explanatory_text)
 
 
-def confirm_prompt(message: str, title: str = "Confirm") -> bool:
-    """Ask the user to conform the action.
+def confirm_prompt(message: str,
+                   title: str = "Confirm",
+                   parent: typing.Optional[typing.Union[tk.Tk, tk.Toplevel]] = None) -> bool:
+    """Ask the user to conform the action they're about to take.
     """
-    return tk_msgbox.askokcancel(title=title, message=message)
+    return tk_msgbox.askokcancel(title=title, message=message, parent=parent)
+
+
+def ask_yes_or_no(message: str,
+                  title: str,
+                  parent: typing.Optional[typing.Union[tk.Tk, tk.Toplevel]] = None) -> bool:
+    """Ask the user whether they want to do something.
+    """
+    return tk_msgbox.askyesno(title=title, message=message, parent=parent)
 
 
 def not_implemented_GUI() -> None:
@@ -106,59 +119,65 @@ def do_about_box() -> None:
     """Display an about box.
     """
     box = tk.Toplevel()
+    content = ttk.Frame(box, padding=5)
 
-    title_label = tk.Label(box, text='{} ({})'.format(utils.__progname__, utils.__version__))
+    title_label = ttk.Label(content, text='{} ({})'.format(utils.__progname__, utils.__version__))
     title_label.config(font=utils.prefs['title-font'])
     title_label.grid(columnspan=5, row=0)
-    URL_label = tk.Label(box, text=utils.website_URL + '\n', fg='blue', font=utils.prefs['statusbar-font'])
+    # URL_label = ttk.Label(box, text=utils.website_URL + '\n', fg='blue', font=utils.prefs['statusbar-font'])
+    URL_label = ttk.Label(content, text=utils.website_URL + '\n',  font=utils.prefs['statusbar-font'])
     URL_label.bind('<1>', func=lambda *e: open_program_website())
     URL_label.grid(columnspan=5, row=1)
 
-    subheading = tk.Message(box, text='Metadata tracker and batch-processing utility for video files.\n\nCopyright ©'
-                                      ' 2021 by Patrick Mooney. This program is released under the GNU GPL, either'
-                                      ' version 3 or (at your option) any later version. See the file LICENSE.txt'
-                                      ' for details.',
+    #FIXME: this tk.Message looks odd against a ttk.Frame.
+    subheading = tk.Message(content, text='Metadata tracker and batch-processing utility for video files.\n\nCopyright '
+                                          '©2021-22 by Patrick Mooney. This program is released under the GNU GPL, '
+                                          'either version 3 or (at your option) any later version. See the file '
+                                          'LICENSE.txt for details.',
                             width=500, justify=tk.LEFT, padx=10, pady=5)
     subheading.grid(row=2, column=0, columnspan=5, sticky=tk.W)
 
-    tk.Label(box, text='\nDetails:').grid(row=3, columnspan=2, sticky=tk.E)
+    ttk.Label(content, text='\nDetails:').grid(row=3, columnspan=2, sticky=tk.E)
 
-    this_label = tk.Label(box, text='Python version:')
+    this_label = ttk.Label(content, text='Python version:')
     this_label.grid(sticky=tk.E, columnspan=2, row=4)
     this_label.config(font=utils.prefs['label-font'])
-    tk.Label(box, text='{} ({}; {})'.format(platform.python_implementation(), platform.python_version(),
-                                            platform.python_build())).grid(row=4, column=2, columnspan=3, sticky=tk.W)
+    ttk.Label(content, text='{} ({}; {})'.format(platform.python_implementation(), platform.python_version(),
+                                                 platform.python_build())).grid(row=4, column=2, columnspan=3, sticky=tk.W)
 
-    this_label = tk.Label(box, text='Tcl/Tk version:')
+    this_label = ttk.Label(content, text='Tcl/Tk version:')
     this_label.grid(sticky=tk.E, columnspan=2, row=5, column=0)
     this_label.config(font=utils.prefs['label-font'])
-    tk.Label(box, text='{} / {}'.format(tk.TclVersion, tk.TkVersion)).grid(row=5, column=2, columnspan=3, sticky=tk.W)
+    ttk.Label(content, text='{} / {}'.format(tk.TclVersion, tk.TkVersion)).grid(row=5, column=2, columnspan=3, sticky=tk.W)
 
-    this_label = tk.Label(box, text='Platform:')
+    this_label = ttk.Label(content, text='Platform:')
     this_label.grid(sticky=tk.E, columnspan=2, row=6, column=0)
     this_label.config(font=utils.prefs['label-font'])
-    tk.Label(box, text='{}'.format(platform.platform(aliased=True))).grid(row=6, column=2, columnspan=3, sticky=tk.W)
+    ttk.Label(content, text='{}'.format(platform.platform(aliased=True))).grid(row=6, column=2, columnspan=3, sticky=tk.W)
 
-    this_label = tk.Label(box, text='Windowing system:')
+    this_label = ttk.Label(content, text='Windowing system:')
     this_label.grid(sticky=tk.E, columnspan=2, row=7, column=0)
     this_label.config(font=utils.prefs['label-font'])
-    tk.Label(box, text="{}".format(box.tk.call('tk', 'windowingsystem'))).grid(row=7, column=2, columnspan=3, sticky=tk.W)
+    ttk.Label(content, text="{}".format(box.tk.call('tk', 'windowingsystem'))).grid(row=7, column=2, columnspan=3, sticky=tk.W)
 
     next_row = 8
     if any(utils.flatten_list(platform.java_ver())):
-        tk.Label(box, text='Java version:').grid(sticky=tk.E, columnspan=2, row=next_row, column=0)
-        tk.Label(box, text='{}'.format(platform.java_ver())).grid(row=next_row, columnspan=3, sticky=tk.W, column=2)
+        ttk.Label(content, text='Java version:').grid(sticky=tk.E, columnspan=2, row=next_row, column=0)
+        ttk.Label(content, text='{}'.format(platform.java_ver())).grid(row=next_row, columnspan=3, sticky=tk.W, column=2)
         next_row += 1
     if any(utils.flatten_list(platform.win32_ver())):
-        tk.Label(box, text='Windows version:').grid(sticky=tk.E, columnspan=2, row=next_row, column=0)
-        tk.Label(box, text='{}'.format(platform.win32_ver())).grid(columnspan=3, sticky=tk.W, row=next_row, column=2)
+        ttk.Label(content, text='Windows version:').grid(sticky=tk.E, columnspan=2, row=next_row, column=0)
+        ttk.Label(content, text='{}'.format(platform.win32_ver())).grid(columnspan=3, sticky=tk.W, row=next_row, column=2)
         next_row += 1
     if any(utils.flatten_list(platform.mac_ver())):
-        tk.Label(box, text='macOS version:').grid(sticky=tk.E, columnspan=2, row=next_row, column=0)
-        tk.Label(box, text='{}'.format(platform.mac_ver())).grid(columnspan=3, sticky=tk.W, row=next_row, column=2)
+        ttk.Label(content, text='macOS version:').grid(sticky=tk.E, columnspan=2, row=next_row, column=0)
+        ttk.Label(content, text='{}'.format(platform.mac_ver())).grid(columnspan=3, sticky=tk.W, row=next_row, column=2)
         next_row += 1
 
-    tk.Button(box, text="Got it", command=box.destroy).grid(sticky=tk.E, column=3, columnspan=2)
+    ttk.Button(content, text="Got it", command=box.destroy).grid(sticky=tk.E, column=3, columnspan=2)
+
+    content.columnconfigure(0, weight=1)
+    content.grid(row=0, column=0, sticky=(tk.W, tk.N, tk.E, tk.S))
     box.columnconfigure(0, weight=0)
     box.columnconfigure(1, weight=1)
     box.columnconfigure(2, weight=3)
@@ -248,9 +267,8 @@ def delete_video(which_database: mh.MetadataStore,
         del which_database[which_file]       # FIXME: offer to re-add if delete fails
         if not pref('delete_file_with_db_entry'):
             return
-        if pref('confirm_file_deletion'):
-            if not confirm_prompt("Do you also want to delete the file %s from disk ?" % which_file):
-                return
+        if (pref('confirm_file_deletion') and not confirm_prompt(f"Do you also want to delete the file {which_file} from disk ?")):
+            return
         which_file.unlink()
     finally:
         if not suppress_write:
@@ -258,11 +276,12 @@ def delete_video(which_database: mh.MetadataStore,
 
 
 def rename_video(old_name: Path,
-                 which_database: mh.MetadataStore) -> typing.Union[Path, bool]:
+                 which_database: mh.MetadataStore,
+                 parent_window: typing.Union[tk.Tk, tk.Toplevel]) -> typing.Union[Path, bool]:
     """Handle a "rename video" event.
     """
     new_name = filedialog.asksaveasfilename(title=f"Rename {old_name.name} to ...", initialfile=str(old_name.name),
-                                            initialdir=old_name.resolve().parent)
+                                            initialdir=old_name.resolve().parent, parent=parent_window)
     if new_name:
         which_database.rename_file(Path(old_name), Path(new_name))
         return Path(new_name)
@@ -443,14 +462,14 @@ def delete_tag(database: mh.MetadataStore,
 
 
 # Wrapper classes to make Tkinter controls have a consistent interface so they can be called abstractly.
-class WrappedCheckbutton(tk.Checkbutton):
+class WrappedCheckbutton(ttk.Checkbutton):
     """Wrapper for the TK Checkbutton class that automatically creates the necessary
     Tkinter variable to track its state and provides a .get() method to get that state.
     """
     def __init__(self, *pargs, **kwargs):
         assert 'variable' not in kwargs, "The WrappedCheckbutton constructor cannot take a VARIABLE parameter! Use a standard Tkinter Checkbutton if you want to do that."
         self.underlying_variable = tk.IntVar()
-        tk.Checkbutton.__init__(self, variable=self.underlying_variable, *pargs, **kwargs)
+        ttk.Checkbutton.__init__(self, variable=self.underlying_variable, *pargs, **kwargs)
 
     def _getval(self) -> bool:
         """Get the value of the widget. Annoyingly, Tkinter widgets don't all have a
@@ -489,7 +508,7 @@ class WrappedListbox(tk.Listbox):
         return self.get(self.curselection())
 
 
-class WrappedEntry(tk.Entry):
+class WrappedEntry(ttk.Entry):
     """Just a wrapper for an Entry field that presents a consistent interface for use
     with a DataGetter frame.
     """
@@ -518,7 +537,7 @@ class WrappedText(tk.Text):
         return self.get("1.0", tk.END)
 
 
-class WrappedLabel(tk.Label):
+class WrappedLabel(ttk.Label):
     """Just a wrapper for a Label widget that presents a consistent interface for use
     with a DataGetter frame.
     """
@@ -538,12 +557,12 @@ class TextBoxStreamRedirector(object):
     """Wraps a TKinter ScrolledText object to manage output from a function printing to
     stdout/stderr.
     """
-    def __init__(self, parent: typing.Optional[typing.Union[tk.Toplevel, tk.Frame]] = None):
+    def __init__(self, parent: typing.Optional[typing.Union[tk.Toplevel, ttk.Frame]] = None):
         self.text = None
         if parent:
             self.popupnow(parent)
 
-    def popupnow(self, parent: typing.Optional[typing.Union[tk.Toplevel, tk.Frame]] = None) -> None:
+    def popupnow(self, parent: typing.Optional[typing.Union[tk.Toplevel, ttk.Frame]] = None) -> None:
         if self.text:
             return
         self.text = ScrolledText(parent or tk.Toplevel())
@@ -745,7 +764,7 @@ def executable_file_validator(value: typing.Any) -> bool:
     return True
 
 
-class ShellQuotedParametersPane(tk.Frame):
+class ShellQuotedParametersPane(ttk.Frame):
     """A pane that contains a few widgets allowing the user to specify a series of
     string-type parameters in manner analogous to shell-quoting syntax. For
     instance, this is the ancestor of a pane allowing files to be tagged with space-
@@ -754,14 +773,14 @@ class ShellQuotedParametersPane(tk.Frame):
     label_text = ''  # These are overridden by subclasses
     note_text = ''
 
-    def __init__(self, parent: typing.Optional[typing.Union[tk.Frame, tk.Toplevel, tk.Tk]] = None,
+    def __init__(self, parent: typing.Optional[typing.Union[ttk.Frame, tk.Toplevel, tk.Tk]] = None,
                  suppress_label: bool = False,
                  suppress_note: bool = False, *pargs, **kwargs):
         """A Frame containing widgets that, together, prompt the user for the data needed.
            A PARENT Frame must be passed in, and a data_needed dictionary, which has the same
            structure as is documented in the helper function get_data_from_user(), below.
            """
-        tk.Frame.__init__(self, parent, *pargs, **kwargs)
+        ttk.Frame.__init__(self, parent, *pargs, **kwargs)
         self.make_widgets(suppress_label=suppress_label, suppress_note=suppress_note)
 
     def make_widgets(self, suppress_label: bool = False,
@@ -769,11 +788,11 @@ class ShellQuotedParametersPane(tk.Frame):
         """Sets up the frame.
         """
         if not suppress_label:
-            tk.Label(self, text=self.label_text).grid(row=0, column=0, sticky=tk.E)
-        self.params_field = tk.Entry(self, width=80)
+            ttk.Label(self, text=self.label_text).grid(row=0, column=0, sticky=tk.E)
+        self.params_field = WrappedEntry(self, width=80)
         self.params_field.grid(row=0, column=1, sticky=tk.W + tk.E)
         if not suppress_note:
-            the_note = tk.Label(self, text=self.note_text)
+            the_note = ttk.Label(self, text=self.note_text)
             the_note.config(font=pref('small-label-font'))
             the_note.grid(row=1, column=1, sticky=tk.W)
         self.columnconfigure(1, weight=1)
@@ -811,7 +830,7 @@ class FileTaggerPane(ShellQuotedParametersPane):
         self._set_params(tags)
 
 
-def fill_selected_file_path_button_factory(text_field: tk.Entry) -> typing.Callable:
+def fill_selected_file_path_button_factory(text_field: typing.Union[tk.Entry, ttk.Entry, WrappedEntry]) -> typing.Callable:
     """Factory function that produces a function to be used by a "Choose File" button
     in a DataGetter pane. The returned function, when called, will pop up a file
     opening dialog and, if a file is selected, fill its path in the TEXT_FIELD Entry
@@ -825,7 +844,7 @@ def fill_selected_file_path_button_factory(text_field: tk.Entry) -> typing.Calla
     return wrapped
 
 
-def fill_selected_directory_path_button_factory(text_field:tk.Entry) -> typing.Callable:
+def fill_selected_directory_path_button_factory(text_field: typing.Union[tk.Entry, ttk.Entry, WrappedEntry]) -> typing.Callable:
     """Factory function that produces a function to be used by a "Choose Directory"
     button in a DataGetter pane. The returned function, when called, will pop up a
     directory-selection dialog and, if a file is selected, fill its path in the
@@ -839,12 +858,12 @@ def fill_selected_directory_path_button_factory(text_field:tk.Entry) -> typing.C
     return wrapped
 
 
-class DataGetter(tk.Frame):
+class DataGetter(ttk.Frame):
     """A Frame full of widgets that make up a dialog box for getting information from
     the user. Needs to be put into a dialog window, of course; get_data_from_user(),
     below, does that and handles the resulting user actions.
     """
-    def __init__(self, parent: typing.Union[tk.Frame, tk.Toplevel, tk.Tk],
+    def __init__(self, parent: typing.Union[ttk.Frame, tk.Toplevel, tk.Tk],
                  data_needed: typing.Dict[str, typing.Any],
                  *pargs, **kwargs):
         """A Frame containing widgets that, together, prompt the user for the data_needed.
@@ -852,7 +871,7 @@ class DataGetter(tk.Frame):
         structure as is documented in the helper function get_data_from_user(), below.
         """
         assert data_needed, "No data requested from DataGetter.__init__()!"
-        tk.Frame.__init__(self, parent, *pargs, **kwargs)
+        ttk.Frame.__init__(self, parent, *pargs, **kwargs)
         self.data_needed = data_needed
         self.make_widgets()
 
@@ -870,27 +889,28 @@ class DataGetter(tk.Frame):
         when this happens.
         """
         canvas = tk.Canvas(self)        # Put it on a Canvas, in case we need to scroll it. Christ, we CAN'T scroll a FRAME! What monster would want to do that?
-        scroll = tk.Scrollbar(self, orient=tk.VERTICAL, command=canvas.yview)
+        scroll = ttk.Scrollbar(self, orient=tk.VERTICAL, command=canvas.yview)
         scroll.pack(side=tk.RIGHT, fill=tk.Y)
         canvas.pack(side=tk.LEFT, fill=tk.BOTH)
         canvas['yscrollcommand'] = scroll.set
-        grid = tk.Frame(canvas)
+        grid = ttk.Frame(canvas)
         grid.pack(side=tk.LEFT, fill=tk.BOTH)
+        focus_given = False
         for row_num, (name, constraints) in enumerate(self.data_needed.items()):
-            left_label = tk.Label(grid, text=(name.strip() + ": " if name.strip() else name.strip()))
-            left_label.grid(column=0, row=row_num, sticky=(tk.E, tk.N))
+            left_label = ttk.Label(grid, text=(name.strip() + ": " if name.strip() else name.strip()))
+            left_label.grid(column=0, row=row_num, sticky=(tk.E, tk.N, tk.S))
             if constraints['kind'] == 'text':
                 right_field = WrappedLabel(grid, text=constraints['initial'])
                 right_field.grid(column=1, row=row_num, sticky=tk.W, columnspan=2)
             elif constraints['kind'] == Path:
-                right_field = WrappedEntry(grid, relief=tk.SUNKEN, width=40)
+                right_field = WrappedEntry(grid, width=40)
                 right_field.grid(column=1, row=row_num, sticky=(tk.W, tk.E))
-                choose_file_button = tk.Button(grid, text="Choose ...", command=fill_selected_file_path_button_factory(right_field))
+                choose_file_button = ttk.Button(grid, text="Choose ...", command=fill_selected_file_path_button_factory(right_field))
                 choose_file_button.grid(column=2, row=row_num, sticky=(tk.W, tk.E))
             elif constraints['kind'] == 'pathdir':
-                right_field = WrappedEntry(grid, relief=tk.SUNKEN, width=40)
+                right_field = WrappedEntry(grid, width=40)
                 right_field.grid(column=1, row=row_num, sticky=(tk.W, tk.E))
-                choose_file_button = tk.Button(grid, text="Choose ...", command=fill_selected_directory_path_button_factory(right_field))
+                choose_file_button = ttk.Button(grid, text="Choose ...", command=fill_selected_directory_path_button_factory(right_field))
                 choose_file_button.grid(column=2, row=row_num, sticky=(tk.W, tk.E))
             elif constraints['kind'] == list:
                 assert ('validator' not in constraints) or (constraints['validator'] is None), f"Item {name} requested from DataGetter is a ListBox, but was passed a VALIDATOR function, which is not allowed!"
@@ -899,24 +919,36 @@ class DataGetter(tk.Frame):
                 right_field = WrappedListbox(grid, options=constraints['initial'], height=min(5, len(constraints['initial'])), selectbackground='Black', selectforeground='White', activestyle='none', exportselection=False)
                 right_field.grid(column=1, row=row_num, sticky=(tk.W, tk.E), columnspan=2)
             elif constraints['kind'] in (float, int):
-                right_field = WrappedEntry(grid, relief=tk.SUNKEN, width=16)
+                right_field = WrappedEntry(grid, width=16)
                 right_field.grid(column=1, row=row_num, sticky=tk.W, columnspan=2)
+                if not focus_given:
+                    right_field.focus_set()
+                    focus_given = True
             elif constraints['kind'] == str:
-                right_field = WrappedEntry(grid, relief=tk.SUNKEN, width=40)
+                right_field = WrappedEntry(grid, width=40)
                 if constraints['initial']:
                     right_field.insert(0, constraints['initial'])
                 right_field.grid(column=1, row=row_num, sticky=(tk.W, tk.E), columnspan=2)
+                if not focus_given:
+                    right_field.focus_set()
+                    focus_given = True
             elif constraints['kind'] == bool:
-                right_field = WrappedCheckbutton(grid, anchor=tk.W, relief=tk.SUNKEN)
+                right_field = WrappedCheckbutton(grid)
                 right_field.grid(column=1, row=row_num, sticky=tk.W, columnspan=2)
                 if constraints['initial']:
                     right_field._setval(True)
             elif constraints['kind'] == ProcessingParameterPane:
                 right_field = ProcessingParameterPane(grid)
                 right_field.grid(column=1, row=row_num, sticky=(tk.W, tk.E), columnspan=2)
+                if not focus_given:
+                    right_field.params_field.focus_set()
+                    focus_given = True
             elif constraints['kind'] == FileTaggerPane:
                 right_field = FileTaggerPane(grid, suppress_label=True)
                 right_field.grid(column=1, row=row_num, sticky=(tk.W, tk.E), columnspan=2)
+                if not focus_given:
+                    right_field.params_field.focus_set()
+                    focus_given = True
             else:
                 raise RuntimeError(f"make_widgets() was requested to get data of type {constraints['kind']} for field "
                                    f"{name}; no idea how to comply!")
@@ -1074,9 +1106,9 @@ def get_data_from_user(data_needed: typing.Dict[str, dict],
         data_form_window.destroy()
 
     data_form_window.title(window_title)
-    button_frame = tk.Frame(data_form_window)
-    tk.Button(button_frame, text="OK", command=handle_OK).pack(side=tk.RIGHT)
-    tk.Button(button_frame, text="Cancel", command=handle_cancel).pack(side=tk.RIGHT)
+    button_frame = ttk.Frame(data_form_window)
+    ttk.Button(button_frame, text="OK", command=handle_OK).pack(side=tk.RIGHT)
+    ttk.Button(button_frame, text="Cancel", command=handle_cancel).pack(side=tk.RIGHT)
     button_frame.grid(row=1, column=0, sticky=(tk.S, tk.E))
     data_form_window.data_input_frame = DataGetter(parent=data_form_window, data_needed=data_needed)
     data_form_window.data_input_frame.grid(row=0, column=0, sticky=(tk.S, tk.E, tk.W, tk.N))
@@ -1176,8 +1208,8 @@ def do_tag_files(which_files: typing.Iterable[Path],
     tags_window.title(window_title)
     tags_window.data_input_frame = FileTaggerPane(parent=tags_window)
     tags_window.data_input_frame.pack(expand=tk.YES, fill=tk.BOTH)
-    tk.Button(tags_window, text="OK", command=handle_OK).pack(side=tk.RIGHT)
-    tk.Button(tags_window, text="Cancel", command=handle_cancel).pack(side=tk.RIGHT)
+    ttk.Button(tags_window, text="OK", command=handle_OK).pack(side=tk.RIGHT)
+    ttk.Button(tags_window, text="Cancel", command=handle_cancel).pack(side=tk.RIGHT)
     tags_window.bind('<Escape>', lambda e: handle_cancel())
     tags_window.bind('<Return>', lambda e: handle_OK())
     tags_window.lift()
@@ -1205,9 +1237,9 @@ class ProcessingParameterPane(ShellQuotedParametersPane):
         self._set_params(params)
 
 
-class StatusBar(tk.Label):
+class StatusBar(ttk.Label):
     def __init__(self, parent, *pargs, **kwargs):
-        tk.Label.__init__(self, parent, *pargs, **kwargs, anchor='w', relief=tk.SUNKEN)
+        ttk.Label.__init__(self, parent, *pargs, **kwargs, anchor='w', relief=tk.SUNKEN)
         self.config(font=pref('statusbar-font'))
         self.receptive = True
         self.message_queue = collections.deque(['no file open'])
@@ -1260,11 +1292,11 @@ class ScrolledCanvas(tk.Canvas):
     Lutz's example in *Programming Python*, 4th ed., ch. 11, p. 723ff.
     """
 
-    def __init__(self, container: tk.Frame, *pargs, **kwargs):
+    def __init__(self, container: ttk.Frame, *pargs, **kwargs):
         tk.Canvas.__init__(self, master=container, *pargs, **kwargs)
         self.config(borderwidth=0)
-        self.vbar = tk.Scrollbar(container)
-        self.hbar = tk.Scrollbar(container, orient='horizontal')
+        self.vbar = ttk.Scrollbar(container)
+        self.hbar = ttk.Scrollbar(container, orient='horizontal')
         self.vbar.pack(side=tk.RIGHT, fill=tk.Y)
         self.hbar.pack(side=tk.BOTTOM, fill=tk.X)
         self.pack(side=tk.TOP, fill=tk.BOTH, expand=tk.YES)
@@ -1282,7 +1314,7 @@ class GraphicDisplayWindow(tk.Toplevel):
     pp. 724ff.
     """
 
-    def __init__(self, parent: typing.Union[tk.Frame, None],
+    def __init__(self, parent: typing.Union[ttk.Frame, None],
                  image_location: typing.Union[Path, str],
                  title: str,
                  forcesize: typing.Tuple[int, int] = (),
@@ -1402,7 +1434,7 @@ class GraphicDisplayWindow(tk.Toplevel):
     def png_export(self) -> None:
         """Export the visualization as a PNG file.
         """
-        filename = tk.filedialog.asksaveasfilename()
+        filename = tk.filedialog.asksaveasfilename(parent=self)
         if filename:
             Path(filename).write_bytes(self.image_location.read_bytes())
 

@@ -185,7 +185,7 @@ def call_plugin(main_window: 'MainWindow',
     #FXIME: we should allow the user to say "Always" to "Allow write access?".
     """
     if plugin.needs_write_access:
-        if not gu.confirm_prompt(f"The plug-in {plugin_name} wants write access to the database. Allow?"):
+        if not gu.ask_yes_or_no(f"The plug-in {plugin_name} wants write access to the database. Allow?", title="Allow write access?"):
             return
         data = main_window.displayed_database
     else:

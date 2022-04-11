@@ -752,7 +752,7 @@ class MetadataStore(MutableMapping):
 
         vid_exts, aud_exts = pref('known_video_types'), pref('known_audio_types')
         for i, p in enumerate(l):
-            if (((i + 1) % 1000 == 0) and ((i + 1) > 0)) or (i >= (len(l) - 3)):
+            if (((i + 1) % 100 == 0) and ((i + 1) > 0)) or (i >= (len(l) - 3)):
                 if not suppress_write:
                     self.write_data()
                 print('populating metadata for file %d of %d' % (1 + i, len(l)))
@@ -911,11 +911,12 @@ class MetadataStore(MutableMapping):
         track_video, track_audio, track_other = self.settings['include video'], self.settings['include audio'], self.settings['include others']
         for p in cleaned_paths:
             self.populate_all_data(p, track_video, track_audio, track_other, recurse=True,
-                                   exclude_dirs=[Path(d) for d in self.settings['skipped_dirs']], suppress_write=False)
+                                   exclude_dirs=[Path(d) for d in self.settings['skipped_dirs']], suppress_write=True)
 
         # Finally, ensure that nothing in the database is in a directory we're supposed to skip scanning.
         self._clean_ignored_files()
         print("Scanned %d top-level directories and their subdirectories, and added %d files!" % (len(cleaned_paths), len(self)-oldlen))
+        self.write_data()
 
     def prune_missing_files(self):
         """Goes through all the files tracked in self.mapping, removing entries for files that

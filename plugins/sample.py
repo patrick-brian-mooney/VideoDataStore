@@ -30,7 +30,7 @@ class SamplePlugin(plugins.BasePlugin):
         return list()
 
 
-__PLUGIN_CLASS__ = SamplePlugin     # This variable must be defined and must point to the plugin class.
+__PLUGIN_CLASS__ = SamplePlugin     # This variable must be defined and must refer to the plugin class.
 
 
 if __name__ == "__main__":
