@@ -9,10 +9,8 @@ import plugins
 
 pyximport.install()           # FIXME! decide whether we actually want to do this
 
-import collections
 import datetime
 import io
-import json
 import os
 from pathlib import Path
 import pprint
@@ -20,7 +18,7 @@ import shlex
 import shutil
 import subprocess
 import sys
-import threading
+import time
 import typing
 
 import tkinter as tk
@@ -466,6 +464,13 @@ class MultiFileTaggingWindow(tk.Toplevel):
         menu_resize.add_command(label="Add raw FFmpeg parameters ...", command=self.schedule_raw_ffmpeg_params)
 
         schedule_menu.add_command(label="Change aspect ratio ...", command=self.schedule_aspect_ratio_change)
+
+        schedule_menu.add_separator()
+        schedule_menu.add_command(label="Cut beginning of video ...", command=self.schedule_beginning_cut)
+        schedule_menu.add_command(label="Cut end of video ...", command=self.schedule_end_cut)
+
+        schedule_menu.add_separator()
+        schedule_menu.add_command(label="Trim video frame size ...", command=self.schedule_frame_trim)
         base_menu.add_cascade(label="Schedule processing", menu=schedule_menu)
 
     @gu.trap_and_report_errors
@@ -511,6 +516,22 @@ class MultiFileTaggingWindow(tk.Toplevel):
         """Convenience wrapper for top-level function near beginning of this module.
         """
         gu.schedule_aspect_ratio_change(self.database_to_modify, [self.current_file])
+
+    @gu.trap_and_report_errors
+    def schedule_beginning_cut(self) -> None:
+        """A convenience wrapper for the friendly version in gui_utils.
+        """
+        gu.schedule_beginning_cut(self.database_to_modify, [self.current_file])
+
+    def schedule_end_cut(self) -> None:
+        """A convenience wrapper for the friendly version in gui_utils.
+        """
+        gu.schedule_end_cut(self.database_to_modify, [self.current_file])
+
+    def schedule_frame_trim(self) -> None:
+        """A convenience wrapper for the friendly version in gui_utils.
+        """
+        gu.schedule_frame_trim(self.database_to_modify, [self.current_file])
 
     @gu.trap_and_report_errors
     def do_rename(self) -> None:
@@ -579,7 +600,7 @@ class MultiFileTaggingWindow(tk.Toplevel):
                 self.database_to_modify[self.current_file]['tags'] = self._extract_tags()
                 if self.current_file in self.files_to_tag:
                     self.files_to_tag.remove(self.current_file)
-                self.database_to_modify[self.current_file]['incrementally_tagged'] = datetime.datetime.now()
+                self.database_to_modify[self.current_file]['incrementally_tagged'] = datetime.datetime.now().isoformat(' ')
                 self.num_already_tagged_files += 1
                 if 'incremental_temp_skip' in self.database_to_modify[self.current_file]:
                     del self.database_to_modify[self.current_file]['incremental_temp_skip']
@@ -635,7 +656,7 @@ class MultiFileTaggingWindow(tk.Toplevel):
             if skipped_file in self.files_to_tag:
                 self.files_to_tag.remove(skipped_file)
             self.files_to_skip.append(skipped_file)
-            self.database_to_modify[skipped_file]['incremental_temp_skip'] = datetime.datetime.now()
+            self.database_to_modify[skipped_file]['incremental_temp_skip'] = datetime.datetime.now().isoformat(' ')
         self.current_file = None
         self.display_next_file()
 
@@ -998,6 +1019,21 @@ class MainTreeview(FlexibleTreeview):
         """
         gu.schedule_aspect_ratio_change(self._root().displayed_database, self.master.master.master.yield_current_selection())
 
+    def schedule_beginning_cut(self) -> None:
+        """A convenience wrapper for the friendly version in gui_utils.
+        """
+        gu.schedule_beginning_cut(self._root().displayed_database, self.master.master.master.yield_current_selection())
+
+    def schedule_end_cut(self) -> None:
+        """A convenience wrapper for the friendly version in gui_utils.
+        """
+        gu.schedule_end_cut(self._root().displayed_database, self.master.master.master.yield_current_selection())
+
+    def schedule_frame_trim(self) -> None:
+        """A convenience wrapper for the friendly version in gui_utils.
+        """
+        gu.schedule_frame_trim(self._root().displayed_database, self.master.master.master.yield_current_selection())
+
     @gu.trap_and_report_errors
     def schedule_video_rotation(self, how_much: int) -> None:
         """Schedule a video rotation by HOW_MUCH degrees, with the same meaning and
@@ -1125,10 +1161,16 @@ class MainTreeview(FlexibleTreeview):
         menu_resize.add_separator()
         menu_resize.add_command(label="Flip horizontally", command=lambda: self.schedule_video_flip(horizontal=True, vertical=False))
         menu_resize.add_command(label="Flip vertically", command=lambda: self.schedule_video_flip(horizontal=False, vertical=True))
-        self.column_body_popup.add_separator()
 
         menu_schedule.add_separator()
         menu_schedule.add_command(label="Change aspect ratio ...", command=self.schedule_aspect_ratio_change)
+
+        menu_schedule.add_separator()
+        menu_schedule.add_command(label="Cut beginning of video ...", command=self.schedule_beginning_cut)
+        menu_schedule.add_command(label="Cut end of video ...", command=self.schedule_end_cut)
+
+        menu_schedule.add_separator()
+        menu_schedule.add_command(label="Trim video frame size ...", command=self.schedule_frame_trim)
 
         menu_schedule.add_separator()
         menu_schedule.add_command(label="Add raw FFmpeg parameters ...", command=self.schedule_raw_ffmpeg_params)
@@ -1151,11 +1193,11 @@ class MainTreeview(FlexibleTreeview):
         """Override the superclass's method: we inherit, then update the status bar after
         filtering is done.
         """
-        if not self.master.master.master.displayed_database:        # If we're not yet displaying a database, nothing needs to be filtered.
+        if not self._root().displayed_database:        # If we're not yet displaying a database, nothing needs to be filtered.
             return
         FlexibleTreeview.filter(self, filter_proc)
 
-        s, p = len(self.get_children()), len(self.master.master.master.displayed_database)
+        s, p = len(self.get_children()), len(self._root().displayed_database)
         if s < p:
             self._root().set_window_status(f"Showing {s} of {p} media in this database", True, False)
         else:
@@ -1170,7 +1212,7 @@ class VideoFilter(ttk.Frame):
                  *pargs, **kwargs):
         ttk.Frame.__init__(self, parent, *pargs, **kwargs)
         # self.config(background="#eee")        # FIXME!
-        self.config()
+        self.last_keystroke = None      # Or a float from time.monotonic()
         self.make_widgets()
 
     def _list_filter(self, what_filter: str, id: str) -> bool:
@@ -1193,29 +1235,37 @@ class VideoFilter(ttk.Frame):
                 return False
         return True
 
-    def handle_entry_change(self, event: tk.Event) -> None:
-        """Handle the keystroke event inside the VideoFilter's entry field by displaying
-        a newly filtered list of videos.
+    def handle_entry_change(self, event: typing.Optional[tk.Event] = None) -> None:
+        """Handle a change to the content of the filter
         """
-        # First: avoid re-filtering a full list to full based on an empty filter.
-        scroller = self.master.master.video_list.scroller.the_list
+        # First: if it last keystroke wasn't long ago enough, don't filter: there are other filtration events scheduled
+        if time.monotonic() < (self.last_keystroke + (pref('filter-delay')/1000)):
+            return
+
+        # Next: avoid re-filtering a full list to full based on an empty filter.
+        scroller = self._root().video_list.scroller.the_list
         if not self.entry_text.get().strip():   # if the text field is empty ...
             if not scroller.filtered:           # and the list of entries that have been filtered out is also empty ...
                 return                          # we need not do anything.
 
-        try:
-            old_sel = scroller.selection()
-        except (IndexError,):
-            old_sel = None
+        old_sel = scroller.selection() or None
 
         if self.entry_text.get().strip():
             scroller.filter(filter_proc=lambda item: self._list_filter(self.entry_text.get().strip(), item))
         else:
             scroller.filter(None)
 
-        if old_sel and (old_sel in scroller.get_children()):
+        if old_sel and (old_sel in scroller.get_children()):            # FIXME: should be: if there's an intersection, not if they're identical
             scroller.selection_set(old_sel)
             scroller.see(old_sel)
+
+    def respond_to_entry_change(self, event: tk.Event) -> None:
+        """Handle a keystroke event inside the filter bar. We do this by (a) letting
+        existing keybindings put the letter into the box, and (b) scheduling a filter
+        event (based on timing specified in the preferences) for the future.
+        """
+        self.last_keystroke = time.monotonic()
+        self.after(5 + pref('filter-delay'), self.handle_entry_change)
 
     def clear_filter(self, event: tk.Event) -> None:
         """Handle events (e.g., the Esc key) that clear the quick filter list by clearing
@@ -1229,8 +1279,8 @@ class VideoFilter(ttk.Frame):
         self.filter_label.pack(side=tk.LEFT, expand=tk.NO)
         self.entry_text = gu.WrappedEntry(self)
         self.entry_text.pack(side=tk.RIGHT, expand=tk.YES, fill=tk.X)
-        self.entry_text.bind('<Key>', func=lambda e: self.after(500, self.handle_entry_change, e))
-        self.entry_text.bind('<Escape>', func=lambda e: self.after(500, self.clear_filter, e))
+        self.entry_text.bind('<Key>', func=lambda e: self.respond_to_entry_change(e))
+        self.entry_text.bind('<Escape>', func=lambda e: self.after(pref('filter-delay'), self.clear_filter, e))
         self.pack(side=tk.TOP, expand=tk.NO, fill=tk.X)
 
 
@@ -1556,50 +1606,6 @@ class DatabaseInfoWindow(tk.Toplevel):
         self.do_close()
 
 
-class TaskScheduler(object):
-    """An object that schedules tasks in a queue and periodically executes them. It
-    executes the tasks from whichever thread launches it, of course, and its primary
-    purpose is to be started from the main Tkinter thread and allow non-time-
-    critical tasks to be scheduled for execution from the main TKinter thread. That
-    is, this object allows Tkinter actions to be scheduled from outside of the main
-    thread.
-
-    It uses the Tkinter .after() method to execute at most a few actions per second,
-    and only during idle time, so it's not suitable for actions that need to happen
-    very soon. Still, actions that it executes should be quick.
-    """
-    def __init__(self, parent: 'MainWindow'):
-        self.parent_window = parent
-        self.to_execute = collections.deque()
-        self.mutex = threading.Lock()
-        self.parent_window.after(1, self.execute_one)       # schedule our first run as immediately as possible.
-
-    def queue_task(self, task: typing.Callable, *pargs, **kwargs) -> None:
-        """Adds TASK, a callable function, to the to_execute queue, along with its
-        positional and keyword arguments.
-
-        JSON encoding is done by the _write method because it is relatively slow, and
-        doing this in the background helps to keep the process responsive when dealing
-        with large files.
-        """
-        with self.mutex:
-            self.to_execute.append({'task': task, 'pargs': pargs, 'kwargs': kwargs})
-
-    def execute_one(self) -> None:
-        """Pops a task off of the queue and executes it, if there the queue holds a
-        waiting task. Executes only one task from the queue, no matter how many are
-        waiting to be executed. Schedules itself to run again in a few hundred
-        milliseconds.
-        """
-        if len(self.to_execute) == 0:
-            self.parent_window.after(200, self.execute_one)
-            return
-        with self.mutex:
-            data = self.to_execute.popleft()
-            data['task'](*data['pargs'], **data['kwargs'])
-            self.parent_window.after(100, self.execute_one)
-
-
 class MainWindow(tk.Tk):
     """A top-level window that displays a MetadataStore object.
     """
@@ -1622,7 +1628,8 @@ class MainWindow(tk.Tk):
         self.video_list.scroller.the_list.bind("<Delete>", lambda *e: self.video_list.do_delete())
         self.video_list.pack(side=tk.BOTTOM, expand=tk.YES, fill=tk.BOTH)
         self.protocol("WM_DELETE_WINDOW", self.quit)
-        self.scheduler = TaskScheduler(self)
+        self.scheduler = gu.TaskScheduler(self)
+        self.batch_processing_thread = None
         if database_to_display:
             self._load_file(database_to_display)
 
@@ -1752,6 +1759,12 @@ class MainWindow(tk.Tk):
         if self.dirty and not self.confirm_close():
             return
         self.update_GUI_prefs()
+        try:
+            if self.batch_processing_thread:
+                self.set_window_status("Waiting for batch processing to finish ...", immediate=True)
+                self.batch_processing_thread.join()
+        except (AttributeError,):
+            pass
         try:
             self.set_window_status("Waiting for save to finish ...", immediate=True)
             self.displayed_database.writer.join()
@@ -2263,12 +2276,11 @@ class MainWindow(tk.Tk):
 
     @gu.only_if_DB_loaded
     @gu.trap_and_report_errors
-    @gu.TextBoxRedirector
     def do_process_videos(self) -> None:
         """Go ahead and start the video-processing process.
         """
-        self.displayed_database.process_videos()
-        self.set_window_status("All videos processed!", True, False)
+        self.set_window_status("Processing queued videos ...", True, False)
+        mh.process_videos_in_separate_thread(self)
         self.rebuild_list()
         self.status_bar.queue_default_text()
 
@@ -2290,6 +2302,7 @@ class MainWindow(tk.Tk):
         """Go ahead and prune files that have disappeared from the database. Also remove
         files in the database that are beneath any ignore directories.
         """
+        self.set_window_status("Pruning missing files from database ...", True, False)
         oldlen = len(self.displayed_database)
         self.displayed_database.prune_missing_files()
         self.rebuild_list()
@@ -2543,6 +2556,7 @@ class MainWindow(tk.Tk):
         """
         file_to_save = filedialog.asksaveasfilename(parent=self)
         if file_to_save:
+            self.set_window_status(f"Exporting database to {file_to_save}.", True, False)
             self.displayed_database.export_metadata(Path(file_to_save))
             self.set_window_status(f"Exported database to {file_to_save}.", True, True)
 

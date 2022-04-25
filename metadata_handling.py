@@ -26,8 +26,9 @@ from collections.abc import MutableMapping
 from pathlib import Path
 from tkinter import *
 
-import utils
 import ffmpeg_utils as fu
+import gui_utils as gu
+import utils
 from utils import pref      # used often enough to benefit from a shorter synonym.
 
 
@@ -35,6 +36,396 @@ class StopProcessingThisFile(Exception):
     """Raise this to stop processing on the current video during the current run.
     """
     pass
+
+
+def _handle_processing_error(which_db: 'MetadataStore',
+                             which_file: Path,
+                             ffmpeg_output: str) -> None:
+    """If processing with ffmpeg results in an error, try to adjust the ffmpeg
+    parameters for the next run so that the error does not occur again then.
+
+    #FIXME! Much of this could be re-written more elegantly and robustly in terms
+    of the accessor functions above.
+    """
+    assert isinstance(which_file, Path)
+    which_db._ensure_next_processing(which_file)
+    handled = False
+    low_output = ffmpeg_output.lower()
+    print('Attempting to adjust parameters to try to prevent errors for this file on next processing run ...')
+
+    if "too many packets buffered for output stream" in low_output:
+        # If ffmpeg can't detect the input format, the
+        if '-max_muxing_queue_size' in which_db[which_file]['next_processing']:
+            loc = which_db[which_file]['next_processing'].index('-max_muxing_queue_size')
+            next_size = 2 * int(which_db[which_file]['next_processing'][loc + 1])
+            print('   ... adjusted -max_muxing_queue_size to %s' % next_size)
+            which_db[which_file]['next_processing'][loc + 1] = str(next_size)
+        else:
+            which_db[which_file]['next_processing'].extend(['-max_muxing_queue_size', '1024'])
+            print('   ... specified -max_muxing_queue_size of 1024')
+        handled = True
+
+    if "opus in mp4 support is experimental" in low_output or "could not find tag for codec wmav2 in stream" in low_output or \
+            "could not find tag for codec pcm_s16le in stream" in low_output or \
+            "not find tag for codec wmav2 in stream" in low_output or \
+            "could not find tag for codec wmapro in stream" in low_output or \
+            "could not find tag for codec pcm_mulaw in stream" in low_output:
+        which_db[which_file]['next_processing'].extend(['-acodec', pref('default_audio_codec'), '-q:a', '2'])
+        which_db.validate_codec_specs(which_file)       # Remove any duplicate -acodec specifiers.
+        print('   ... specified -acodec ' + pref('default_audio_codec') + ' and a quality option!')
+        handled = True
+
+    if ('could not find tag for codec flv1 in stream' in low_output) or \
+            ('could not find tag for codec vp6f in stream' in low_output) or \
+            ('could not find tag for codec wmv3 in stream' in low_output) or \
+            (("unable to find a suitable output format for 'copy'" in low_output) and ('flv1' in low_output)):
+        which_db[which_file]['next_processing'].extend(['-vcodec', pref('default_video_codec')])
+        which_db.validate_codec_specs(which_file)       # Remove any duplicate -vcodec specifiers
+        print('   ... specified -vcodec ' + pref('default_video_codec'))
+        handled = True
+
+    if ('height not divisible by' in low_output):
+        # FIXME: we need to deal with -vf options more generally, including by splitting on commas.
+        # Currently, we assume that -vf is followed only by a single option.
+        print("   ... explicitly specifying allowable height and width!")
+        if '-vf' in which_db[which_file]['next_processing']:
+            last_index, removals = None, list()
+            for i in range(which_db[which_file]['next_processing'].count('-vf')):
+                index = which_db[which_file]['next_processing'].index('-vf', last_index + 1 if isinstance(last_index, int) else 0)
+                if index < len(which_db[which_file]['next_processing']):
+                    last_index = index
+                    if which_db[which_file]['next_processing'][index + 1].startswith('scale='):
+                        removals.extend([index, index+1])
+                        new_width, new_height = [int(dim) for dim in which_db[which_file]['next_processing'][index + 1][6:].split(':')]
+                    elif which_db[which_file]['next_processing'][index + 1].startswith('-'):
+                        removals.append(index)
+                else:       # If -vf is the last option and has no parameters, mark it for removal.
+                    removals.append(index)
+            if removals:
+                new_opts = list()
+                for i, opt in enumerate(which_db[which_file]['next_processing']):
+                    if i not in removals:
+                        new_opts.append(opt)
+                which_db[which_file]['next_processing'] = new_opts
+        else:
+            new_width = which_db[which_file]['movie_metadata']['frame width']
+            new_height = which_db[which_file]['movie_metadata']['frame height']
+        which_db.schedule_video_resize(which_file, new_width=new_width, new_height=new_height)
+        handled = True
+
+    if ("muxing mp3 at 11025hz is not standard" in low_output) or ("could not find tag for codec nellymoser in stream" in low_output) or \
+            ('could not find tag for codec adpcm_swf in stream' in low_output):
+        print("   ... specifying -acodec " + pref('default_audio_codec'))
+        which_db[which_file]['next_processing'].extend(['-acodec', pref('default_audio_codec')])
+        which_db.validate_codec_specs(which_file)   # Remove any duplicate -acodec specifiers
+        handled = True
+
+    if "unable to find a suitable output format format" in low_output:
+        print("   ... abandoning attempt to process file!")
+        which_db[which_file]['next_processing'] = list()
+        handled = True
+
+    if not handled:
+        print("   ... no strategy for handling this problem, sorry!")
+
+
+def _report_ffmpeg_error(which_db: 'MetadataStore',
+                         ffmpeg_output: str,
+                         return_code: int,
+                         which_file: Path,
+                         outfile: Path) -> None:
+    """When ffmpeg reports an error, pass the report on to the user, along with an
+    explanation of what it means for processing.
+    """
+    assert isinstance(which_file, Path)
+    assert isinstance(outfile, Path)
+    print("ERROR! -- reported by ffmpeg with return code %d" % return_code)
+    print("Command output:\n" + ffmpeg_output)
+    _handle_processing_error(which_db=which_db, which_file=which_file, ffmpeg_output=ffmpeg_output)
+    if outfile.exists() and outfile.is_file():
+        outfile.unlink()
+    print()
+    time.sleep(0.1)
+    raise StopProcessingThisFile
+
+
+def _simple_video_process(which_db: 'MetadataStore',
+                          which_file: Path,
+                          initial_arguments: typing.List[str],
+                          outfile: Path) -> bool:
+    """Attempts a 'simple' video processing: just attempts to run the file through with
+    -crf 23 (or whatever the current value of single_CRF_value is). If this is
+    "good enough", replaces the file and returns True; otherwise, deletes the
+    intermediate file and returns False.
+
+    What "good enough" means is largely controlled by the constant
+    MAX_POSTCOMP_SIZE_RATIO.
+    """
+    assert isinstance(which_file, Path)
+    assert isinstance(outfile, Path)
+    metadata_location = which_db.file_location.parent if which_db.file_location else Path.cwd()
+    arguments, successful = initial_arguments[:], False
+
+    if not fu.is_only_copying_video(arguments):
+        arguments = fu.set_argument_parameter(arguments, '-crf', str(pref('single_CRF_value')))
+        print("\nPROCESSING: re-encoding %s at constant rate factor %s" % (which_file.absolute().relative_to(metadata_location), pref('single_CRF_value')))
+    else:
+        print("\nPROCESSING: copying data from %s to new container" % which_file.absolute().relative_to(metadata_location))
+    arguments.append(str(outfile))
+
+    completed_process = subprocess.run(arguments, stderr=subprocess.STDOUT, stdout=subprocess.PIPE, universal_newlines=True)
+    if completed_process.returncode:
+        _report_ffmpeg_error(which_db, ffmpeg_output=completed_process.stdout, return_code=completed_process.returncode, which_file=which_file, outfile=outfile)
+    if not (outfile.exists() and outfile.is_file()):    # Seems unlikely if we made it this far, but check anyway.
+        print("ERROR! Unable to create file.")
+        if outfile.exists():
+            outfile.unlink()
+        return False
+
+    # Check for, and handle, success
+    # First, are we just re-containerizing? If we are, we're not concerned about file size.
+    if fu.is_only_copying(initial_arguments):
+        which_db[which_file]['next_processing'] = [][:]
+        successful = True
+
+    # If we've decreased the size enough, or we're just copying video (or re-containerizing Flash video) and we
+    # haven't increased the file size, declare success, remove processing instructions from the cache, and flag the
+    # file as 'recompressed'.
+    elif (outfile.stat().st_size <= (pref('max_postcomp_size_ratio') * which_db[which_file]['file_metadata']['st_size'])):
+        which_db[which_file]['next_processing'] = [][:]
+        successful = True
+        if not fu.is_only_copying_video(arguments):
+            which_db[which_file]['recompressed'] = True
+    if successful:
+        try:
+            st_data = which_file.stat()
+            outfile.replace(which_file)
+            os.utime(which_file, (st_data.st_atime, which_db[which_file]['original_mdate']))
+            _ = which_db.get_filesystem_metadata(which_file), which_db.get_movie_metadata(which_file)   # Force metadata update.
+        except (OSError,):
+            pass
+    else:
+        if (outfile.exists()) and (outfile.is_file()):
+            outfile.unlink()
+    return successful
+
+
+def _two_pass_video_process(which_db: 'MetadataStore',
+                            which_file: Path,
+                            initial_arguments: typing.List[str],
+                            outfile: Path) -> bool:
+    """Engages in two-pass video processing to hit a target bitrate. Returns True and
+    swaps in the new file if it is successful; returns False and deletes any
+    intermediate file if it is unable to process the file for some reason.
+    """
+    assert isinstance(which_file, Path)
+    assert isinstance(outfile, Path)
+    metadata_location = which_db.file_location.parent if which_db.file_location else Path.cwd()
+    assert outfile.suffix.lower().strip() == '.mp4'  # Currently, this assumption is baked in below. #FIXME
+
+    try:
+        bitrate = utils.kush_gauge(which_db[which_file]['movie_metadata']['frame width'], which_db[which_file]['movie_metadata']['frame height'])     #FIXME: what if resizing?
+
+        print("PROCESSING: first pass: %s at bitrate %s" % (which_file.absolute().relative_to(metadata_location.parent), bitrate))
+        first_pass = initial_arguments + ["-c:v", pref('default_video_codec'), "-b:v", str(bitrate), "-pass", "1", "-an", "-f", "mp4", "/dev/null"]
+
+        completed_process = subprocess.run(first_pass, stderr=subprocess.STDOUT, stdout=subprocess.PIPE, universal_newlines=True)
+        if completed_process.returncode:
+            _report_ffmpeg_error(which_db, ffmpeg_output=completed_process.stdout, return_code=completed_process.returncode, which_file=which_file, outfile=outfile)
+
+        print("PROCESSING: second pass: %s at bitrate %s" % (which_file.absolute().relative_to(metadata_location.parent), bitrate))
+        second_pass = initial_arguments + ["-c:v", pref('default_video_codec'), "-b:v", str(bitrate), "-pass", "2", str(outfile)]
+        completed_process = subprocess.run(second_pass, stderr=subprocess.STDOUT, stdout=subprocess.PIPE, universal_newlines=True)
+        if completed_process.returncode:
+            _report_ffmpeg_error(which_db, ffmpeg_output=completed_process.stdout, return_code=completed_process.returncode, which_file=which_file, outfile=outfile)
+        if not (outfile.exists() and outfile.is_file()):  # Seems unlikely if we made it this far, but check anyway.
+            print("ERROR! Unable to create file.")
+            if outfile.exists():
+                outfile.unlink()
+            return False
+
+        # If we get this far, we've been successful at re-encoding the video, even if we don't keep the new version.
+        which_db[which_file]['next_processing'] = [][:]
+        try:
+            # Even if the video is larger, treat it as if it had been recompressed to prevent future attempts.
+            vcodec_index = initial_arguments.index('-vcodec')
+            if initial_arguments[1 + vcodec_index].lower().strip() != 'copy':
+                which_db[which_file]['recompressed'] = True
+        except (ValueError, IndexError, KeyError):
+            pass
+        try:
+            if os.path.getsize(outfile) >= os.path.getsize(which_file):
+                # If, despite everything, we've produced a larger (or same-but-recompressed) file, delete it and signal failure.
+                outfile.unlink()
+                print("ERROR! Recompressed file does not save any space! Keeping original ...")
+                return False
+
+            st_data = which_file.stat()
+            outfile.replace(which_file)
+            os.utime(which_file, (st_data.st_atime, which_db[which_file]['original_mdate']))
+            _ = which_db.get_filesystem_metadata(which_file), which_db.get_movie_metadata(which_file)   # Force metadata update.
+
+            # OK, clean up the two-pass logfiles
+            for f in (list(Path(os.getcwd()).rglob('ffmpeg2pass*.log')) + list(Path(os.getcwd()).rglob('ffmpeg2pass*log.temp')) + list(Path(os.getcwd()).rglob('ffmpeg2*log.mbtree'))):
+                try:
+                    os.unlink(f)
+                except (OSError,):
+                    print("Warning! unable to delete the log file: %s" % f)
+        except (OSError,):
+            pass
+        return True
+
+    except Exception as errrr:
+        print("Unable to process! The system said: %s" % errrr)
+        try:
+            if outfile.exists():
+                outfile.unlink()
+        except Exception:
+            pass
+        return False
+
+
+def process_video(which_db: 'MetadataStore',
+                  which_file: Path,
+                  suppress_write: bool=False) -> bool:
+    """Process a single video, using the parameters in the 'next_processing' field
+    of the stored metadata for the video. If processing is successful, empty the
+    'next_processing' list. If video was recompressed, set the 'recompressed' flag
+    in the metadata for the movie.
+
+    Unless SUPPRESS_WRITE is True, write out the changed metadata store to disk.
+
+    Returns True if the file was successfully processed, or False if something
+    prevented the video from being processed successfully.
+    """
+    assert isinstance(which_file, Path)
+    if which_file not in which_db:
+        print("ERROR: No stored metadata for %s!" % shlex.quote(str(which_file)))
+        return False
+    if 'next_processing' not in which_db[which_file]:
+        print("ERROR: no processing scheduled for %s!" % shlex.quote(str(which_file)))
+        return False
+    if not (which_file.exists() and which_file.is_file()):
+        print("ERROR: %s has disappeared from disk" % which_file)
+        del which_db[which_file]
+        return False
+
+    old_size = os.path.getsize(which_file)
+    success = False
+    try:
+        outfile = utils.clean_name(which_file.parent / (which_file.stem + '-processed' + which_file.suffix))
+        if (outfile.suffix.lower() != '.mp4'):      # FIXME! Currently, this assumption is baked into other code.
+            outfile = outfile.with_suffix('.mp4')
+        if pref('nice_loc') and pref('nice_value'):
+            initial_arguments = [pref('nice_loc'), '-n', str(pref('nice_value'))]
+        else:
+            initial_arguments = list()
+        initial_arguments.extend([pref('ffmpeg_loc'), '-y', '-threads', str(pref('num_ffmpeg_threads')), "-i", str(which_file)] + which_db[which_file]['next_processing'])
+
+        # Code that's about to be called makes a lot of assumptions that -acodec and -vcodec are only specified
+        # once. First, check to make sure that's true, then check to make sure they're specified at all.
+        initial_arguments = fu.validate_codec_specs(initial_arguments)
+        if '-vcodec' not in initial_arguments:
+            if '-vf' in initial_arguments:                              # FIXME: this detection is fragile!
+                initial_arguments.extend(['-vcodec', pref('default_video_codec')])
+            else:
+                initial_arguments.extend(['-vcodec', 'copy'])
+        if ('-acodec' not in initial_arguments):
+            if ('-ab' in initial_arguments) or ('-af' in initial_arguments):    # FIXME! this detection is fragile!
+                initial_arguments.extend(['-acodec', pref('default_audio_codec')])
+            else:
+                initial_arguments.extend(['-acodec', 'copy'])
+        if not fu.is_only_copying_video(initial_arguments):
+            if '-preset' not in initial_arguments:
+                initial_arguments.extend(["-preset", pref('ffmpeg_preset')])
+        if _simple_video_process(which_db, which_file, initial_arguments, outfile):
+            new_size = os.path.getsize(which_file)      # OUTFILE has already been removed-by-renaming at this point.
+            print("Re-encoding saved %d bytes, or %.3f%%\n" % ((old_size - new_size), 100 *  ((old_size - new_size) / old_size)))
+            success = True
+            return True
+        elif _two_pass_video_process(which_db, which_file, initial_arguments, outfile):
+            new_size = os.path.getsize(which_file)
+            print("Re-encoding saved %d bytes, or %.3f%%\n" % ((old_size - new_size), (100 * (old_size - new_size) / old_size)))
+            success = True
+            return True
+        else:
+            return False
+
+    except StopProcessingThisFile:  # Silently stop processing this video and return False. Any errors are assumed
+        return False                # to have already been reported.
+
+    except Exception as err:
+        print("\tUnable to process! The system said: %s" % err)
+        try:
+            if outfile.is_file():
+                outfile.unlink()
+        except NameError:           # If we somehow managed not to bind the name OUTFILE,
+            pass                          # never mind: no clean-up necessary.
+        return False
+
+    finally:
+        if success:
+            if which_file.suffix != outfile.suffix:
+                new_name = which_file.with_suffix(outfile.suffix)
+                which_db.rename_file(which_file, new_name)
+                which_file = new_name
+        which_db[which_file]['movie_metadata'] = _read_movie_metadata_from_file(which_file)
+        if not suppress_write:
+            which_db.write_data()
+
+
+def process_videos(which_db: 'MetadataStore') -> None:
+    """Starts a processing run for all videos that need processing. Determines whether
+    a video needs processing based on whether there is a non-empty 'next_processing'
+    list stored in the video's metadata. For each video that needs processing, this
+    function processes it using the stored 'next_processing' parameters.
+    """
+    consecutive_errors = 0
+    videos_to_process = which_db._videos_to_process
+
+    if videos_to_process:
+        print("Beginning to process video queue at: " + datetime.datetime.now().isoformat())
+        for i, p in enumerate(videos_to_process):
+            if (i+1) % 5 == 0:
+                print("\n\n\nProcessing %d of %d videos." % (i + 1, len(videos_to_process)))
+                which_db.write_data()       # Just to be safe.
+            if process_video(which_db, p, suppress_write=False):
+                consecutive_errors = 0
+            else:
+                consecutive_errors += 1
+                if consecutive_errors >= 20:
+                    pass # raise RuntimeError("Twenty consecutive unprocessable files!")
+        which_db.write_data()
+    else:
+        print("No videos queued for processing!")
+
+
+class BatchProcessingThread(threading.Thread):
+    def __init__(self, parent: 'MainWindow'):
+        threading.Thread.__init__(self)
+        self.parent = parent
+
+    def run(self) -> None:
+        gu.thread_safe_text_box_redirector(process_videos, scheduler=self.parent.scheduler,
+                                           which_db=self.parent.displayed_database)
+        self.parent.scheduler.queue_task(self.parent.set_window_status, "All files processed!", True, True)
+        self.parent.scheduler.queue_task(setattr, self.parent, 'batch_processing_thread', None)
+
+
+def process_videos_in_separate_thread(main_window: 'MainWindow') -> None:
+    """Run process_videos(), but spin it off to a separate thread. This is really only
+    useful from the GUI, and therefore we want to be careful about how it might
+    trigger GUI updates, so it prints through thread_safe_text_box_redicector() to
+    be sure. For that reason, and because the thread it spawns needs to be tracked
+    by the GUI's MainWindow, it needs to be passed a MainWindow object as
+    MAIN_WINDOW.
+    """
+    if main_window.batch_processing_thread:
+        main_window.set_window_status("Already running a batch processing job!", True, True)
+        return
+
+    main_window.batch_processing_thread = BatchProcessingThread(main_window)
+    main_window.batch_processing_thread.run()
 
 
 # Some file-handling utilities
@@ -330,6 +721,8 @@ class MetadataWriter(threading.Thread):
                 fname.rename(self.parent.file_location)
             except (IndexError,):   # Shouldn't be popping from an empty list: we're the only thread removing data
                 pass                    # from the to_write queue. Still, be careful anyway.
+            except (Exception,) as errrr:
+                print(f"Unable to write file! The system said: {errrr}")
             finally:
                 if fname.exists():  # If we got this far and the temp file still exists, delete it.
                     fname.unlink()
@@ -753,9 +1146,10 @@ class MetadataStore(MutableMapping):
         vid_exts, aud_exts = pref('known_video_types'), pref('known_audio_types')
         for i, p in enumerate(l):
             if (((i + 1) % 100 == 0) and ((i + 1) > 0)) or (i >= (len(l) - 3)):
-                if not suppress_write:
-                    self.write_data()
                 print('populating metadata for file %d of %d' % (1 + i, len(l)))
+                if ((1 + 1) % 1000 == 0 ) or (i == len(l) - 1):     # only write out every thousand files, or at very end.
+                    if not suppress_write:
+                        self.write_data()
             if p.is_file():
                 if (p.suffix.lower().strip() in aud_exts) and not include_audio_files:
                     continue
@@ -1025,7 +1419,7 @@ class MetadataStore(MutableMapping):
 
     def add_tag(self, which_file: Path,
                 tag: str,
-                suppress_write: bool=False) -> None:
+                suppress_write: bool = False) -> None:
         """Adds a tag to the stored tags for a file.
 
         Writes the changed metadata to disk unless SUPPRESS_WRITE is True.
@@ -1472,331 +1866,6 @@ class MetadataStore(MutableMapping):
         if not suppress_write:
             self.write_data()
 
-
-    def _handle_processing_error(self, which_file: Path,
-                                 ffmpeg_output: str) -> None:
-        """If processing with ffmpeg results in an error, try to adjust the ffmpeg
-        parameters for the next run so that the error does not occur again then.
-
-        #FIXME! Much of this could be re-written more elegantly and robustly in terms
-        of the accessor functions above.
-        """
-        assert isinstance(which_file, Path)
-        self._ensure_next_processing(which_file)
-        handled = False
-        low_output = ffmpeg_output.lower()
-        print('Attempting to adjust parameters to try to prevent errors for this file on next processing run ...')
-
-        if "too many packets buffered for output stream" in low_output:
-            # If ffmpeg can't detect the input format, the
-            if '-max_muxing_queue_size' in self[which_file]['next_processing']:
-                loc = self[which_file]['next_processing'].index('-max_muxing_queue_size')
-                next_size = 2 * int(self[which_file]['next_processing'][loc + 1])
-                print('   ... adjusted -max_muxing_queue_size to %s' % next_size)
-                self[which_file]['next_processing'][loc + 1] = str(next_size)
-            else:
-                self[which_file]['next_processing'].extend(['-max_muxing_queue_size', '1024'])
-                print('   ... specified -max_muxing_queue_size of 1024')
-            handled = True
-
-        if "opus in mp4 support is experimental" in low_output or "could not find tag for codec wmav2 in stream" in low_output or \
-                "could not find tag for codec pcm_s16le in stream" in low_output or \
-                "not find tag for codec wmav2 in stream" in low_output or \
-                "could not find tag for codec pcm_mulaw in stream" in low_output:
-            self[which_file]['next_processing'].extend(['-acodec', pref('default_audio_codec'), '-q:a', '2'])
-            self.validate_codec_specs(which_file)       # Remove any duplicate -acodec specifiers.
-            print('   ... specified -acodec ' + pref('default_audio_codec') + ' and a quality option!')
-            handled = True
-
-        if ('could not find tag for codec flv1 in stream' in low_output) or \
-                ('could not find tag for codec vp6f in stream' in low_output) or \
-                ('could not find tag for codec wmv3 in stream' in low_output) or \
-                (("unable to find a suitable output format for 'copy'" in low_output) and ('flv1' in low_output)):
-            self[which_file]['next_processing'].extend(['-vcodec', pref('default_video_codec')])
-            self.validate_codec_specs(which_file)       # Remove any duplicate -vcodec specifiers
-            print('   ... specified -vcodec ' + pref('default_video_codec'))
-            handled = True
-
-        if ('height not divisible by' in low_output):
-            # FIXME: we need to deal with -vf options more generally, including by splitting on commas.
-            # Currently, we assume that -vf is followed only by a single option.
-            print("   ... explicitly specifying allowable height and width!")
-            if '-vf' in self[which_file]['next_processing']:
-                last_index, removals = None, list()
-                for i in range(self[which_file]['next_processing'].count('-vf')):
-                    index = self[which_file]['next_processing'].index('-vf', last_index+1 if isinstance(last_index, int) else 0)
-                    if index < len(self[which_file]['next_processing']):
-                        last_index = index
-                        if self[which_file]['next_processing'][index + 1].startswith('scale='):
-                            removals.extend([index, index+1])
-                            new_width, new_height = [int(dim) for dim in self[which_file]['next_processing'][index+1][6:].split(':')]
-                        elif self[which_file]['next_processing'][index + 1].startswith('-'):
-                            removals.append(index)
-                    else:       # If -vf is the last option and has no parameters, mark it for removal.
-                        removals.append(index)
-                if removals:
-                    new_opts = list()
-                    for i, opt in enumerate(self[which_file]['next_processing']):
-                        if i not in removals:
-                            new_opts.append(opt)
-                    self[which_file]['next_processing'] = new_opts
-            else:
-                new_width = self[which_file]['movie_metadata']['frame width']
-                new_height = self[which_file]['movie_metadata']['frame height']
-            self.schedule_video_resize(which_file, new_width=new_width, new_height=new_height)
-            handled = True
-
-        if ("muxing mp3 at 11025hz is not standard" in low_output) or ("could not find tag for codec nellymoser in stream" in low_output) or \
-                ('could not find tag for codec adpcm_swf in stream' in low_output):
-            print("   ... specifying -acodec " + pref('default_audio_codec'))
-            self[which_file]['next_processing'].extend(['-acodec', pref('default_audio_codec')])
-            self.validate_codec_specs(which_file)   # Remove any duplicate -acodec specifiers
-            handled = True
-
-        if "unable to find a suitable output format format" in low_output:
-            print("   ... abandoning attempt to process file!")
-            self[which_file]['next_processing'] = list()
-            handled = True
-
-        if not handled:
-            print("   ... no strategy for handling this problem, sorry!")
-
-    def _report_ffmpeg_error(self, ffmpeg_output: str,
-                             return_code: int,
-                             which_file: Path,
-                             outfile: Path) -> None:
-        """When ffmpeg reports an error, pass the report on to the user, along with an
-        explanation of what it means for processing.
-        """
-        assert isinstance(which_file, Path)
-        assert isinstance(outfile, Path)
-        print("ERROR! -- reported by ffmpeg with return code %d" % return_code)
-        print("Command output:\n" + ffmpeg_output)
-        self._handle_processing_error(which_file=which_file, ffmpeg_output=ffmpeg_output)
-        if outfile.exists() and outfile.is_file():
-            outfile.unlink()
-        print()
-        time.sleep(1)
-        raise StopProcessingThisFile
-
-    def _simple_video_process(self, which_file: Path,
-                              initial_arguments: typing.List[str],
-                              outfile: Path) -> bool:
-        """Attempts a 'simple' video processing: just attempts to run the file through with
-        -crf 23 (or whatever the current value of single_CRF_value is). If this is
-        "good enough", replaces the file and returns True; otherwise, deletes the
-        intermediate file and returns False.
-
-        What "good enough" means is largely controlled by the constant
-        MAX_POSTCOMP_SIZE_RATIO.
-        """
-        assert isinstance(which_file, Path)
-        assert isinstance(outfile, Path)
-        metadata_location = self.file_location.parent if self.file_location else Path.cwd()
-        arguments, successful = initial_arguments[:], False
-
-        if not fu.is_only_copying_video(arguments):
-            arguments = fu.set_argument_parameter(arguments, '-crf', str(pref('single_CRF_value')))
-            print("\nPROCESSING: re-encoding %s at constant rate factor %s" % (which_file.absolute().relative_to(metadata_location), pref('single_CRF_value')))
-        else:
-            print("\nPROCESSING: copying data from %s to new container" % which_file.absolute().relative_to(metadata_location))
-        arguments.append(str(outfile))
-
-        completed_process = subprocess.run(arguments, stderr=subprocess.STDOUT, stdout=subprocess.PIPE, universal_newlines=True)
-        if completed_process.returncode:
-            self._report_ffmpeg_error(ffmpeg_output=completed_process.stdout, return_code=completed_process.returncode, which_file=which_file, outfile=outfile)
-        if not (outfile.exists() and outfile.is_file()):    # Seems unlikely if we made it this far, but check anyway.
-            print("ERROR! Unable to create file.")
-            if outfile.exists():
-                outfile.unlink()
-            return False
-
-        # Check for, and handle, success
-        # First, are we just re-containerizing? If we are, we're not concerned about file size.
-        if fu.is_only_copying(initial_arguments):
-            self[which_file]['next_processing'] = [][:]
-            successful = True
-
-        # If we've decreased the size enough, or we're just copying video (or re-containerizing Flash video) and we
-        # haven't increased the file size, declare success, remove processing instructions from the cache, and flag the
-        # file as 'recompressed'.
-        elif (outfile.stat().st_size <= (pref('max_postcomp_size_ratio') * self[which_file]['file_metadata']['st_size'])):
-            self[which_file]['next_processing'] = [][:]
-            successful = True
-            if not fu.is_only_copying_video(arguments):
-                self[which_file]['recompressed'] = True
-        if successful:
-            try:
-                st_data = which_file.stat()
-                outfile.replace(which_file)
-                os.utime(which_file, (st_data.st_atime, self[which_file]['original_mdate']))
-                _ = self.get_filesystem_metadata(which_file), self.get_movie_metadata(which_file)   # Force metadata update.
-            except (OSError,):
-                pass
-        else:
-            if (outfile.exists()) and (outfile.is_file()):
-                outfile.unlink()
-        return successful
-
-    def _two_pass_video_process(self, which_file: Path,
-                                initial_arguments: typing.List[str],
-                                outfile: Path) -> bool:
-        """Engages in two-pass video processing to hit a target bitrate. Returns True and
-        swaps in the new file if it is successful; returns False and deletes any
-        intermediate file if it is unable to process the file for some reason.
-        """
-        assert isinstance(which_file, Path)
-        assert isinstance(outfile, Path)
-        metadata_location = self.file_location.parent if self.file_location else Path.cwd()
-        assert outfile.suffix.lower().strip() == '.mp4'  # Currently, this assumption is baked in below. #FIXME
-
-        try:
-            bitrate = utils.kush_gauge(self[which_file]['movie_metadata']['frame width'], self[which_file]['movie_metadata']['frame height'])     #FIXME: what if resizing?
-
-            print("PROCESSING: first pass: %s at bitrate %s" % (which_file.absolute().relative_to(metadata_location.parent), bitrate))
-            first_pass = initial_arguments + ["-c:v", pref('default_video_codec'), "-b:v", str(bitrate), "-pass", "1", "-an", "-f", "mp4", "/dev/null"]
-
-            completed_process = subprocess.run(first_pass, stderr=subprocess.STDOUT, stdout=subprocess.PIPE, universal_newlines=True)
-            if completed_process.returncode:
-                self._report_ffmpeg_error(ffmpeg_output=completed_process.stdout, return_code=completed_process.returncode, which_file=which_file, outfile=outfile)
-
-            print("PROCESSING: second pass: %s at bitrate %s" % (which_file.absolute().relative_to(metadata_location.parent), bitrate))
-            second_pass = initial_arguments + ["-c:v", pref('default_video_codec'), "-b:v", str(bitrate), "-pass", "2", str(outfile)]
-            completed_process = subprocess.run(second_pass, stderr=subprocess.STDOUT, stdout=subprocess.PIPE, universal_newlines=True)
-            if completed_process.returncode:
-                self._report_ffmpeg_error(ffmpeg_output=completed_process.stdout, return_code=completed_process.returncode, which_file=which_file, outfile=outfile)
-            if not (outfile.exists() and outfile.is_file()):  # Seems unlikely if we made it this far, but check anyway.
-                print("ERROR! Unable to create file.")
-                if outfile.exists():
-                    outfile.unlink()
-                return False
-
-            # If we get this far, we've been successful at re-encoding the video, even if we don't keep the new version.
-            self[which_file]['next_processing'] = [][:]
-            try:
-                # Even if the video is larger, treat it as if it had been recompressed to prevent future attempts.
-                vcodec_index = initial_arguments.index('-vcodec')
-                if initial_arguments[1 + vcodec_index].lower().strip() != 'copy':
-                    self[which_file]['recompressed'] = True
-            except (ValueError, IndexError, KeyError):
-                pass
-            try:
-                if os.path.getsize(outfile) >= os.path.getsize(which_file):
-                    # If, despite everything, we've produced a larger (or same-but-recompressed) file, delete it and signal failure.
-                    outfile.unlink()
-                    print("ERROR! Recompressed file does not save any space! Keeping original ...")
-                    return False
-
-                st_data = which_file.stat()
-                outfile.replace(which_file)
-                os.utime(which_file, (st_data.st_atime, self[which_file]['original_mdate']))
-                _ = self.get_filesystem_metadata(which_file), self.get_movie_metadata(which_file)   # Force metadata update.
-
-                # OK, clean up the two-pass logfiles
-                for f in (list(Path(os.getcwd()).rglob('ffmpeg2pass*.log')) + list(Path(os.getcwd()).rglob('ffmpeg2pass*log.temp')) + list(Path(os.getcwd()).rglob('ffmpeg2*log.mbtree'))):
-                    try:
-                        os.unlink(f)
-                    except (OSError,):
-                        print("Warning! unable to delete the log file: %s" % f)
-            except (OSError,):
-                pass
-            return True
-
-        except Exception as errrr:
-            print("Unable to process! The system said: %s" % errrr)
-            try:
-                if outfile.exists():
-                    outfile.unlink()
-            except Exception:
-                pass
-            return False
-
-    def process_video(self, which_file: Path,
-                      suppress_write: bool=False) -> bool:
-        """Process a single video, using the parameters in the 'next_processing' field
-        of the stored metadata for the video. If processing is successful, empty the
-        'next_processing' list. If video was recompressed, set the 'recompressed' flag
-        in the metadata for the movie.
-
-        Unless SUPPRESS_WRITE is True, write out the changed metadata store to disk.
-
-        Returns True if the file was successfully processed, or False if something
-        prevented the video from being processed successfully.
-        """
-        assert isinstance(which_file, Path)
-        if which_file not in self:
-            print("ERROR: No stored metadata for %s!" % shlex.quote(str(which_file)))
-            return False
-        if 'next_processing' not in self[which_file]:
-            print("ERROR: no processing scheduled for %s!" % shlex.quote(str(which_file)))
-            return False
-        if not (which_file.exists() and which_file.is_file()):
-            print("ERROR: %s has disappeared from disk" % which_file)
-            del self[which_file]
-            return False
-
-        old_size = os.path.getsize(which_file)
-        success = False
-        try:
-            outfile = utils.clean_name(which_file.parent / (which_file.stem + '-processed' + which_file.suffix))
-            if (outfile.suffix.lower() != '.mp4'):      # FIXME! Currently, this assumption is baked into other code.
-                outfile = outfile.with_suffix('.mp4')
-            if pref('nice_loc') and pref('nice_value'):
-                initial_arguments = [pref('nice_loc'), '-n', str(pref('nice_value'))]
-            else:
-                initial_arguments = list()
-            initial_arguments.extend([pref('ffmpeg_loc'), '-y', '-threads', str(pref('num_ffmpeg_threads')), "-i", str(which_file)] + self[which_file]['next_processing'])
-
-            # Code that's about to be called makes a lot of assumptions that -acodec and -vcodec are only specified
-            # once. First, check to make sure that's true, then check to make sure they're specified at all.
-            initial_arguments = fu.validate_codec_specs(initial_arguments)
-            if '-vcodec' not in initial_arguments:
-                if '-vf' in initial_arguments:                              # FIXME: this detection is fragile!
-                    initial_arguments.extend(['-vcodec', pref('default_video_codec')])
-                else:
-                    initial_arguments.extend(['-vcodec', 'copy'])
-            if ('-acodec' not in initial_arguments):
-                if ('-ab' in initial_arguments) or ('-af' in initial_arguments):    # FIXME! this detection is fragile!
-                    initial_arguments.extend(['-acodec', pref('default_audio_codec')])
-                else:
-                    initial_arguments.extend(['-acodec', 'copy'])
-            if not fu.is_only_copying_video(initial_arguments):
-                if '-preset' not in initial_arguments:
-                    initial_arguments.extend(["-preset", pref('ffmpeg_preset')])
-            if self._simple_video_process(which_file, initial_arguments, outfile):
-                new_size = os.path.getsize(which_file)      # OUTFILE has already been removed-by-renaming at this point.
-                print("Re-encoding saved %d bytes, or %.3f%%\n" % ((old_size - new_size), 100 *  ((old_size - new_size) / old_size)))
-                success = True
-                return True
-            elif self._two_pass_video_process(which_file, initial_arguments, outfile):
-                new_size = os.path.getsize(which_file)
-                print("Re-encoding saved %d bytes, or %.3f%%\n" % ((old_size - new_size), (100 * (old_size - new_size) / old_size)))
-                success = True
-                return True
-            else:
-                return False
-
-        except StopProcessingThisFile:  # Silently stop processing this video and return False. Any errors are assumed
-            return False                # to have already been reported.
-
-        except Exception as err:
-            print("\tUnable to process! The system said: %s" % err)
-            try:
-                if outfile.is_file():
-                    outfile.unlink()
-            except NameError:           # If we somehow managed not to bind the name OUTFILE,
-                pass                          # never mind: no clean-up necessary.
-            return False
-
-        finally:
-            if success:
-                if which_file.suffix != outfile.suffix:
-                    new_name = which_file.with_suffix(outfile.suffix)
-                    self.rename_file(which_file, new_name)
-            self[which_file]['movie_metadata'] = _read_movie_metadata_from_file(which_file)
-            if not suppress_write:
-                self.write_data()
-
     @property
     def _raw_incrementally_tagged_list(self) -> typing.List:
         """Convenience function for the next two properties: gets the raw list of indexable
@@ -1929,31 +1998,6 @@ class MetadataStore(MutableMapping):
         """Returns the number of videos that need to be processed on the next run.
         """
         return len(self._raw_video_process_list)
-
-    def process_videos(self) -> None:
-        """Starts a processing run for all videos that need processing. Determines whether
-        a video needs processing based on whether there is a non-empty 'next_processing'
-        list stored in the video's metadata. For each video that needs processing, this
-        function processes it using the stored 'next_processing' parameters.
-        """
-        consecutive_errors = 0
-        videos_to_process = self._videos_to_process
-
-        if videos_to_process:
-            print("Beginning to process video queue at: " + datetime.datetime.now().isoformat())
-            for i, p in enumerate(videos_to_process):
-                if (i+1) % 5 == 0:
-                    print("\n\n\nProcessing %d of %d videos." % (i + 1, len(videos_to_process)))
-                    self.write_data()       # Just to be safe.
-                if self.process_video(p, suppress_write=False):
-                    consecutive_errors = 0
-                else:
-                    consecutive_errors += 1
-                    if consecutive_errors >= 20:
-                        pass # raise RuntimeError("Twenty consecutive unprocessable files!")
-            self.write_data()
-        else:
-            print("No videos queued for processing!")
 
     def _select_videos_with_movie_metadata(self, field_name: str,
                                            desired_type: type) -> typing.List[Path]:

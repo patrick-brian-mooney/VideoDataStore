@@ -84,6 +84,7 @@ defaults = {
     'default-vis-width': 800,
     'default-vis-height': 600,
 
+    'filter-delay': 1100,               # delay, in milliseconds, between last keystroke and when list gets re-filtered.
 }
 
 

@@ -6,6 +6,7 @@
 
 import collections
 import os
+import threading
 from pathlib import Path
 import platform
 import random
@@ -24,6 +25,7 @@ from tkinter.scrolledtext import ScrolledText
 from PIL import ImageTk, Image          # https://python-pillow.org/
 
 
+import ffmpeg_utils as fu
 import metadata_handling as mh
 import utils
 from utils import pref
@@ -364,6 +366,92 @@ def schedule_aspect_ratio_change(database: mh.MetadataStore,
             database.write_data()
 
 
+def _schedule_cut(database: mh.MetadataStore,
+                  which_files: typing.Iterable[typing.Union[str, Path]],
+                  beginning_or_end: str,
+                  command_line_switch: str,
+                  suppress_write: bool = False,) -> None:
+    """Schedule the elimination of frames from the beginning or end of a video to occur
+    on the next processing run. Prompts the user for necessary info for each file,
+    then schedules that processing to happen on the next processing run.
+
+    DATABASE is the MetadataStore containing the file(s) to be trimmed. WHICH_FILES
+    is a list (or other iterable) of the files to be trimmed. BEGINNING_OR_END is
+    either the string "beginning" or "end". COMMAND_LINE_SWITCH is the switch to be
+    used as a processing parameter.
+
+    Writes the database every ten files, and when done processing, unless
+    SUPPRESS_WRITE is True.
+    """
+    just_saved = True           # If we process no files, spare ourselves a pointless dB write on the way out.
+    for i, f in enumerate(which_files):
+        just_saved = False
+        database._ensure_next_processing(f)
+        old_params = database[f]['next_processing']
+        already_reencoding, selected_vcodec = not fu.is_only_copying_video(old_params), fu.specified_video_codec(old_params)
+        data = get_data_from_user(data_needed=
+                                  {'seconds to trim': {'kind': str,
+                                                       'validator': positive_number_validator_func,          #FIXME! should be possible to enter a HH:MM:SS.frac string!
+                                                       'initial': 0},
+                                   're-encode': {'kind': bool, 'validator': None, 'initial': already_reencoding},
+                                   '': {'kind': 'text', 'validator': None, 'initial': '(re-encoding is slow and degrades quality but ensures\nthe cut is exactly at the specified time; choosing\nnot to re-encode might mean the cut has to be moved slightly)'},
+                                   },
+                                  window_title=f"How much to trim from the {beginning_or_end} of {f.name}?",)
+        if not data:
+            if "yes" == tk_msgbox.askquestion(message="Abort, and cancel trimming other files? ('No' just skips this single file.)"):
+                return
+            else:
+                continue
+        new_params = old_params[:]
+        if already_reencoding:
+            if selected_vcodec not in (None, "copy"):       #FIXME! This should be an info box, not an error.
+                error_message_box("You chose not to re-encode the video, but processing options requiring re-encoding have already been specified as part of another processing operation for this file. The video will be re-encoded.")
+        else:
+            if data['re-encode']:
+                new_params = fu.set_argument_parameter(new_params, '-vcodec', pref('default_video_codec'))
+            else:
+                new_params = fu.set_argument_parameter(new_params, '-vcodec', 'copy')
+            selected_vcodec = fu.specified_video_codec(new_params)
+        new_params = fu.set_argument_parameter(new_params, command_line_switch, data['seconds to trim'])
+        database[f]['next_processing'] = new_params
+        if ((i + 1) % 10) == 0:
+            if not suppress_write:
+                database.write_data()
+                just_saved = True
+    if not just_saved:                      # Don't save again if we just saved
+        if not suppress_write:
+            database.write_data()
+
+
+@trap_and_report_errors
+def schedule_beginning_cut(database: mh.MetadataStore,
+                           which_files: typing.Iterable[typing.Union[str, Path]],
+                           suppress_write: bool = False) -> None:
+    """Schedule the elimination of frames from the beginning of a video to occur on the
+    next processing run.
+    """
+    _schedule_cut(database, which_files, 'beginning', '-ss', suppress_write)
+
+
+@trap_and_report_errors
+def schedule_end_cut(database: mh.MetadataStore,
+                     which_files: typing.Iterable[typing.Union[str, Path]],
+                     suppress_write: bool = False) -> None:
+    """Schedule the elimination of frames from the end of the video to occur on the
+    next processing run.
+    """
+    _schedule_cut(database, which_files, 'end', '-to', suppress_write)
+
+
+@trap_and_report_errors
+def schedule_frame_trim(database: mh.MetadataStore,
+                        which_files: typing.Iterable[typing.Union[str, Path]]) -> None:
+    """Allow the user to specify a geometry to which all frames in the video will be
+    trimmed.
+    """
+    not_implemented_GUI()       #FIXME!
+
+
 def generic_add_ffmpeg_parameters(which_database: mh.MetadataStore,
                                   which_file: Path) -> None:
     """Prompt the user to free-enter parameters to be passed to ffmpeg on the next
@@ -550,9 +638,58 @@ class WrappedLabel(ttk.Label):
         return self.cget('text')
 
 
+# This object stores and dispatches snippets of code. It's used by MainWindow to queue GUI-updating code that needs
+# to be executed from the main execution thread but needs to be queued from another thread.
+class TaskScheduler(object):
+    """An object that schedules tasks in a queue and periodically executes them. It
+    executes the tasks from whichever thread launches it, of course, and its primary
+    purpose is to be started from the main Tkinter thread and allow non-time-
+    critical tasks to be scheduled for execution from the main TKinter thread. That
+    is, this object allows Tkinter actions to be scheduled from outside of the main
+    thread.
+
+    It uses the Tkinter .after() method to execute at most a few actions per second,
+    and only during idle time, so it's not suitable for actions that need to happen
+    very soon. Still, actions that it executes should be quick.
+    """
+    def __init__(self, parent: 'MainWindow'):
+        self.parent_window = parent
+        self.to_execute = collections.deque()
+        self.mutex = threading.Lock()
+        self.parent_window.after(1, self.execute_one)       # schedule our first run as immediately as possible.
+
+    def queue_task(self, task: typing.Callable, *pargs, **kwargs) -> None:
+        """Adds TASK, a callable function, to the to_execute queue, along with its
+        positional and keyword arguments.
+
+        JSON encoding is done by the _write method because it is relatively slow, and
+        doing this in the background helps to keep the process responsive when dealing
+        with large files.
+        """
+        with self.mutex:
+            self.to_execute.append({'task': task, 'pargs': pargs, 'kwargs': kwargs})
+
+    def execute_one(self) -> None:
+        """Pops a task off of the queue and executes it, if there the queue holds a
+        waiting task. Executes only one task from the queue, no matter how many are
+        waiting to be executed. Schedules itself to run again in a few hundred
+        milliseconds.
+        """
+        if len(self.to_execute) == 0:
+            self.parent_window.after(200, self.execute_one)
+            return
+        with self.mutex:
+            data = self.to_execute.popleft()
+            data['task'](*data['pargs'], **data['kwargs'])
+            self.parent_window.after(100, self.execute_one)
+
+
 # GUI tools for redirecting output streams to GUI widgets
 
 # This first redirects streams to a text box. It is based on Mark Lutz, *Programming Python*, pp. 624-25.
+# Following it are a convenience function for invocation and a convenience decorator for class methods.
+
+# These functions cause GUI updates directly and are not safe to use from threads other than the main thread!
 class TextBoxStreamRedirector(object):
     """Wraps a TKinter ScrolledText object to manage output from a function printing to
     stdout/stderr.
@@ -576,10 +713,55 @@ class TextBoxStreamRedirector(object):
         self.text.update()
 
     def writelines(self, lines: typing.List[str]) -> None:
-        for line in lines:
-            self.write(line)
+        self.write('\n'.join(lines))
 
 
+def redirect_prints_to_text_box(func: typing.Callable,
+                                *pargs,
+                                stream_redirector_class: typing.Callable = TextBoxStreamRedirector,
+                                **kwargs) -> typing.Any:
+    """Call a function, re-routing stdout and stderr to a TextBoxStreamRedirector
+     object (or, if specified, another, similar object). Note that, unlike in Lutz's
+     example code, and perhaps counter-intuitively, stdin is not rerouted here.
+    """
+    save_streams = sys.stdout, sys.stderr
+    try:
+        sys.stdout = stream_redirector_class()
+        sys.stderr = sys.stdout
+        return func(*pargs, **kwargs)
+    finally:
+        sys.stdout, sys.stderr = save_streams
+
+
+def TextBoxRedirector(func: typing.Callable) -> typing.Callable:
+    """Wraps the function redirect_prints_to_text_box in a decorator so it can easily
+    be used to wrap functions and methods and director their text output to a pop-up
+    window.
+    """
+    def on_call(*args, **kwargs):
+        return redirect_prints_to_text_box(func, *args, **kwargs)
+    return on_call
+
+
+# This next function is a convenience function that wraps a subclass of TextBoxStreamRedirector so that it's safe
+# to use from another thread.
+def thread_safe_text_box_redirector(func: typing.Callable,
+                                    *pargs,
+                                    scheduler: TaskScheduler,
+                                    **kwargs) -> typing.Any:
+    """Runs redirect_prints_to_text_box, but uses an alternative text-box class that
+    routes updates through SCHEDULER.
+    """
+    assert isinstance(scheduler, TaskScheduler)
+
+    class ThreadSafeStreamRedirector(TextBoxStreamRedirector):
+        def write(self, text: str) -> None:
+            scheduler.queue_task(TextBoxStreamRedirector.write, self, text=text)
+
+    return redirect_prints_to_text_box(func, *pargs, stream_redirector_class=ThreadSafeStreamRedirector, **kwargs)
+
+
+# This next is an object that redirects prints to a MainWindow's status bar, plus convenience invocation utilities.
 class StatusBarStreamRedirector(object):
     """A stream to which stdout/stderr can be redirected. Instead of printing ot a
     console, output is directed to a StatusBar object that sits at the bottom of a
@@ -607,30 +789,6 @@ class StatusBarStreamRedirector(object):
             self.write(line)
 
 
-def redirect_prints_to_text_box(func: typing.Callable, *pargs, **kwargs) -> typing.Any:
-    """Call a function, re-routing stdout and stderr to a TextBoxStreamRedirector
-     object. Note that, unlike in Lutz's example code and perhaps counter-
-     intuitively, stdin is not rerouted here.
-    """
-    save_streams = sys.stdout, sys.stderr
-    try:
-        sys.stdout = TextBoxStreamRedirector()
-        sys.stderr = sys.stdout
-        return func(*pargs, **kwargs)
-    finally:
-        sys.stdout, sys.stderr = save_streams
-
-
-def TextBoxRedirector(func: typing.Callable) -> typing.Callable:
-    """Wraps the function redirect_prints_to_text_box in a decorator so it can easily
-    be used to wrap functions and methods and director their text output to a pop-up
-    window.
-    """
-    def on_call(*args, **kwargs):
-        return redirect_prints_to_text_box(func, *args, **kwargs)
-    return on_call
-
-
 def redirect_prints_to_status_bar(the_status_bar: 'StatusBar',
                                   also_redirect_stderr: bool,
                                   func: typing.Callable, *pargs, **kwargs) -> typing.Any:
@@ -655,6 +813,11 @@ class StatusBarRedirector():
     who helped me work this out:
 
     https://www.reddit.com/r/learnpython/comments/tj6jz2/on_the_mechanics_of_function_decoration/
+
+    Currently, this is unused: there's no way to use an instance attribute (the
+    status bar attached to a MainWindow) or an instance (the MainWindow itself) as a
+    parameter to the decorator when it decorates a class's method, because that data
+    is not available at the time of decoration. D'oh!
     """
     def __init__(self, the_status_bar: 'StatusBar',
                  also_redirect_stderr: bool):
@@ -1005,7 +1168,7 @@ class DataGetter(ttk.Frame):
     def extract_data(self) -> typing.Dict[str, typing.Any]:
         """Extract the data encoded in the SELF pane and return it. By the time this
         function is called, the entered data has already been validated as acceptable
-        by self.validate_daa().
+        by self.validate_data().
         """
         ret = dict()
         for name, constraints in self.data_needed.items():
@@ -1177,6 +1340,8 @@ def do_tag_files(which_files: typing.Iterable[Path],
     False. (The function *never* returns the boolean value True.)
 
     If WHICH_FILES is empty, returns None, as a special case.
+
+    #FIXME! replace this with a get_data_from_user() call!
     """
     if not which_files:         # Passed an empty list? Silently do nothing.
         return

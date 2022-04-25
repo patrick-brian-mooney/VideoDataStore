@@ -47,7 +47,7 @@ def set_argument_parameter(arguments: typing.List[str],
     used to extend ARGUMENTS.
 
     In the special case that ARGUMENT_VALUE is None, the WHICH_ARGUMENT argument and
-    its parameter are removed from ARGUMENTS. In all other case, ARGUMENT_VALUE is
+    its parameter are removed from ARGUMENTS. In all other cases, ARGUMENT_VALUE is
     type-coerced to a string, because that's what ffmpeg will expect.
 
     ARGUMENTS is both modified in place and returned.
