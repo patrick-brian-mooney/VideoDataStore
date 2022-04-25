@@ -6,13 +6,13 @@
 
 import collections
 import os
-import threading
 from pathlib import Path
 import platform
 import random
 import shlex
 import subprocess
 import sys
+import threading
 import typing
 import webbrowser
 
@@ -1641,3 +1641,175 @@ class GraphicDisplayWindow(tk.Toplevel):
     def handle_close(self) -> None:
         # FIXME: handle other cleanup tasks first. Is there a temporary file we should delete?
         self.destroy()
+
+
+class DatabaseInfoWindow(tk.Toplevel):
+    """A window that presents an overview of database info, including allowing editing
+    of certain metadata.
+    """
+    def __init__(self, which_database: mh.MetadataStore,
+                 parent_window: typing.Union[tk.Tk, tk.Toplevel, 'MainWindow'], *pargs, **kwargs):
+        tk.Toplevel.__init__(self)
+        self.parent_window = parent_window
+        self.which_database = which_database
+        self.protocol("WM_DELETE_WINDOW", self.do_close)
+        self.make_widgets(*pargs, **kwargs)
+        self.parent_window.subwindows['database info'] = self
+        self.lift()
+        parent_window.set_default_window_status(True)
+
+    def make_widgets(self, num_db_items: int,
+                     num_vids_to_process: int,
+                     num_inc_tagged_files: int,
+                     num_inc_skipped_files: int,
+                     num_tags: int) -> None:
+        """Set up the widgets describing the database and allowing the metadata to be
+        edited.
+        """
+        content = ttk.Frame(self, padding=5)
+        ttk.Label(content, text="Location: ").grid(row=0, column=0, sticky=tk.E)
+        ttk.Label(content, text=str(self.which_database.file_location.resolve().parent)).grid(row=0, column=1, sticky=tk.W, columnspan=3)
+        ttk.Label(content, text="Created: ").grid(row=1, column=0, sticky=tk.E)
+        ttk.Label(content, text=self.which_database.metadata['database created']).grid(row=1, column=1, sticky=tk.W, columnspan=3)
+        ttk.Label(content, text="Files tracked: ").grid(row=2, column=0, sticky=tk.E)
+        ttk.Label(content, text=str(num_db_items)).grid(row=2, column=1, sticky=tk.W, columnspan=3)
+        ttk.Label(content, text="Queued for processing: ").grid(row=3, column=0, sticky=tk.E)
+        ttk.Label(content, text=str(num_vids_to_process)).grid(row=3, column=1, sticky=tk.W, columnspan=3)
+        ttk.Label(content, text="Incrementally tagged: ").grid(row=4, column=0, sticky=tk.E)
+        ttk.Label(content, text=f"{num_inc_tagged_files} ({num_inc_skipped_files} temporarily skipped)").grid(row=4, column=1, sticky=tk.W, columnspan=3)
+
+        ttk.Label(content, text="Unique tags: ").grid(row=6, column=0, sticky=tk.E)
+        ttk.Label(content, text=str(num_tags)).grid(row=6, column=1, sticky=tk.W)
+        self.tracks_videos_checkbutton = WrappedCheckbutton(content, text="Tracks videos")
+        if self.which_database.settings['include video']:
+            self.tracks_videos_checkbutton._setval(True)
+        self.tracks_videos_checkbutton.grid(row=7, column=1, sticky=tk.W, columnspan=3)
+        self.tracks_audio_checkbutton = WrappedCheckbutton(content, text="Tracks audio files")
+        if self.which_database.settings['include audio']:
+            self.tracks_audio_checkbutton._setval(True)
+        self.tracks_audio_checkbutton.grid(row=8, column=1, sticky=tk.W, columnspan=3)
+        self.tracks_other_checkbutton = WrappedCheckbutton(content, text="Tracks other files")
+        if self.which_database.settings['include others']:
+            self.tracks_other_checkbutton._setval(True)
+        self.tracks_other_checkbutton.grid(row=9, column=1, sticky=tk.W, columnspan=3)
+
+        ttk.Label(content, text="Database title: ").grid(row=10, column=0, sticky=tk.E)
+        self.db_title_entry = WrappedEntry(content, width=80)
+        self.db_title_entry.insert(0, self.which_database.metadata['database title'])
+        self.db_title_entry.grid(row=10, column=1, sticky=(tk.W + tk.E), columnspan=3)
+        ttk.Label(content, text="Database maintainer: ").grid(row=11, column=0, sticky=tk.E)
+        self.db_maintainer_entry = WrappedEntry(content, width=80)
+        self.db_maintainer_entry.insert(0, self.which_database.metadata['database maintainer'])
+        self.db_maintainer_entry.grid(row=11, column=1, sticky=(tk.W + tk.E), columnspan=3)
+        ttk.Label(content, text="Database description: ").grid(row=12, column=0, sticky=tk.E)
+        self.db_desc_entry = WrappedText(content, width=80, height=10)
+        self.db_desc_entry.insert(tk.END, self.which_database.metadata['database description'])
+        self.db_desc_entry.grid(row=12, column=1, sticky=(tk.W + tk.E), columnspan=3)
+
+        ttk.Button(content, text="Cancel", command=self.handle_cancel).grid(row=100, column=2, sticky=tk.E)
+        ttk.Button(content, text="OK", command=self.handle_OK).grid(row=100, column=3, sticky=tk.E)
+
+        content.columnconfigure(1, weight=1)
+        content.grid(row=0, column=0, sticky=(tk.W, tk.N, tk.E, tk.S))
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(0, weight=1)
+
+    def handle_OK(self) -> None:
+        """Handle the OK button in the dialog box.
+        """
+        re_scan_files = False
+        if (self.which_database.settings['include video'] != self.tracks_videos_checkbutton._getval()):
+            re_scan_files = True
+        if (self.which_database.settings['include audio'] != self.tracks_audio_checkbutton._getval()):
+            re_scan_files = True
+        if (self.which_database.settings['include others'] != self.tracks_other_checkbutton._getval()):
+            re_scan_files = True
+
+        self.which_database.settings['include video'] = self.tracks_videos_checkbutton._getval()
+        self.which_database.settings['include audio'] = self.tracks_audio_checkbutton._getval()
+        self.which_database.settings['include others'] = self.tracks_other_checkbutton._getval()
+        self.which_database.metadata['database title'] = self.db_title_entry._getval().strip()
+        self.which_database.metadata['database maintainer'] = self.db_maintainer_entry._getval().strip()
+        self.which_database.metadata['database description'] = self.db_desc_entry._getval().strip()
+
+        if re_scan_files:
+            if ask_yes_or_no("You have changed which types of files are being tracked in this database. Would you like to re-scan the folders containing files and update the database?", title="Update database?", parent=self):
+                self.parent_window.set_window_status("Updating database ...", True, False)
+                redirect_prints_to_status_bar(self.parent_window.status_bar, False, self.which_database.prune_missing_files)
+                redirect_prints_to_status_bar(self.parent_window.status_bar, False, self.which_database.scan_for_new_files)
+                self.parent_window.rebuild_list()
+                self.parent_window.set_default_window_status(immediate=True)
+            else:
+                self.parent_window.set_window_status("Database not updated. Use File/Re-scan .. and File/Remove missing ... to update manually.", True, True)
+        self.which_database.write_data()
+        self.do_close()
+
+    def _is_changed(self) -> bool:
+        """Returns True if any of the editable information in the dialog box has
+        changed, or False otherwise
+        """
+        if self.which_database.settings['include video'] != self.tracks_videos_checkbutton._getval():
+            return True
+        if self.which_database.settings['include audio'] != self.tracks_audio_checkbutton._getval():
+            return True
+        if self.which_database.settings['include others'] != self.tracks_other_checkbutton._getval():
+            return True
+        if self.which_database.metadata['database title'] != self.db_title_entry._getval().strip():
+            return True
+        if self.which_database.metadata['database maintainer'] != self.db_maintainer_entry._getval().strip():
+            return True
+        if self.which_database.metadata['database description'] != self.db_desc_entry._getval().strip():
+            return True
+        return False
+
+    def do_close(self) -> None:
+        """Handles the window-destroying moment. Does not extract and update data. Does not
+        ask the user if they want to cancel changes. Just destroys the window and
+        updates the parent window's window list.
+        """
+        self.parent_window.subwindows['database info'] = None
+        self.destroy()
+
+    def handle_cancel(self) -> None:
+        """Handle the cancel button in the dialog box (or the close-window event).
+        """
+        if self._is_changed() and not ask_yes_or_no("Discard changes to file data?", "Cancel?", parent=self):
+            return
+        self.do_close()
+
+
+# Miscellaneous window-launching code.
+
+
+class OpenBrowserInfoWindowThread(threading.Thread):
+    """Gathering the data displayed here can be slow on large database, so we spin the
+    initial data-gathering off to another thread to keep the GUI responsive. Once
+    necessary info has been gathered, actually building the dialog box is passed
+    back to the main GUI thread through the task scheduler.
+    """
+    def __init__(self, parent: 'MainWindow'):
+        threading.Thread.__init__(self)
+        self.parent = parent
+
+    def run(self) -> None:
+        self.parent.scheduler.queue_task(DatabaseInfoWindow, which_database = self.parent.displayed_database,
+                                         parent_window = self.parent,
+                                         num_db_items = len(self.parent.displayed_database),
+                                         num_vids_to_process = self.parent.displayed_database._num_videos_to_process,
+                                         num_inc_tagged_files = self.parent.displayed_database._num_incrementally_tagged_files,
+                                         num_inc_skipped_files = self.parent.displayed_database._num_incrementally_skipped_files,
+                                         num_tags = len(self.parent.displayed_database.all_tags))
+
+
+@only_if_DB_loaded
+@trap_and_report_errors
+def edit_database_info(main_window, event=None) -> None:
+    """Display a "database info" informative box.
+    """
+    if main_window.subwindows['database info']:
+        main_window.subwindows['database info'].lift()
+    else:
+        main_window.set_window_status('Analyzing database ...', True, False)
+        builder_thread = OpenBrowserInfoWindowThread(main_window)
+        builder_thread.run()
+

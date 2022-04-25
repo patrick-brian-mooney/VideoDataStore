@@ -6,6 +6,7 @@
 import pyximport;
 
 import plugins
+from gui_utils import DatabaseInfoWindow
 
 pyximport.install()           # FIXME! decide whether we actually want to do this
 
@@ -62,28 +63,29 @@ class FlexibleTreeview(ttk.Treeview):
         return list(ttk.Treeview.get_children(self, item)) + self.filtered      # FIXME: annotate return type
 
     def filter(self, filter_proc: typing.Optional[typing.Callable] = None) -> None:
-        """Filter this Treeview using FILTER_PROC, a function which takes a Node and
-        returns False if the Node should appear in the Treeview's visible list (i.e., if
-        if should not be filtered out), or True if the Node should not appear (i.e, if
-        it should be filtered out). Nodes that are filtered out are detached from the
-        tree and saved in the FlexibleTreeView's .filtered list.
+        """Filter this Treeview using FILTER_PROC, a function which takes the ID of a
+        fow in the TreeView and returns False if the line should appear in the
+        Treeview's visible list (i.e., if if should not be filtered out), or True if
+        the Node should not appear (i.e, if it should be filtered out). Lines that are
+        filtered out are detached from the tree and saved in the FlexibleTreeView's
+        .filtered list.
 
-        This function filters the top-level list by applying FILTER_PROC to ALL Nodes
-        including those that have previously been filtered out: calling .filter() on an
-        already-filtered list applies a new filter to the whole list, not a secondary
-        filter to a list that has already been filtered. There is no need to call
-        .filter(None) manually before re-filtering, because this function already looks
-        at all elements of the list, even if they're disconnected.
+        This function filters the top-level list by applying FILTER_PROC to ALL items
+        in the database, including those that have previously been filtered out:
+        calling .filter() on an already-filtered list applies a new filter to the whole
+        list, not a secondary filter to a list that has already been filtered. There is
+        no need to call .filter(None) manually before re-filtering, because this
+        function already looks at all elements of the list, even if they're
+        disconnected.
 
-        If FILTER_PROC is None (the default), all Nodes are restored to the top level
+        If FILTER_PROC is None (the default), all lines are restored to the top level
         of the list, i.e. the list is now entirely unfiltered.
-
-        #FIXME: re-write docstring! There are no Nodes!
         """
+        for i in self.filtered:
+            self.reattach(i, '', -1)
+        self.filtered = list()
+
         if not filter_proc:
-            for i in self.filtered:
-                self.reattach(i, '', -1)
-            self.filtered = list()
             self.re_sort_list()
             return
 
@@ -95,7 +97,7 @@ class FlexibleTreeview(ttk.Treeview):
 
         self.re_sort_list()
 
-    def re_sort_list(self, new_sort: typing.Optional[typing.Tuple[str, bool]]=None) -> None:
+    def re_sort_list(self, new_sort: typing.Optional[typing.Tuple[str, bool]] = None) -> None:
         """Method that re-sorts the TreeView. If NEW_SORT is None, the previous default
         sort is used again; if there has never been a previous default sort, a sensible
         one is chosen and becomes the default sort for the future. If NEW_SORT *is*
@@ -1255,9 +1257,11 @@ class VideoFilter(ttk.Frame):
         else:
             scroller.filter(None)
 
-        if old_sel and (old_sel in scroller.get_children()):            # FIXME: should be: if there's an intersection, not if they're identical
-            scroller.selection_set(old_sel)
-            scroller.see(old_sel)
+        if old_sel:
+            new_sel = tuple(set(old_sel).intersection(set(scroller.get_children())))
+            if new_sel:
+                scroller.selection_set(new_sel)
+                scroller.see(new_sel)
 
     def respond_to_entry_change(self, event: tk.Event) -> None:
         """Handle a keystroke event inside the filter bar. We do this by (a) letting
@@ -1476,134 +1480,6 @@ class VideoList(ttk.Frame):
         """Pass this on to the embedded widget that handles it.
         """
         self.scroller.do_delete()
-
-
-class DatabaseInfoWindow(tk.Toplevel):
-    """A window that presents an overview of database info, including allowing editing
-    of certain metadata.
-    """
-    def __init__(self, which_database: mh.MetadataStore,
-                 parent_window: typing.Union[tk.Tk, tk.Toplevel], *pargs, **kwargs):
-        tk.Toplevel.__init__(self, *pargs, **kwargs)
-        self.parent_window = parent_window
-        self.which_database = which_database
-        self.protocol("WM_DELETE_WINDOW", self.do_close)
-        self.make_widgets()
-
-    def make_widgets(self) -> None:
-        """Set up the widgets describing the database and allowing the metadata to be
-        edited.
-        """
-        content = ttk.Frame(self, padding=5)
-        ttk.Label(content, text="Location: ").grid(row=0, column=0, sticky=tk.E)
-        ttk.Label(content, text=str(self.which_database.file_location.resolve().parent)).grid(row=0, column=1, sticky=tk.W, columnspan=3)
-        ttk.Label(content, text="Created: ").grid(row=1, column=0, sticky=tk.E)
-        ttk.Label(content, text=self.which_database.metadata['database created']).grid(row=1, column=1, sticky=tk.W, columnspan=3)
-        ttk.Label(content, text="Files tracked: ").grid(row=2, column=0, sticky=tk.E)
-        ttk.Label(content, text=str(len(self.which_database))).grid(row=2, column=1, sticky=tk.W, columnspan=3)
-        ttk.Label(content, text="Queued for processing: ").grid(row=3, column=0, sticky=tk.E)
-        ttk.Label(content, text=str(self.which_database._num_videos_to_process)).grid(row=3, column=1, sticky=tk.W, columnspan=3)
-        ttk.Label(content, text="Incrementally tagged: ").grid(row=4, column=0, sticky=tk.E)
-        ttk.Label(content, text=f"{self.which_database._num_incrementally_tagged_files} ({self.which_database._num_incrementally_skipped_files} temporarily skipped)").grid(row=4, column=1, sticky=tk.W, columnspan=3)
-
-        ttk.Label(content, text="Unique tags: ").grid(row=6, column=0, sticky=tk.E)
-        ttk.Label(content, text=str(len(self.which_database.all_tags))).grid(row=6, column=1, sticky=tk.W)
-        self.tracks_videos_checkbutton = gu.WrappedCheckbutton(content, text="Tracks videos")
-        if self.which_database.settings['include video']:
-            self.tracks_videos_checkbutton._setval(True)
-        self.tracks_videos_checkbutton.grid(row=7, column=1, sticky=tk.W, columnspan=3)
-        self.tracks_audio_checkbutton = gu.WrappedCheckbutton(content, text="Tracks audio files")
-        if self.which_database.settings['include audio']:
-            self.tracks_audio_checkbutton._setval(True)
-        self.tracks_audio_checkbutton.grid(row=8, column=1, sticky=tk.W, columnspan=3)
-        self.tracks_other_checkbutton = gu.WrappedCheckbutton(content, text="Tracks other files")
-        if self.which_database.settings['include others']:
-            self.tracks_other_checkbutton._setval(True)
-        self.tracks_other_checkbutton.grid(row=9, column=1, sticky=tk.W, columnspan=3)
-
-        ttk.Label(content, text="Database title: ").grid(row=10, column=0, sticky=tk.E)
-        self.db_title_entry = gu.WrappedEntry(content, width=80)
-        self.db_title_entry.insert(0, self.which_database.metadata['database title'])
-        self.db_title_entry.grid(row=10, column=1, sticky=(tk.W + tk.E), columnspan=3)
-        ttk.Label(content, text="Database maintainer: ").grid(row=11, column=0, sticky=tk.E)
-        self.db_maintainer_entry = gu.WrappedEntry(content, width=80)
-        self.db_maintainer_entry.insert(0, self.which_database.metadata['database maintainer'])
-        self.db_maintainer_entry.grid(row=11, column=1, sticky=(tk.W + tk.E), columnspan=3)
-        ttk.Label(content, text="Database description: ").grid(row=12, column=0, sticky=tk.E)
-        self.db_desc_entry = gu.WrappedText(content, width=80, height=10)
-        self.db_desc_entry.insert(tk.END, self.which_database.metadata['database description'])
-        self.db_desc_entry.grid(row=12, column=1, sticky=(tk.W + tk.E), columnspan=3)
-
-        ttk.Button(content, text="Cancel", command=self.handle_cancel).grid(row=100, column=2, sticky=tk.E)
-        ttk.Button(content, text="OK", command=self.handle_OK).grid(row=100, column=3, sticky=tk.E)
-
-        content.columnconfigure(1, weight=1)
-        content.grid(row=0, column=0, sticky=(tk.W, tk.N, tk.E, tk.S))
-        self.columnconfigure(0, weight=1)
-        self.rowconfigure(0, weight=1)
-
-    def handle_OK(self) -> None:
-        """Handle the OK button in the dialog box.
-        """
-        re_scan_files = False
-        if (self.which_database.settings['include video'] != self.tracks_videos_checkbutton._getval()):
-            re_scan_files = True
-        if (self.which_database.settings['include audio'] != self.tracks_audio_checkbutton._getval()):
-            re_scan_files = True
-        if (self.which_database.settings['include others'] != self.tracks_other_checkbutton._getval()):
-            re_scan_files = True
-
-        self.which_database.settings['include video'] = self.tracks_videos_checkbutton._getval()
-        self.which_database.settings['include audio'] = self.tracks_audio_checkbutton._getval()
-        self.which_database.settings['include others'] = self.tracks_other_checkbutton._getval()
-        self.which_database.metadata['database title'] = self.db_title_entry._getval().strip()
-        self.which_database.metadata['database maintainer'] = self.db_maintainer_entry._getval().strip()
-        self.which_database.metadata['database description'] = self.db_desc_entry._getval().strip()
-
-        if re_scan_files:
-            if gu.ask_yes_or_no("You have changed which types of files are being tracked in this database. Would you like to re-scan the folders containing files and update the database?", title="Update database?", parent=self):
-                self.parent_window.set_window_status("Updating database ...", True, False)
-                gu.redirect_prints_to_status_bar(self.parent_window.status_bar, False, self.which_database.prune_missing_files)
-                gu.redirect_prints_to_status_bar(self.parent_window.status_bar, False, self.which_database.scan_for_new_files)
-                self.parent_window.rebuild_list()
-                self.parent_window.set_default_window_status(immediate=True)
-            else:
-                self.parent_window.set_window_status("Database not updated. Use File/Re-scan .. and File/Remove missing ... to update manually.", True, True)
-        self.which_database.write_data()
-        self.do_close()
-
-    def _is_changed(self) -> bool:
-        """Returns True if any of the editable information in the dialog box has
-        changed, or False otherwise
-        """
-        if self.which_database.settings['include video'] != self.tracks_videos_checkbutton._getval():
-            return True
-        if self.which_database.settings['include audio'] != self.tracks_audio_checkbutton._getval():
-            return True
-        if self.which_database.settings['include others'] != self.tracks_other_checkbutton._getval():
-            return True
-        if self.which_database.metadata['database title'] != self.db_title_entry._getval().strip():
-            return True
-        if self.which_database.metadata['database maintainer'] != self.db_maintainer_entry._getval().strip():
-            return True
-        if self.which_database.metadata['database description'] != self.db_desc_entry._getval().strip():
-            return True
-        return False
-
-    def do_close(self) -> None:
-        """Handles the window-destroying moment. Does not extract and update data. Does not
-        ask the user if they want to cancel changes. Just destroys the window and
-        updates the parent window's window list.
-        """
-        self.parent_window.subwindows['database info'] = None
-        self.destroy()
-
-    def handle_cancel(self) -> None:
-        """Handle the cancel button in the dialog box (or the close-window event).
-        """
-        if self._is_changed() and not gu.ask_yes_or_no("Discard changes to file data?", "Cancel?", parent=self):
-            return
-        self.do_close()
 
 
 class MainWindow(tk.Tk):
@@ -1945,19 +1821,6 @@ class MainWindow(tk.Tk):
         """Handle the Revert command."""
         if gu.confirm_prompt("Discard all changes and revert to saved version?", parent=self):
             self._load_file(self.displayed_database.file_location)
-
-    @gu.only_if_DB_loaded
-    @gu.trap_and_report_errors
-    def edit_database_info(self, event=None) -> None:
-        """Display a "database info" informative box.
-        """
-        if self.subwindows['database info']:
-            self.subwindows['database info'].lift()
-        else:
-            self.set_window_status('Gathering database info ...', True, False)
-            self.subwindows['database info'] = DatabaseInfoWindow(which_database=self.displayed_database, parent_window=self)
-            self.subwindows['database info'].lift()
-            self.set_default_window_status(immediate=True)
 
     @gu.only_if_DB_loaded
     @gu.trap_and_report_errors
@@ -2626,8 +2489,8 @@ class MainWindow(tk.Tk):
 
         file_menu.add_command(label="Move database ...", command=self.do_move_database)
 
-        file_menu.add_command(label='Database info ...', command=self.edit_database_info, accelerator='Ctrl+I')
-        file_menu.bind_all('<Control-i>', self.edit_database_info)
+        file_menu.add_command(label='Database info ...', command=lambda *e: gu.edit_database_info(self), accelerator='Ctrl+I')
+        file_menu.bind_all('<Control-i>', lambda *e: gu.edit_database_info(self))
         file_menu.add_separator()
         file_menu.add_command(label="Quit", command=self.do_quit, accelerator="Ctrl+Q")
         file_menu.bind_all("<Control-q>", self.do_quit)
