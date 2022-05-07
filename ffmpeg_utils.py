@@ -4,7 +4,14 @@ interface to the command-line parameters of the ffmpeg application.
 
 
 import collections
+import subprocess
 import typing
+
+from pathlib import Path
+
+
+import utils
+from utils import pref
 
 
 def get_argument_parameter(arguments: typing.List[str],
@@ -451,6 +458,21 @@ def get_audio_filterchain(arguments: typing.List[str]) -> FilterChain:
     """
     return FilterChain(get_argument_parameter(arguments, '-af'))
 
+
+def video_duration_from_ffprobe(which_video: typing.Union[Path, str]) -> typing.Union[float, typing.Type[BaseException]]:
+    """Use ffprobe to get the duration of the movie in seconds.
+    """
+    assert which_video
+    cmd = [pref('ffprobe_loc'), "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1"]
+    cmd.append(str(which_video))
+    try:
+        res = subprocess.run(cmd, stderr=subprocess.STDOUT, stdout=subprocess.PIPE, universal_newlines=True)
+        if res.returncode:
+            raise RuntimeError(f"Cannot get duration of file {which_video}: got result code {res.returncode}. The system said {res.stdout}")
+        else:
+            return float(res.stdout)
+    except (Exception,) as errrr:
+        return errrr
 
 if __name__ == "__main__":
     print("Running self-test code")

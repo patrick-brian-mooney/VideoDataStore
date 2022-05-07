@@ -3,12 +3,7 @@
 """"Provides basic GUI functionality for the VideoDataStore project.
 """
 
-import pyximport;
-
-import plugins
-from gui_utils import DatabaseInfoWindow
-
-pyximport.install()           # FIXME! decide whether we actually want to do this
+import pyximport; pyximport.install()           # FIXME! decide whether we actually want to do this
 
 import datetime
 import io
@@ -31,6 +26,7 @@ from tkinter.dialog import Dialog
 
 import gui_utils as gu
 import metadata_handling as mh
+import plugins
 import utils
 from utils import pref              # Used frequently enough that the short alias is worthwhile
 
@@ -533,7 +529,7 @@ class MultiFileTaggingWindow(tk.Toplevel):
     def schedule_frame_trim(self) -> None:
         """A convenience wrapper for the friendly version in gui_utils.
         """
-        gu.schedule_frame_trim(self.database_to_modify, [self.current_file])
+        gu.schedule_frame_trim(self, self.database_to_modify, [self.current_file])
 
     @gu.trap_and_report_errors
     def do_rename(self) -> None:
@@ -565,7 +561,7 @@ class MultiFileTaggingWindow(tk.Toplevel):
         name of the file currently being edited.
         """
         if self.current_file:
-            self.current_file_name_label['text'] = f"Currently tagging: {self.current_file}"
+            self.current_file_name_label['text'] = f"Currently tagging: {self.current_file}"            # FIXME! Make this relative_to the database itself (to fix 'after renaming, full path displayed' problem)
         self.completion_label['text'] = f"Tagged / Remaining: {self.num_already_tagged_files} / {len(self.files_to_tag) + len(self.files_to_skip)}"
 
     def _populate_tags(self, tags: typing.List[str]) -> None:
@@ -1034,7 +1030,7 @@ class MainTreeview(FlexibleTreeview):
     def schedule_frame_trim(self) -> None:
         """A convenience wrapper for the friendly version in gui_utils.
         """
-        gu.schedule_frame_trim(self._root().displayed_database, self.master.master.master.yield_current_selection())
+        gu.schedule_frame_trim(self._root(), self._root().displayed_database, self.master.master.master.yield_current_selection())
 
     @gu.trap_and_report_errors
     def schedule_video_rotation(self, how_much: int) -> None:
@@ -2325,7 +2321,7 @@ class MainWindow(tk.Tk):
         data = gu.get_data_from_user(
             {
                 'Directory to move files to': {'kind': 'pathdir', 'validator': gu.directory_exists_validator},
-                'Auto-rename files': {'kind': bool, 'validator': None, 'initial': True},
+                'Auto-generate new filename': {'kind': bool, 'validator': None, 'initial': True},
                 'Remove strip phrases from file names': {'kind': bool, 'validator': None, 'initial': True},
                 'Manually approve each file name during move': {'kind': bool, 'validator': None, 'initial': True},
                 'Include video files': {'kind': bool, 'validator': None, 'initial': self.displayed_database.settings['include video']},
@@ -2367,7 +2363,7 @@ class MainWindow(tk.Tk):
                 current_file = files_to_move.pop(0)
                 new_file_path = utils.clean_name(suggested_name=dir_to_move_files_to / current_file.name,
                                                  fixes_to_strip=self.displayed_database.settings['strip phrases'] if data['Remove strip phrases from file names'] else None,
-                                                 auto_rename=data['Auto-rename files'])
+                                                 auto_rename=data['Auto-generate new filename'])
                 if data['Manually approve each file name during move']:
                     new_file = filedialog.asksaveasfilename(initialdir=dir_to_move_files_to, parent=self,
                                                             initialfile=str(new_file_path.name),
@@ -2440,7 +2436,12 @@ class MainWindow(tk.Tk):
         """A frequently rewritten harness that just calls whatever code is needed to help
         debug whatever's currently being debugged.
         """
-        print('Here is a breakpoint, do with it as you will')
+        try:
+            selected_video = Path(self.video_list.scroller.the_list.selection()[0])
+            print(gu.get_video_trim_size(self, selected_video))
+        except (IndexError, TypeError) as errrr:
+            print("Unable to display window! The system said: {errrr}")
+        # print('Here is a breakpoint, do with it as you will')
 
     def make_top_level_menu(self) -> None:
         """Set up the top-level menus, linking them to callback handlers.

@@ -5,6 +5,7 @@
 
 
 import collections
+import numbers
 import os
 from pathlib import Path
 import platform
@@ -12,8 +13,10 @@ import random
 import shlex
 import subprocess
 import sys
+import tempfile
 import threading
 import typing
+import uuid
 import webbrowser
 
 import tkinter as tk
@@ -242,7 +245,7 @@ def view_media(which_files: typing.List[typing.Union[str, Path]]) -> None:
     subprocess.Popen([pref('media-viewer')] + files)
 
 
-def text_to_clipboard(source_widget,                    # Any widget or window or other Tkinter object, since Tkinter calls have to be made on an object
+def text_to_clipboard(source_widget,                    # Any widget or window or other Tkinter selection_rect, since Tkinter calls have to be made on an selection_rect
                       the_text: str) -> None:
     """Push THE_TEXT to the system clipboard. Requires that a widget be specified
     because that's how the Tkinter bindings work in Python.
@@ -444,12 +447,25 @@ def schedule_end_cut(database: mh.MetadataStore,
 
 
 @trap_and_report_errors
-def schedule_frame_trim(database: mh.MetadataStore,
+def schedule_frame_trim(parent_window: typing.Union[typing.Type[tk.Tk], typing.Type[tk.Toplevel], typing.Type[ttk.Frame], None],
+                        database: mh.MetadataStore,
                         which_files: typing.Iterable[typing.Union[str, Path]]) -> None:
     """Allow the user to specify a geometry to which all frames in the video will be
     trimmed.
     """
-    not_implemented_GUI()       #FIXME!
+    changed = False
+    try:
+        for f in which_files:
+            new_dim = get_video_trim_size(parent_window, f)
+            if not new_dim:
+                assert len(new_dim) == 4, f"ERROR! get_video_trim_size() returned dimensions with {len(new_dim)} numbers instead of 4!"
+                top, left, bottom, right = new_dim
+                argument_param = f'{right-left}:{bottom-top}:{left}:{top}'
+                database.set_vf_option(f, 'crop', argument_param, suppress_write=True)
+                changed = True
+    finally:
+        if changed:
+            database.write_data()
 
 
 def generic_add_ffmpeg_parameters(which_database: mh.MetadataStore,
@@ -608,6 +624,13 @@ class WrappedEntry(ttk.Entry):
         """
         return self.get()
 
+    def _setval(self, text: typing.Any):
+        """Set the current text displayed in SELF to be the stringified version of TEXT,
+        replacing any text that's already in the widget.
+        """
+        self.delete(0, tk.END)
+        self.insert(0, str(text))
+
 
 class WrappedText(tk.Text):
     """Just a wrapper for a Text field that presents a consistent interface for use
@@ -638,7 +661,7 @@ class WrappedLabel(ttk.Label):
         return self.cget('text')
 
 
-# This object stores and dispatches snippets of code. It's used by MainWindow to queue GUI-updating code that needs
+# This selection_rect stores and dispatches snippets of code. It's used by MainWindow to queue GUI-updating code that needs
 # to be executed from the main execution thread but needs to be queued from another thread.
 class TaskScheduler(object):
     """An object that schedules tasks in a queue and periodically executes them. It
@@ -761,7 +784,7 @@ def thread_safe_text_box_redirector(func: typing.Callable,
     return redirect_prints_to_text_box(func, *pargs, stream_redirector_class=ThreadSafeStreamRedirector, **kwargs)
 
 
-# This next is an object that redirects prints to a MainWindow's status bar, plus convenience invocation utilities.
+# This next is an selection_rect that redirects prints to a MainWindow's status bar, plus convenience invocation utilities.
 class StatusBarStreamRedirector(object):
     """A stream to which stdout/stderr can be redirected. Instead of printing ot a
     console, output is directed to a StatusBar object that sits at the bottom of a
@@ -1369,7 +1392,7 @@ def do_tag_files(which_files: typing.Iterable[Path],
     if len(which_files) == 1:
         window_title += f"{which_files[0].name}"
     else:
-        window_title = f"these {len(which_files)} files"
+        window_title += f"these {len(which_files)} files"
     tags_window.title(window_title)
     tags_window.data_input_frame = FileTaggerPane(parent=tags_window)
     tags_window.data_input_frame.pack(expand=tk.YES, fill=tk.BOTH)
@@ -1441,9 +1464,8 @@ class StatusBar(ttk.Label):
 
     def set_default_text(self, immediate=False) -> None:
         """Set the status bar text to its default value."""
-        self.set_text(
-            f'{len(self.master.displayed_database) if self.master.displayed_database else "No"} media files in this database.',
-            immediate=immediate)
+        self.set_text(f'{len(self.master.displayed_database) if self.master.displayed_database else "No"} media files in this database.',
+                      immediate=immediate)
 
     def queue_default_text(self) -> None:
         """Convenience function: more self-documenting code.
@@ -1478,8 +1500,7 @@ class GraphicDisplayWindow(tk.Toplevel):
     Based largely on sample code in Mark Lutz's *Programming Python*, 4th ed.,
     pp. 724ff.
     """
-
-    def __init__(self, parent: typing.Union[ttk.Frame, None],
+    def __init__(self, parent: typing.Union[tk.Tk, tk.Toplevel, ttk.Frame, None],
                  image_location: typing.Union[Path, str],
                  title: str,
                  forcesize: typing.Tuple[int, int] = (),
@@ -1488,11 +1509,9 @@ class GraphicDisplayWindow(tk.Toplevel):
         self.title(title)
         self.zoom_factor = 1.0
         self.make_top_level_menus()
-        self.image_location = image_location if (isinstance(image_location, Path)) else Path(image_location)
-        self.original_image = Image.open(self.image_location)  # the original, never-touched copy of the image.
-        self.working_image_copy = Image.open(self.image_location)  # The working copy of the image.
+        self.make_early_widgets()
         self.canvas = ScrolledCanvas(self)
-        self.drawImage(forcesize)
+        self.set_image_from_file(image_location, forcesize)
         # self.graphic_object = PictureFrame(parent=self.canvas, image_loc=image_location)
         # self.graphic_object.pack(side=tk.TOP, fill=tk.BOTH, expand=tk.YES)
         self.canvas.pack(side=tk.TOP, fill=tk.BOTH, expand=tk.YES)
@@ -1501,8 +1520,24 @@ class GraphicDisplayWindow(tk.Toplevel):
         self.focus()
         # FIXME: Lutz's sample code binds various events here for UI usability purposes. Implement at least some of this.
 
-    def drawImage(self, forcesize: typing.Tuple[int, int] = ()):
-        """Actually craw the image. If FORCESIZE is specified, the image is drawn to that
+    def set_image_from_file(self, image_location: Path,
+                            forcesize: typing.Tuple[int, int] = ()) -> None:
+        """Set the image in this window to be the image specified by IMAGE_LOCATION.
+        Then draw the image.
+        """
+        self.image_location = image_location if (isinstance(image_location, Path)) else Path(image_location)
+        self.original_image = Image.open(self.image_location)  # the original, never-touched copy of the image.
+        self.working_image_copy = Image.open(self.image_location)  # The working copy of the image.
+        self.drawImage(forcesize)
+
+    def make_early_widgets(self) -> None:
+        """Does nothing. Subclasses can override this method to put widgets in the window
+        before other widgets are constructed.
+        """
+        pass
+
+    def drawImage(self, forcesize: typing.Tuple[int, int] = ()) -> None:
+        """Actually draw the image. If FORCESIZE is specified, the image is drawn to that
         exact (w, h) size; otherwise, a reasonable size is computed.
         """
         self.save_photo = ImageTk.PhotoImage(self.working_image_copy)
@@ -1525,10 +1560,10 @@ class GraphicDisplayWindow(tk.Toplevel):
         elif sys.platform[:3] == 'win':
             self.state('zoomed')
 
-    def sizeToDisplaySide(self, scaler: typing.Callable):
+    def sizeToDisplaySide(self, scaler: typing.Callable) -> None:
         """Uses SCALER to reize the image to its new size, then draws the image in its
         canvas. Selects an appropriate filtering algorithm. Updates the
-        .working_image_copy of the image, not the no-touch
+        .working_image_copy of the image, not the no-touch original.
         """
         scrwide, scrhigh = self.maxsize()
         imgwide, imghigh = self.working_image_copy.size
@@ -1540,35 +1575,33 @@ class GraphicDisplayWindow(tk.Toplevel):
         self.working_image_copy = self.working_image_copy.resize((newwide, newhigh), filter)
         self.drawImage()
 
-    def onSizeToDisplayHeight(self, event: tk.Event):
+    def onSizeToDisplayHeight(self, event: tk.Event) -> None:
         """Resize, fitting to the computed new height of the embedded canvas.
         """
-
-        def scaleHigh(scrwide: typing.Union[int, float],
-                      scrhigh: typing.Union[int, float],
-                      imgwide: typing.Union[int, float],
-                      imghigh: typing.Union[int, float]):
+        def scaleHigh(scrwide: numbers.Number,
+                      scrhigh: numbers.Number,
+                      imgwide: numbers.Number,
+                      imghigh: numbers.Number) -> typing.Tuple[numbers.Number, numbers.Number]:
             newhigh = scrhigh
             newwide = int(scrhigh * (imgwide / imghigh))
             return (newwide, newhigh)
 
         self.sizeToDisplaySide(scaleHigh)
 
-    def onSizeToDisplayWidth(self, event: tk.Event):
+    def onSizeToDisplayWidth(self, event: tk.Event) -> None:
         """Resize, fitting ot the computed new width of the embedded canvas.
         """
-
-        def scaleWide(scrwide: typing.Union[int, float],
-                      scrhigh: typing.Union[int, float],
-                      imgwide: typing.Union[int, float],
-                      imghigh: typing.Union[int, float]):
+        def scaleWide(scrwide: numbers.Number,
+                      scrhigh: numbers.Number,
+                      imgwide: numbers.Number,
+                      imghigh: numbers.Number) -> typing.Tuple[numbers.Number, numbers.Number]:
             newwide = scrwide
             newhigh = int(scrwide * (imghigh / imgwide))
             return (newwide, newhigh)
 
         self.sizeToDisplaySide(scaleWide)
 
-    def zoom(self, delta: float):
+    def zoom(self, delta: float) -> None:
         """Zoom in or out, based on the value of DELTA, the amount to apply geometrically
         to SELF's current .zoom_factor. Typical values for DELTA are 0.9 or 1.1.
         """
@@ -1584,14 +1617,14 @@ class GraphicDisplayWindow(tk.Toplevel):
 
     def onZoomIn(self,
                  event: typing.Optional[tk.Event] = None,
-                 incr: float = 0.1):
+                 incr: float = 0.1) -> None:
         """High-level hook to be called to handle resizing when zooming in.
         """
         self.zoom(1.0 + incr)
 
     def onZoomOut(self,
                   event: typing.Optional[tk.Event] = None,
-                  decr: float = 0.1):
+                  decr: float = 0.1) -> None:
         """High-level hook to be called to handle resizing when zooming out.
         """
         self.zoom(1.0 - decr)
@@ -1641,6 +1674,255 @@ class GraphicDisplayWindow(tk.Toplevel):
     def handle_close(self) -> None:
         # FIXME: handle other cleanup tasks first. Is there a temporary file we should delete?
         self.destroy()
+
+
+def get_video_thumbnail(which_video: typing.Union[str, Path],
+                        try_hard: bool = False) -> typing.Union[Path, typing.Type[BaseException]]:
+    """Given WHICH_VIDEO, a Path (or string representation of a path) to a video file
+    that ffmpeg can process, generate a thumbnail in an OS-appropriate temporary
+    directory. If TRY_HARD is True, instructs ffmpeg to put extra effort into
+    finding a better thumbnail even if it takes longer. Otherwise, just uses a
+    random frame.
+
+    Returns a Path to that thumbnail file, which the calling code is responsible for
+    deleting if deletion is important.
+    """
+    tempdir = Path(tempfile.gettempdir())
+    rendered_image_path = None
+    while not rendered_image_path:  # Not totally immune to race conditions, but should make them pretty unlikely
+        new_path = tempdir / str(Path(str(uuid.uuid4())).with_suffix('.png'))
+        if not new_path.exists():
+            rendered_image_path = new_path
+    arguments = [pref('ffmpeg_loc'), '-ss', str(random.random() * 0.8 * fu.video_duration_from_ffprobe(which_video)), '-i', str(which_video)]
+    if try_hard:
+        arguments += ['-vf', "thumbnail"]
+    arguments += ['-frames:v', '1', str(rendered_image_path)]
+    try:
+        completed = subprocess.run(arguments, stderr=subprocess.STDOUT, stdout=subprocess.PIPE, universal_newlines=True)
+        if completed.returncode:
+            raise RuntimeError(f"Got non-zero return code {completed.returncode} from ffmpeg! It said: {completed.stdout}.")
+        if not rendered_image_path.exists():
+            raise RuntimeError("Asked ffmpeg to produce a thumbnail, but it was unable to!")
+    except (Exception,) as errrr:
+        return errrr
+    return rendered_image_path
+
+
+def get_video_trim_size(parent_window: typing.Union[typing.Type[tk.Tk], typing.Type[tk.Toplevel], typing.Type[ttk.Frame], None],
+                        video_location: typing.Union[Path, str]
+                        ) -> typing.Union[None, typing.Tuple[int, int, int, int]]:
+    """Display a graphical window with a video thumbnail, allowing the user to click
+    and crag to choose a cropping rectangle to apply, on the next processing run, to
+    the video at VIDEO_LOCATION. PARENT_WINODW is the parent window for the window
+    to be created.
+
+    IF canceled, returns None; otherwise, returns a (top, left, bottom, right) tuple
+    indicating the crop dimensions relative to the video frame.
+
+    # FIXME: try guessing initial cropping rectangle with ffmpeg -cropdetect!
+    """
+    assert video_location
+    ret = None
+
+    class Point(object):
+        def __init__(self, x: int, y: int):
+            self.x = x
+            self.y = y
+
+    class Rect(object):
+        def __init__(self, e1: typing.Union[tk.Event, Point],
+                     e2: typing.Union[tk.Event, Point]):
+            left, right, top, bottom = e1.x, e2.x, e1.y, e2.y
+            if left > right:
+                left, right = right, left
+            if top > bottom:
+                top, bottom = bottom, top
+            self.top, self.left, self.bottom, self.right = top, left, bottom, right
+
+    class TrimVideoSelectionWindow(GraphicDisplayWindow):
+        """Display a thumbnail of a particular video and allow the user to drag to select
+        a rectangular area that will be used as the boundaries at which the video file
+        will be trimmed.
+
+        #FIXME: Currently we disable zooming in/out on these windows, but it would be
+        better to allow it.
+        """
+        def __init__(self, parent: typing.Union[tk.Tk, tk.Toplevel, ttk.Frame, None],
+                     video_location: typing.Union[Path, str],
+                     title: str,
+                     *pargs, **kwargs):
+            self.which_video = video_location
+            image_location = get_video_thumbnail(video_location, True)
+            GraphicDisplayWindow.__init__(self, parent=parent, image_location=image_location, title=title,
+                                          *pargs, **kwargs)
+
+            self.canvas.bind('<ButtonPress-1>', self.start_dragging)
+            self.canvas.bind('<B1-Motion>', self.grow_selection)
+            self.selection_rect = None              # An ID on self.canvas.
+            self.selection_rect_begin = None
+
+        def get_coordinates(self) -> typing.Tuple[numbers.Number, numbers.Number, numbers.Number, numbers.Number]:
+            """Return a (T, L, B, R) tuple of the selection coordinates represented in the
+            window.
+            """
+            return tuple(int(n._getval()) for n in [self.coords['top'], self.coords['left'], self.coords['bottom'], self.coords['right']])
+
+        def handle_OK(self) -> None:
+            nonlocal ret
+            ret = self.get_coordinates()
+            self.destroy()
+
+        def handle_cancel(self) -> None:
+            self.destroy()
+
+        def handle_new_thumbnail(self) -> None:
+            """Get a new thumbnail for the video being cropped. Display the new thumbnail.
+            Delete the file for the previous thumbnail.
+            """
+            old_thumb = self.image_location
+            try:
+                tries, new_thumb = 0, None
+                while not isinstance(new_thumb, Path):
+                    new_thumb = get_video_thumbnail(self.which_video)
+                    if not isinstance(new_thumb, Path):
+                        tries += 1
+                        if tries > 10:
+                            print(f"Unable to get a thumbnail for {self.which_video}! The most recent error is:\n\n{new_thumb}")
+                            self.destroy()
+                            return
+                self.set_image_from_file(new_thumb)
+            finally:
+                if old_thumb and old_thumb.exists():
+                    old_thumb.unlink()
+                if self.selection_rect:
+                    self.draw_sel_rect_from_coords()
+
+        def check_coords_entry_validity(self, event: tk.Event, which_entry: WrappedEntry):
+            if not hasattr(which_entry, 'prev_value'):
+                which_entry.prev_value = '0'
+            try:
+                _ = int(which_entry._getval())
+                which_entry.prev_value = which_entry._getval().strip()
+            except (ValueError,):
+                which_entry._setval(which_entry.prev_value)
+                return
+            y1, x1, y2, x2 = self.get_coordinates()
+            self.set_coords_entries(Rect(Point(x1, y1), Point(x2, y2)))
+            self.draw_sel_rect_from_coords()
+
+        def make_early_widgets(self) -> None:
+            """Put a button or two on the bottom of the window before other widgets are built.
+            """
+            bottom_pane = ttk.Frame(self)
+            bottom_pane.pack(side=tk.BOTTOM, expand=tk.YES, fill=tk.X)
+            ttk.Button(bottom_pane, text="New thumbnail", command=self.handle_new_thumbnail).grid(column=0, row=0, sticky=(tk.W, tk.S, tk.E, tk.N))
+            ttk.Button(bottom_pane, text="Zoom in", command=not_implemented_GUI).grid(column=1, row=0, sticky=(tk.W, tk.S, tk.E, tk.N))
+            ttk.Button(bottom_pane, text="Zoom out", command=not_implemented_GUI).grid(column=2, row=0, sticky=(tk.W, tk.S, tk.E, tk.N))
+
+            coords = {'top': WrappedEntry(bottom_pane, width=8),
+                      'left': WrappedEntry(bottom_pane, width=8),
+                      'bottom': WrappedEntry(bottom_pane, width=8),
+                      'right': WrappedEntry(bottom_pane, width=8)}
+            self.coords = coords
+            for w in coords.values():
+                w.bind('<FocusOut>', lambda e, widg=w: self.check_coords_entry_validity(e, widg))
+            ttk.Label(bottom_pane, text="T").grid(column=10, row=0, sticky=(tk.S, tk.E, tk.N))
+            coords['top'].grid(column=11, row=0, sticky=(tk.W, tk.S, tk.N))
+            ttk.Label(bottom_pane, text="L").grid(column=12, row=0, sticky=(tk.S, tk.E, tk.N))
+            coords['left'].grid(column=13, row=0, sticky=(tk.W, tk.S, tk.N))
+            ttk.Label(bottom_pane, text="B").grid(column=14, row=0, sticky=(tk.S, tk.E, tk.N))
+            coords['bottom'].grid(column=15, row=0, sticky=(tk.W, tk.S, tk.N))
+            ttk.Label(bottom_pane, text="R").grid(column=16, row=0, sticky=(tk.S, tk.E, tk.N))
+            coords['right'].grid(column=17, row=0, sticky=(tk.W, tk.S, tk.N))
+
+            ttk.Label(bottom_pane, text="color: ").grid(column=18, row=0, sticky=(tk.S, tk.E, tk.N))
+            self.current_color = 'black'
+            self.current_color_widget = WrappedEntry(bottom_pane, width=12)
+            self.current_color_widget.grid(column=19, row=0, sticky=(tk.W, tk.S, tk.N))
+            self.current_color_widget._setval(self.current_color)
+            self.current_color_widget.bind('<FocusOut>', self.validate_and_change_selection_color)
+
+            ttk.Button(bottom_pane, text="OK", command=self.handle_OK).grid(column=30, row=0, sticky=(tk.W, tk.S, tk.E, tk.N))
+            ttk.Button(bottom_pane, text="Cancel", command=self.handle_cancel).grid(column=31, row=0, sticky=(tk.W, tk.S, tk.E, tk.N))
+
+            for r in (10, 19):
+                bottom_pane.columnconfigure(r, weight=1)
+
+        def validate_and_change_selection_color(self, event: tk.Event) -> None:
+            """Callback that handles the focus-leaving-the-selection-color-chooser-widget
+            event.
+            """
+            new_color = self.current_color_widget._getval().strip()
+            try:
+                self.canvas.winfo_rgb(new_color)        # Throw a TclError if new_color isn't a recognized color name
+            except (tk.TclError,):
+                # Color name unknown? Reset the widget's text to the previously understood color
+                self.current_color_widget._setval(self.current_color)
+                return
+            if new_color == self.current_color:
+                return
+
+            self.current_color = new_color
+            if self.selection_rect:
+                self.canvas.itemconfig(self.selection_rect, outline=new_color)
+            else:
+                self.set_coords_entries(Rect(Point(0, 0), Point(self.canvas.winfo_width(), self.canvas.winfo_height())))
+                self.draw_sel_rect_from_coords()
+
+        def start_dragging(self, event: tk.Event) -> None:
+            """Handle the beginning of a trim selection.
+            """
+            self.selection_rect_begin = event
+            if self.selection_rect:
+                self.canvas.delete(self.selection_rect)
+            self.selection_rect = None
+
+        def grow_selection(self, event: tk.Event) -> None:
+            """Handle mouse movement while the button is held down by updating the
+            selection rectangle and the displayed coordinates.
+            """
+            if self.selection_rect:
+                self.canvas.delete(self.selection_rect)
+            self.set_coords_entries(Rect(self.selection_rect_begin, event))
+            self.draw_sel_rect_from_coords()
+
+        def draw_sel_rect_from_coords(self) -> None:
+            """Draw the selection rectangle based on the contents of the .coords dictionary.
+            Erase any existing rectangle. Update the self.selection_rect attribute as
+            necessary.
+            """
+            if self.selection_rect:
+                self.canvas.delete(self.selection_rect)
+            y1, x1, y2, x2 = self.get_coordinates()
+            self.selection_rect = self.canvas.create_rectangle(x1, y1, x2, y2, fill=None, width=5, outline=self.current_color)
+
+        def set_coords_entries(self, the_coords: Rect):
+            """Set the entries in the .coords Entry fields to the coordinates in the
+            THE_COORDS Rect.
+            """
+            self.coords['top']._setval(the_coords.top)
+            self.coords['left']._setval(the_coords.left)
+            self.coords['bottom']._setval(the_coords.bottom)
+            self.coords['right']._setval(the_coords.right)
+
+        def make_top_level_menus(self) -> None:
+            """Don't inherit from the superclass. Don't do anything. There is no menu bar here.
+            """
+            pass
+
+        def zoom(self, delta: float) -> None:
+            """Don't inherit from the superclass. Don't do anything. We don't zoom in or out in
+            these windows.
+            """
+            pass
+
+    box = TrimVideoSelectionWindow(parent=parent_window, video_location=video_location, title=f"Set trim size for {video_location.name}")
+    box.lift()
+    box.focus_set()
+    box.grab_set()
+    box.wait_window()
+
+    return ret         # FIXME!
 
 
 class DatabaseInfoWindow(tk.Toplevel):
@@ -1779,8 +2061,6 @@ class DatabaseInfoWindow(tk.Toplevel):
 
 
 # Miscellaneous window-launching code.
-
-
 class OpenBrowserInfoWindowThread(threading.Thread):
     """Gathering the data displayed here can be slow on large database, so we spin the
     initial data-gathering off to another thread to keep the GUI responsive. Once

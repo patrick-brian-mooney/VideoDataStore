@@ -52,7 +52,7 @@ defaults = {
                           '.mpeg', '.ms-wmv', '.ogm', '.rmvb', '.sfv', '.swf', '.webm', '.wmv', ],
     'known_audio_types': ['.flac', '.m4a', '.mp3', '.wav', '.wma', '.ogg', '.aa', '.m4p', '.ape'],
     'never_process_types': ['.iso', ],
-    'ffmpeg_loc': None,                 # if not overriden in another config file, try to find it with Unix WHICH.
+    'ffmpeg_loc': None,                 # if not overridden in another config file, try to find it with Unix WHICH.
     'ffprobe_loc': None,                # As above. Note that Unix WHICH doesn't work under stock Windows, of course.
     'nice_loc': None,                   # As above, for the Unix `nice` program.
     'plugins_loc': 'plugins/',          # plugins directory, either absolute, or relative to the script's home directory

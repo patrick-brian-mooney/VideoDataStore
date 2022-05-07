@@ -32,8 +32,7 @@ class WordCloudVisualizer(plugins.BasePlugin):
                 self.hide = True
 
     def do_processing(self, database: mh.MetadataStore) -> typing.Iterable[typing.Tuple[str, tk.Toplevel]]:
-        """Do whatever actual processing is needed here. This sample plugin just pops up
-        a stupid-looking dialog.
+        """Get processing parameters,
         """
         import wordcloud
 

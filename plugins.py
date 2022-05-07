@@ -67,12 +67,12 @@ class BasePlugin(object, metaclass=abc.ABCMeta):
         tries to use the plugin to process it in any way. It will never be passed any
         parameters.
 
-        If a plugin needs to do any set-up at this time ,it can, though it should not do
+        If a plugin needs to do any set-up at this time, it can, though it should not do
         anything that substantially delays the process of starting the application --
-        this method, if present, will be run before the window is even visible! Long
-        processing here would make the application appear to be frozen.
+        this method, if present, will be run before the main window is even visible!
+        Long processing here would make the application appear to be frozen.
 
-        If long precessing at initiallization time *really is* absolutely necessary,
+        If long precessing at initialization time *really is* absolutely necessary,
         this method should spin off an additional thread to perform it and return
         quickly, then check to be sure that it's completed before doing any real
         processing later on.
@@ -113,7 +113,7 @@ class BasePlugin(object, metaclass=abc.ABCMeta):
 
 
 def do_about_plugins_box() -> None:
-    gu.not_implemented_GUI()
+    gu.not_implemented_GUI()                # FIXME!
 
 
 def get_plugin(f: Path) -> typing.Union[BasePlugin, None]:
@@ -158,7 +158,7 @@ def get_plugin(f: Path) -> typing.Union[BasePlugin, None]:
 
 
 def register_windows(main_window: 'MainWindow',
-                     window_data: typing.List[typing.Tuple[str, typing.Type[typing.Union[tk.Tk, tk.Toplevel]]]]) -> None:    # FIXME: annotate type!
+                     window_data: typing.List[typing.Tuple[str, typing.Type[typing.Union[tk.Tk, tk.Toplevel]]]]) -> None:
     """Take each window produced by a plugin and register it as a subwindow of MAIN_WINDOW.
     """
     for name, win in window_data:
