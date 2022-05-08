@@ -461,6 +461,7 @@ def schedule_frame_trim(parent_window: typing.Union[typing.Type[tk.Tk], typing.T
                 assert len(new_dim) == 4, f"ERROR! get_video_trim_size() returned dimensions with {len(new_dim)} numbers instead of 4!"
                 top, left, bottom, right = new_dim
                 argument_param = f'{right-left}:{bottom-top}:{left}:{top}'
+                # FIXME! Do we want to do a hard crop instead of a soft crop? https://video.stackexchange.com/a/4571
                 database.set_vf_option(f, 'crop', argument_param, suppress_write=True)
                 changed = True
     finally:
@@ -1323,7 +1324,8 @@ def get_incremental_tag_mode(which_store: mh.MetadataStore) -> typing.Iterable[t
         'Video order': {
             'kind': list,
             'validator': None,
-            'initial': ['Alphabetic', 'Random', 'By file date', 'Folder by folder'],
+            'initial': ['Alphabetic', 'Random', 'By file date', 'Folder by folder', 'By video play time',
+                        'By file size', 'By video frame size'],
         },
         'Reverse order': {
             'kind': bool,
@@ -1333,7 +1335,7 @@ def get_incremental_tag_mode(which_store: mh.MetadataStore) -> typing.Iterable[t
     })
     if not options:
         return list()
-    if options['Video order'] == 'By file date':
+    if options['Video order'] == 'By file date':        #FIXME: spin this off to a method in metadata_handling that checks for whether the data exists/is stale.
         ret = sorted([i for i in which_store], key=lambda item: which_store[item]['file_metadata']['st_mtime'])
     elif options['Video order'] == "Alphabetic":
         ret = sorted([i for i in which_store], key=lambda item: Path(item).resolve().name)
@@ -1343,6 +1345,15 @@ def get_incremental_tag_mode(which_store: mh.MetadataStore) -> typing.Iterable[t
             random.shuffle(ret)
     elif options['Video order'] == 'Folder by folder':
         ret = sorted([i for i in which_store], key=str)
+    elif options['Video order'] == 'By video play time':
+        ret = [i for i in which_store]
+        ret.sort(key=which_store.get_video_play_time)
+    elif options['Video order'] == 'By file size':          #FIXME: spin this off to a method in metadata_handling that checks for whether the data exists/is stale.
+        ret = [i for i in which_store]
+        ret.sort(key=which_store.get_video_file_size)
+    elif options['Video order'] == 'By video frame size':   #FIXME: spin this off to a method in metadata_handling that checks for whether the data exists/is stale.
+        ret = [i for i in which_store]
+        ret.sort(key=which_store.get_video_frame_size)
     else:
         raise RuntimeError("user somehow selected invalid option from 'how to sort?' Listbox!")
     if options['Reverse order']:

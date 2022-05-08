@@ -1883,7 +1883,7 @@ class MainWindow(tk.Tk):
     @gu.trap_and_report_errors
     def do_incremental_tag(self) -> None:
         """Display the Incremental Tagging window: create one if there isn't yet one, or
-        bring the existing one to the top, if there is an exisint one.
+        bring the existing one to the top, if one does already exist.
         """
         if self.subwindows['incremental tag']:
             self.subwindows['incremental tag'].lift()

@@ -11,6 +11,7 @@ import collections
 import datetime
 import functools
 import json
+import numbers
 import os
 import pickle
 import shlex
@@ -914,7 +915,7 @@ class MetadataStore(MutableMapping):
         except Exception:
             pass
         try:
-            ret = ret.strip() + f" (with {sum([len(f['tags'])  if ('tags' in f) else 0 for f in self])} total tags) "
+            ret = ret.strip() + f" (with {sum([len(f['tags']) if ('tags' in f) else 0 for f in self])} total tags) "
         except Exception:
             pass
         try:
@@ -1357,9 +1358,9 @@ class MetadataStore(MutableMapping):
 
     def _disk_representation(self) -> typing.Dict[str, typing.Union[int, float, str, dict]]:
         """Produce the on-disk representation of SELF, which is a dict that encodes the
-        data. This contains, and mostly but not entirely consists of, the SELF.mapping
+        data. This contains, and mostly but not entirely, consists of the SELF.mapping
         underlying dictionary. It also includes a file-version number, which is not the
-        same as the version of VideoDataStore;
+        same as the version of VideoDataStore.
         """
         return {
             'version': utils.file_version,
@@ -1480,6 +1481,31 @@ class MetadataStore(MutableMapping):
                 if which_tag in [t.strip().lower() for t in self[f]['tags']]:
                     ret.append(Path(f))
         return ret
+
+    def get_video_play_time(self, which_file: typing.Union[str, Path]) -> datetime.time:
+        """Get the cached video play time for WHICH_FILE, assuming it is cached in SELF.
+        """
+        try:
+            ret = datetime.datetime.strptime(self[which_file]["movie_metadata"]["length"], '%H:%M:%S.%f')
+            return ret.time()
+        except (KeyError, ValueError,):
+            return datetime.time()
+
+    def get_video_file_size(self, which_file: typing.Union[str, Path]) -> int:
+        """Get the cached video file size for WHICH_FILE, assuming it is cached in SELF.
+        """
+        try:
+            return self[which_file]["file_metadata"]["cache_size"]
+        except (KeyError,):
+            return 0
+
+    def get_video_frame_size(self, which_file: typing.Union[str, Path]) -> int:
+        """Get the cached area (in pixels) for WHICH_FILE, assuming it is cached in SELF.
+        """
+        try:
+            return int(self[which_file]["movie_metadata"]["frame height"]) * int(self[which_file]["movie_metadata"]["frame width"])
+        except (KeyError, ValueError, TypeError):
+            return 0
 
     def _ensure_next_processing(self, which_file: Path) -> None:
         """Makes ABSOLUTELY SURE that self[which_file] has a 'next_processing' dictionary
