@@ -662,6 +662,30 @@ class WrappedLabel(ttk.Label):
         return self.cget('text')
 
 
+class WrappedCombobox(ttk.Combobox):
+    """Just a wrapper for a Combobox widget that consists a consistent interface for use
+    with dialog boxes.
+    """
+    def __init__(self, *pargs, **kwargs):
+        assert 'variable' not in kwargs, "The WrappedCombobox constructor cannot take a VARIABLE parameter! Use a standard Tkinter ttk.Combobox if you want to do that."
+        self.underlying_variable = tk.StringVar()
+        ttk.Combobox.__init__(self, textvariable=self.underlying_variable, *pargs, **kwargs)
+
+    def _getval(self) -> str:
+        """Get the value of the widget. Annoyingly, Tkinter widgets don't all have a
+        unified name for the routine that gets the current value of the control, and
+        though several use .get(), at least one control widget uses that name to mean
+        something else, and at least one doesn't have a .get() method at all.
+        """
+        return self.underlying_variable.get()
+
+    def _setval(self, value: typing.Any) -> None:
+        """Set the current value of the Checkbutton to True (checked) or False (not
+        checked).
+        """
+        self.underlying_variable.set(value if isinstance(value, str) else str(value))
+
+
 # This selection_rect stores and dispatches snippets of code. It's used by MainWindow to queue GUI-updating code that needs
 # to be executed from the main execution thread but needs to be queued from another thread.
 class TaskScheduler(object):

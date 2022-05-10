@@ -10,6 +10,7 @@ import io
 import os
 from pathlib import Path
 import pprint
+import re
 import shlex
 import shutil
 import subprocess
@@ -1213,19 +1214,20 @@ class VideoFilter(ttk.Frame):
         self.last_keystroke = None      # Or a float from time.monotonic()
         self.make_widgets()
 
-    def _list_filter(self, what_filter: str, id: str) -> bool:
-        """Loosely matches the items in the MainTreeView against the string WHAT_FILTER.
-        More specifically, WHAT_FILTER matches an item with ID if WHAT_FILTER case-
+    def _filter_list_by_exact_phrase(self, match_text: str,
+                                     id: str) -> bool:
+        """Loosely matches the items in the MainTreeView against the string MATCH_TEXT.
+        More specifically, MATCH_TEXT matches an item with ID if MATCH_TEXT case-
         insensitively and without considering diacritics appears in the name of that
         item, or if that string appears in a tag attached to that item. If it matches,
-        then _list_filter() returns FALSE, meaning that the item *should not be
-        filtered out* (because it matches); otherwise, it returns True, indicating that
-        the item *should be filtered out* (because it does not match). This is perhaps
-        counterintuitive: it is the boolean inverse of the question "should this item
-        be in the list?"
+        then _filter_list_by_exact_phrase() returns FALSE, meaning that the item *should
+        not be filtered out* (because it matches); otherwise, it returns True,
+        indicating that the item *should be filtered out* (because it does not match).
+        This is perhaps counterintuitive: it is the boolean inverse of the question
+        "should this item be in the list?"
         """
         assert id in self.master.master.displayed_database
-        comparator = utils.default_sort(what_filter).strip()
+        comparator = utils.default_sort(match_text).strip()
         if comparator in id:
             return False
         for t in self.master.master.displayed_database[id]['tags']:
@@ -1233,10 +1235,80 @@ class VideoFilter(ttk.Frame):
                 return False
         return True
 
-    def handle_entry_change(self, event: typing.Optional[tk.Event] = None) -> None:
-        """Handle a change to the content of the filter
+    def _filter_list_by_any_word(self, match_text: str,
+                                 id: str) -> bool:
+        """Loosely matches the items in the MainTreeView against the string MATCH_TEXT,
+        where MATCH_TEXT is a whitespace-separated list of words, any of which may (case
+        insensitively) match the file name or any tag associated with the file.
+
+        The return value has the same meaning as in the other filterbar filter
+        functions: True means it SHOULD BE FILTERED (i.e., not appear on the list), and
+        False means it SHOULD NOT BE FILTERED (i.e., should not appear on the list).
         """
-        # First: if it last keystroke wasn't long ago enough, don't filter: there are other filtration events scheduled
+        assert id in self.master.master.displayed_database
+        comparator = set([utils.default_sort(i).strip() for i in utils.default_sort(match_text).strip().split()])
+        title = Path(id)
+        title_comparator = set([title.parent] + [utils.default_sort(i).strip() for i in utils.default_sort(title.name).strip().split()])
+        if comparator.intersection(title_comparator):
+            return False
+        if comparator.intersection(set([utils.default_sort(i).strip() for i in self.master.master.displayed_database[id]['tags']])):
+            return False
+        return True
+
+    def _filter_list_by_every_word(self, match_text: str,
+                                   id: str) -> bool:
+        """Loosely matches the items in the MainTreeView against the string MATCH_TEXT,
+        where a match means that every word in the whitespace-separated textual list
+        provided in the string MATCH_TEXT appears in either the name of the file or the
+        tags associated with the file.
+
+        The return value has the same meaning as in the other filterbar filter
+        functions: True means it SHOULD BE FILTERED (i.e., not appear on the list), and
+        False means it SHOULD NOT BE FILTERED (i.e., should not appear on the list).
+        """
+        assert id in self.master.master.displayed_database
+        id_comparator = utils.default_sort(id).strip()
+        tags_comparator = [utils.default_sort(i).strip() for i in self.master.master.displayed_database[id]['tags']]
+        for w in [utils.default_sort(i).strip() for i in utils.default_sort(match_text).strip().split()]:
+            if w in id_comparator:
+                continue
+            if w not in tags_comparator:
+                return True
+        return False
+
+    def _filter_list_by_regex(self, match_text: str,
+                              id: str) -> bool:
+        """(Non-loosely) matches the items in the MainTreeView against the regular
+        expression MATCH_TEXT, where "a match" means that the MATCH_TEXT regex matches
+        either the filename or else one of the tags associated with that file in the
+        database. Unlike other filterbar matching modes, this function matches the exact
+        regex entered without pre-processing it in any way whatsoever: no stripping of
+        whitespace from the ends, no caefolding -- all of these could change the meaning
+        of the regex.
+
+        The return value has the same meaning as in the other filterbar filter
+        functions: True means it SHOULD BE FILTERED (i.e., not appear on the list), and
+        False means it SHOULD NOT BE FILTERED (i.e., should not appear on the list).
+        """
+        assert id in self.master.master.displayed_database
+        regex = utils.regex_compile(match_text)
+        if re.match(regex, Path(id).name):
+            return False
+        for t in self.master.master.displayed_database[id]['tags']:
+            if re.match(regex, t):
+                return False
+        return True
+
+    def _get_quick_filter_func(self) -> typing.Callable:
+        """Get the function that should be used to filter the file list, based on the
+        current selection in the "Match type:" menu.
+        """
+        return self.match_mode.filter_procs[self.match_mode._getval()]
+
+    def handle_entry_change(self, event: typing.Optional[tk.Event] = None) -> None:
+        """Handle a change to the content of the filter.
+        """
+        # First: if it last keystroke wasn't long ago enough, don't filter: there are other filtration events scheduled.
         if time.monotonic() < (self.last_keystroke + (pref('filter-delay')/1000)):
             return
 
@@ -1248,8 +1320,10 @@ class VideoFilter(ttk.Frame):
 
         old_sel = scroller.selection() or None
 
-        if self.entry_text.get().strip():
-            scroller.filter(filter_proc=lambda item: self._list_filter(self.entry_text.get().strip(), item))
+        current_filter_text = self.entry_text.get().strip()
+        current_filter = self._get_quick_filter_func()
+        if current_filter_text:
+            scroller.filter(filter_proc=lambda item: current_filter(current_filter_text, item))
         else:
             scroller.filter(None)
 
@@ -1274,9 +1348,26 @@ class VideoFilter(ttk.Frame):
         self.entry_text.delete(0, 'end')
         self.handle_entry_change(event)
 
+    def change_match_mode(self, *event) -> None:
+        self.match_mode.selection_clear()
+        self.last_keystroke = 0                 # Trick the "has it been long enough since we typed?" check.
+        self.handle_entry_change()
+
     def make_widgets(self):
-        self.filter_label = ttk.Label(self, text="Quick filter: ")
-        self.filter_label.pack(side=tk.LEFT, expand=tk.NO)
+        ttk.Label(self, text="Quick filter: ").pack(side=tk.LEFT, expand=tk.NO)
+
+        self.match_mode = gu.WrappedCombobox(self)
+        self.match_mode.filter_procs = { 'Exact phrase': self._filter_list_by_exact_phrase,
+                                         'All words': self._filter_list_by_every_word,
+                                         'Any word': self._filter_list_by_any_word,
+                                         'RegEx': self._filter_list_by_regex, }
+        self.match_mode['values'] = list(self.match_mode.filter_procs.keys())
+        self.match_mode.current(0)
+        self.match_mode.state(['readonly'])
+        self.match_mode.bind('<<ComboboxSelected>>', self.change_match_mode)
+        self.match_mode.pack(side=tk.RIGHT, expand=tk.NO)
+        ttk.Label(self, text="Match by: ").pack(side=tk.RIGHT, expand=tk.NO)
+
         self.entry_text = gu.WrappedEntry(self)
         self.entry_text.pack(side=tk.RIGHT, expand=tk.YES, fill=tk.X)
         self.entry_text.bind('<Key>', func=lambda e: self.respond_to_entry_change(e))

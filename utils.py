@@ -11,6 +11,7 @@ import json
 import locale
 import os
 from pathlib import Path
+import re
 import subprocess
 import typing
 import unicodedata
@@ -274,6 +275,11 @@ def default_sort(the_input: str) -> str:
     strips Unicode diacritics and lowercases the input.
     """
     return strip_diacritics(the_input).casefold()
+
+
+@functools.lru_cache(maxsize=None)
+def regex_compile(the_input: str) -> re.Pattern:
+    return re.compile(the_input)
 
 
 def path_of(what: str) -> typing.Union[str, None]:
