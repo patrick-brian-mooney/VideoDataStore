@@ -858,7 +858,7 @@ def redirect_prints_to_status_bar(the_status_bar: 'StatusBar',
 class StatusBarRedirector():
     """"A decorator version of redirect_prints_to_status_bar. (Actually, any decorator
     that takes parameters" is in fact a decorator FACTORY; many thanks to the people
-    who helped me work this out:
+    who helped me work this out:)
 
     https://www.reddit.com/r/learnpython/comments/tj6jz2/on_the_mechanics_of_function_decoration/
 

@@ -1924,12 +1924,17 @@ class MainWindow(tk.Tk):
 
     @gu.only_if_DB_loaded
     @gu.trap_and_report_errors
-    @gu.TextBoxRedirector
     def do_recontainerize_deprecated(self) -> None:
         """Schedule recontainerization of all files in "deprecated" formats, a decision
         made by looking at the 'deprecated_containers' prefs key.
         """
-        mh.schedule_deprecated_recontainerizing(self.displayed_database)
+        data = gu.get_data_from_user({'Re-containerize even if size increases': {'kind': bool, 'initial': True, 'validator': None}})
+        if not data:
+            return
+        self.set_window_status("Scheduling re-containerization of videos in deprecated formats ...", True, False)
+        gu.redirect_prints_to_status_bar(self.status_bar, True, mh.schedule_deprecated_recontainerizing,
+                                         self.displayed_database, data['Re-containerize even if size increases'])
+        self.set_default_window_status(False)
 
     @gu.only_if_DB_loaded
     @gu.trap_and_report_errors

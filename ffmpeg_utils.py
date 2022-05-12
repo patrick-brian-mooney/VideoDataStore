@@ -14,6 +14,14 @@ import utils
 from utils import pref
 
 
+def default_processing_goals(**kwargs) -> typing.Dict[str, typing.Union[bool]]:
+    """Get a default "processing goals" dictionary. Fill in the dictionary based on
+    keyword arguments that are passed in.
+    """
+    return dict(collections.ChainMap(kwargs, {'allow_size_increase': False}))
+
+
+
 def get_argument_parameter(arguments: typing.List[str],
                            which_argument: str) -> typing.Union[str, None]:
     """Given ARGUMENTS, a list of command-line arguments, extract the parameter for

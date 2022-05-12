@@ -150,6 +150,26 @@ def _report_ffmpeg_error(which_db: 'MetadataStore',
     raise StopProcessingThisFile
 
 
+def _size_is_acceptable(old_size: int, new_size: int,
+                        allow_size_increase: bool,
+                        ignore_size_of_decrease: bool = False) -> bool:
+    """Decide whether the NEW_SIZE of a processed file is acceptable, based on its
+    OLD_SIZE and whether to ALLOW_SIZE_DECREASE. If IGNORE_SIZE_OF_DECREASE is True,
+    any decrease, or equality of OLD_SIZE with NEW_SIZE, is considered to be good
+    enough; otherwise, the amount by which NEW_SIZE has to be less than OLD_SIZE to
+    be acceptable is controlled by the max_postcomp_size_ratio preference setting.
+    """
+    if allow_size_increase:
+        return True
+    if new_size > old_size:
+        return False
+    if ignore_size_of_decrease:
+        return True
+    if new_size <= (pref('max_postcomp_size_ratio') * old_size):
+        return True
+    return False
+
+
 def _simple_video_process(which_db: 'MetadataStore',
                           which_file: Path,
                           initial_arguments: typing.List[str],
@@ -184,16 +204,10 @@ def _simple_video_process(which_db: 'MetadataStore',
         return False
 
     # Check for, and handle, success
-    # First, are we just re-containerizing? If we are, we're not concerned about file size.
-    if fu.is_only_copying(initial_arguments):
+    if _size_is_acceptable(outfile.stat().st_size, which_db[which_file]['file_metadata']['st_size'],
+                           which_db[which_file]['next_processing_params']['allow_size_increase']):
         which_db[which_file]['next_processing'] = [][:]
-        successful = True
-
-    # If we've decreased the size enough, or we're just copying video (or re-containerizing Flash video) and we
-    # haven't increased the file size, declare success, remove processing instructions from the cache, and flag the
-    # file as 'recompressed'.
-    elif (outfile.stat().st_size <= (pref('max_postcomp_size_ratio') * which_db[which_file]['file_metadata']['st_size'])):
-        which_db[which_file]['next_processing'] = [][:]
+        del which_db[which_file]['next_processing_params']
         successful = True
         if not fu.is_only_copying_video(arguments):
             which_db[which_file]['recompressed'] = True
@@ -254,27 +268,30 @@ def _two_pass_video_process(which_db: 'MetadataStore',
                 which_db[which_file]['recompressed'] = True
         except (ValueError, IndexError, KeyError):
             pass
-        try:
+
+        if _size_is_acceptable(outfile.stat().st_size, which_db[which_file]['file_metadata']['st_size'],
+                               which_db[which_file]['next_processing_params']['allow_size_increase'], True):
+            try:
+                st_data = which_file.stat()
+                outfile.replace(which_file)
+                os.utime(which_file, (st_data.st_atime, which_db[which_file]['original_mdate']))
+                _ = which_db.get_filesystem_metadata(which_file), which_db.get_movie_metadata(which_file)   # Force metadata update.
+
+                # OK, clean up the two-pass logfiles
+                for f in (list(Path(os.getcwd()).rglob('ffmpeg2pass*.log')) + list(Path(os.getcwd()).rglob('ffmpeg2pass*log.temp')) + list(Path(os.getcwd()).rglob('ffmpeg2*log.mbtree'))):
+                    try:
+                        os.unlink(f)
+                    except (OSError,):
+                        print("Warning! unable to delete the log file: %s" % f)
+            except (OSError,):
+                pass
+            return True
+        else:
             if os.path.getsize(outfile) >= os.path.getsize(which_file):
                 # If, despite everything, we've produced a larger (or same-but-recompressed) file, delete it and signal failure.
                 outfile.unlink()
                 print("ERROR! Recompressed file does not save any space! Keeping original ...")
                 return False
-
-            st_data = which_file.stat()
-            outfile.replace(which_file)
-            os.utime(which_file, (st_data.st_atime, which_db[which_file]['original_mdate']))
-            _ = which_db.get_filesystem_metadata(which_file), which_db.get_movie_metadata(which_file)   # Force metadata update.
-
-            # OK, clean up the two-pass logfiles
-            for f in (list(Path(os.getcwd()).rglob('ffmpeg2pass*.log')) + list(Path(os.getcwd()).rglob('ffmpeg2pass*log.temp')) + list(Path(os.getcwd()).rglob('ffmpeg2*log.mbtree'))):
-                try:
-                    os.unlink(f)
-                except (OSError,):
-                    print("Warning! unable to delete the log file: %s" % f)
-        except (OSError,):
-            pass
-        return True
 
     except Exception as errrr:
         print("Unable to process! The system said: %s" % errrr)
@@ -477,6 +494,9 @@ def read_and_validate_database(from_where: Path) -> MutableMapping:
                 break
         if 'next_processing' not in file_data['data'][p]:
             file_data['data'][p]['next_processing'] = list()
+        if file_data['data'][p]['next_processing']:
+            if 'next_processing_params' not in file_data['data'][p]:
+                file_data['data'][p]['next_processing_params'] = fu.default_processing_goals()
         if 'tags' not in file_data['data'][p]:
             file_data['data'][p]['tags'] = list()
         else:           # eliminate duplicates while preserving order
@@ -1508,12 +1528,14 @@ class MetadataStore(MutableMapping):
             return 0
 
     def _ensure_next_processing(self, which_file: Path) -> None:
-        """Makes ABSOLUTELY SURE that self[which_file] has a 'next_processing' dictionary
-        entry.
+        """Makes ABSOLUTELY SURE that self[which_file] has a 'next_processing' list and a
+        'next_processing_params' dictionary.
         """
         assert isinstance(which_file, Path)
         if ('next_processing' not in self[which_file]) or not isinstance(self[which_file]['next_processing'], list):
             self[which_file]['next_processing'] = list()
+        if ('next_processing_params' not in self[which_file]) or not isinstance(self[which_file]['next_processing'], dict):
+            self[which_file]['next_processing_params'] = fu.default_processing_goals()
 
     def clear_next_processing(self, which_file: Path) -> None:
         """Make sure that WHICH_FILE is not scheduled for any work on the next processing
@@ -2101,7 +2123,8 @@ class MetadataStore(MutableMapping):
 
 
 # Utility functions for scheduling work to be done on files.
-def schedule_deprecated_recontainerizing(which_store: MetadataStore) -> None:
+def schedule_deprecated_recontainerizing(which_store: MetadataStore,
+                                         even_if_size_increase: bool = False) -> None:
     """Take any Flash videos with the .flv extension and transfer their data to an
     .mp4 container. Also do the same for containers in other deprecated formats, as
     defined in the 'deprecated_containers' prefs key.
@@ -2127,6 +2150,8 @@ def schedule_deprecated_recontainerizing(which_store: MetadataStore) -> None:
             which_store.validate_codec_specs(p)
             which_store.set_argument_parameter(p, '-acodec', 'copy', only_if_absent=True)
             which_store.set_argument_parameter(p, '-vcodec', 'copy', only_if_absent=True)
+            if even_if_size_increase:
+                which_store[p]['next_processing_params']['allow_size_increase'] = True
             total += 1
     if total:
         print("Scheduled %d videos in deprecated formats for recontainerization!" % total)
