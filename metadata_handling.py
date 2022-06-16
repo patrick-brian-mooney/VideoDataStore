@@ -170,6 +170,23 @@ def _size_is_acceptable(old_size: int, new_size: int,
     return False
 
 
+def run_process(arguments: typing.List[str]) -> subprocess.CompletedProcess:
+    """Run a program (at this time, always ffmpeg). The calling thread (which will
+    never be the main GUI thread, when calling from a GUI, which calls
+    process_videos_in_separate_thread() to start the batch processing task) blocks
+    until the process is finished running. (But if we're driving this process from a
+    Python REPL, or if, gods forbid, we ever build a CLI for it, it will run in the
+    same thread as everything else in the program, which is also as intended.)
+
+    The upshot is that the batch processing thread is blocked, but the main GUI
+    thread is not, and batch processing can happen in the background while the GUI
+    remains usable.
+
+    #FIXME: ultimately we want to spawn this off to a separate process using the multiprocessing module.
+    """
+    return subprocess.run(arguments, stderr=subprocess.STDOUT, stdout=subprocess.PIPE, universal_newlines=True)
+
+
 def _simple_video_process(which_db: 'MetadataStore',
                           which_file: Path,
                           initial_arguments: typing.List[str],
@@ -194,7 +211,7 @@ def _simple_video_process(which_db: 'MetadataStore',
         print("\nPROCESSING: copying data from %s to new container" % which_file.absolute().relative_to(metadata_location))
     arguments.append(str(outfile))
 
-    completed_process = subprocess.run(arguments, stderr=subprocess.STDOUT, stdout=subprocess.PIPE, universal_newlines=True)
+    completed_process = run_process(arguments)
     if completed_process.returncode:
         _report_ffmpeg_error(which_db, ffmpeg_output=completed_process.stdout, return_code=completed_process.returncode, which_file=which_file, outfile=outfile)
     if not (outfile.exists() and outfile.is_file()):    # Seems unlikely if we made it this far, but check anyway.
@@ -244,13 +261,13 @@ def _two_pass_video_process(which_db: 'MetadataStore',
         print("PROCESSING: first pass: %s at bitrate %s" % (which_file.absolute().relative_to(metadata_location.parent), bitrate))
         first_pass = initial_arguments + ["-c:v", pref('default_video_codec'), "-b:v", str(bitrate), "-pass", "1", "-an", "-f", "mp4", "/dev/null"]
 
-        completed_process = subprocess.run(first_pass, stderr=subprocess.STDOUT, stdout=subprocess.PIPE, universal_newlines=True)
+        completed_process = run_process(first_pass)
         if completed_process.returncode:
             _report_ffmpeg_error(which_db, ffmpeg_output=completed_process.stdout, return_code=completed_process.returncode, which_file=which_file, outfile=outfile)
 
         print("PROCESSING: second pass: %s at bitrate %s" % (which_file.absolute().relative_to(metadata_location.parent), bitrate))
         second_pass = initial_arguments + ["-c:v", pref('default_video_codec'), "-b:v", str(bitrate), "-pass", "2", str(outfile)]
-        completed_process = subprocess.run(second_pass, stderr=subprocess.STDOUT, stdout=subprocess.PIPE, universal_newlines=True)
+        completed_process = run_process(second_pass)
         if completed_process.returncode:
             _report_ffmpeg_error(which_db, ffmpeg_output=completed_process.stdout, return_code=completed_process.returncode, which_file=which_file, outfile=outfile)
         if not (outfile.exists() and outfile.is_file()):  # Seems unlikely if we made it this far, but check anyway.
@@ -305,7 +322,7 @@ def _two_pass_video_process(which_db: 'MetadataStore',
 
 def process_video(which_db: 'MetadataStore',
                   which_file: Path,
-                  suppress_write: bool=False) -> bool:
+                  suppress_write: bool = False) -> bool:
     """Process a single video, using the parameters in the 'next_processing' field
     of the stored metadata for the video. If processing is successful, empty the
     'next_processing' list. If video was recompressed, set the 'recompressed' flag
@@ -392,48 +409,104 @@ def process_video(which_db: 'MetadataStore',
             which_db.write_data()
 
 
-def process_videos(which_db: 'MetadataStore') -> None:
+def process_videos(which_db: 'MetadataStore',
+                   setup_proc: typing.Optional[typing.Callable[[typing.Callable], typing.Any]] = None,
+                   teardown_proc: typing.Optional[typing.Callable] = None,
+                   update_proc: typing.Optional[typing.Callable[[numbers.Number], None]] = None) -> None:
     """Starts a processing run for all videos that need processing. Determines whether
     a video needs processing based on whether there is a non-empty 'next_processing'
     list stored in the video's metadata. For each video that needs processing, this
     function processes it using the stored 'next_processing' parameters.
+
+    If SETUP_PROC is provided, it will be called before processing begins, and will
+    be passed the do_cancel() function. This is used by the GUI, which captures the
+    do_cancel function and binds it to a "Cancel" button. do_cancel eats any
+    parameters passed to it: it doesn't need any, but this lets it be used as a
+    Tkinter callback. The second parameter passed to the SETUP_PROC is the total
+    number of videos to be processed, which is useful when setting an upper limit on
+    a status bar, for instance.
+
+    If TEARDOWN_PROC is provided, it will be called with no arguments when the
+    processing run has completed.
+
+    UPDATE_PROC, if not None, is called after every video is processed and passed
+    the total number of videos processed so far, which is useful if, for isntance,
+    updating a status bar.
+
+    #FIXME: this is run in a separate thread, but it updates WHICH_DB. The
+    possibility of concurrent updates to the same attributes clobbering data is
+    small, but not nonexistent. A future version should be more careful about gating
+    attribute changes.
     """
     consecutive_errors = 0
+    cancel = False
     videos_to_process = which_db._videos_to_process
 
-    if videos_to_process:
-        print("Beginning to process video queue at: " + datetime.datetime.now().isoformat())
-        for i, p in enumerate(videos_to_process):
+    if not videos_to_process:
+        print("No videos queued for processing!")
+        return
+
+    def do_cancel(*e) -> None:
+        nonlocal cancel
+        cancel = True
+
+    if setup_proc:
+        setup_proc(do_cancel, len(videos_to_process))
+
+    print("Beginning to process video queue at: " + datetime.datetime.now().isoformat())
+    i = 0
+
+    try:
+        while videos_to_process and not cancel:
+            i += 1
+            p = videos_to_process.pop()
             if (i+1) % 5 == 0:
                 print("\n\n\nProcessing %d of %d videos." % (i + 1, len(videos_to_process)))
-                which_db.write_data()       # Just to be safe.
             if process_video(which_db, p, suppress_write=False):
                 consecutive_errors = 0
             else:
                 consecutive_errors += 1
                 if consecutive_errors >= 20:
                     pass # raise RuntimeError("Twenty consecutive unprocessable files!")
-        which_db.write_data()
-    else:
-        print("No videos queued for processing!")
+            if update_proc:
+                update_proc(i)
+            which_db.write_data()
+    finally:
+        if teardown_proc:
+            teardown_proc()
 
 
 class BatchProcessingThread(threading.Thread):
-    def __init__(self, parent: 'MainWindow'):
+    def __init__(self, parent: 'MainWindow',
+                 setup_proc: typing.Optional[typing.Callable] = None,
+                 teardown_proc: typing.Optional[typing.Callable] = None,
+                 update_proc: typing.Optional[typing.Callable[[numbers.Number], None]] = None):
         threading.Thread.__init__(self)
         self.parent = parent
+        self.setup_proc = setup_proc
+        self.teardown_proc = teardown_proc
+        self.update_proc = update_proc
 
     def run(self) -> None:
-        gu.thread_safe_text_box_redirector(process_videos, scheduler=self.parent.scheduler,
-                                           which_db=self.parent.displayed_database)
+        """By the time we get here, sys.stdout and sys.stderr need to be already
+        redirected to something thread-safe if they need to be redirected to
+        something thread-safe.
+        """
+        process_videos(which_db=self.parent.displayed_database, setup_proc=self.setup_proc,
+                       teardown_proc=self.teardown_proc, update_proc=self.update_proc)
         self.parent.scheduler.queue_task(self.parent.set_window_status, "All files processed!", True, True)
         self.parent.scheduler.queue_task(setattr, self.parent, 'batch_processing_thread', None)
 
 
-def process_videos_in_separate_thread(main_window: 'MainWindow') -> None:
+def process_videos_in_separate_thread(main_window: 'MainWindow',
+                                      batch_window: typing.Optional['BatchProcessingProgressWindow'] = None,
+                                      setup_proc: typing.Optional[typing.Callable] = None,
+                                      teardown_proc: typing.Optional[typing.Callable] = None,
+                                      update_proc: typing.Optional[typing.Callable[[numbers.Number], None]] = None,
+                                      ) -> None:
     """Run process_videos(), but spin it off to a separate thread. This is really only
     useful from the GUI, and therefore we want to be careful about how it might
-    trigger GUI updates, so it prints through thread_safe_text_box_redicector() to
+    trigger GUI updates, so it prints through thread_safe_text_box_redirector() to
     be sure. For that reason, and because the thread it spawns needs to be tracked
     by the GUI's MainWindow, it needs to be passed a MainWindow object as
     MAIN_WINDOW.
@@ -442,7 +515,8 @@ def process_videos_in_separate_thread(main_window: 'MainWindow') -> None:
         main_window.set_window_status("Already running a batch processing job!", True, True)
         return
 
-    main_window.batch_processing_thread = BatchProcessingThread(main_window)
+    main_window.batch_processing_thread = BatchProcessingThread(main_window, setup_proc=setup_proc,
+                                                                teardown_proc=teardown_proc, update_proc=update_proc)
     main_window.batch_processing_thread.run()
 
 
@@ -1837,7 +1911,7 @@ class MetadataStore(MutableMapping):
             new_height -= 1
         while new_width % pref('video_size_factor') != 0:
             new_width -= 1
-        self.set_vf_option(which_file, 'scale', '%d:%d' % (new_width, new_height))
+        self.set_vf_option(which_file, 'scale', '%d:%d' % (new_width, new_height), suppress_write=True)
         if not suppress_write:
             self.write_data()
 
@@ -2064,9 +2138,9 @@ class MetadataStore(MutableMapping):
 
     def select_videos_from_movie_metadata(self,
                                           filter_func: callable,
-                                          movie_field_name: str=None,
-                                          desired_type: type=None,
-                                          exclude_recompressed_files: bool=False) -> typing.List[Path]:
+                                          movie_field_name: str = None,
+                                          desired_type: type = None,
+                                          exclude_recompressed_files: bool = False) -> typing.List[Path]:
         """Finds all videos matching the criteria operating in FILTER_FUNC. Returns a list
         of all videos that satisfy FILTER_FUNC's criteria. That is, it passes the
         necessary data about each file to FILTER_FUNC and passes back a list of all
@@ -2206,7 +2280,7 @@ def schedule_hi_bitrate_downsizing(which_store: MetadataStore) -> None:
         except (ValueError,):
             return False
         if (utils.kush_gauge(rec['frame width'], rec['frame height']) * pref('max_kush_gauge_leeway')) <= int(rec['bitrate']):
-            return True
+                return True
         return False
 
     hi_bitrate_videos = which_store.select_videos_from_movie_metadata(find_hi_bitrate, exclude_recompressed_files=True)
@@ -2301,9 +2375,15 @@ def schedule_audio_recompression(which_store: MetadataStore) -> None:
     which_store.write_data()
 
 
-force_test = True
+
 if __name__ == "__main__":
+    force_test = True
     if force_test:
+        from pprint import pprint
+        ret = run_process(['ls', '-la'])
+        pprint(ret.__dict__)
+        sys.exit()
+    if False:
         import sys
         import gui
         w = gui.MainWindow(Path('/media/patrick/b42ae87d-c564-4aaf-957d-23f0072ac43d/.oubliette/.metadata.dat'))

@@ -35,7 +35,7 @@ website_URL = "https://bitbucket.org/patrick-brian-mooney/videodatastore/"
 defaults = {
     # Some constants that affect decision-making
     'max_postcomp_size_ratio': 0.90,    # A ratio of 0.85, for instance, means a recompressed video may be at most 85% of its original size. If not, we try again.
-    'max_kush_gauge_leeway:': 1.1,      # 1.2 means: if a video's bitrate is more than 20% over what its Kush gauge value says the bitrate should be, it's a "high bitrate" video.
+    'max_kush_gauge_leeway': 1.1,      # 1.2 means: if a video's bitrate is more than 20% over what its Kush gauge value says the bitrate should be, it's a "high bitrate" video.
     'kush_gauge_motion_prediction': 15, # How much to anticipate motion within a video when calculating upper bitrate?
     'max_video_width': 1366,
     'max_video_height': 676,
@@ -47,7 +47,7 @@ defaults = {
     'default_video_codec': 'libx264',   # codec name (as understood by ffmpeg) to use when re-encoding video
     'default_audio_codec': 'aac',       # codec name (as understood by ffmpeg) to use when re-encoding audio
     'deprecated_containers': ['3gp', '480', '720', 'flv', 'mpg', 'avi', 'fid', 'mpeg', 'ms-wmv', 'webm', 'wmv'],
-    'strippable_separators': "-—",      # iterable of chars to strip when stripping prefixes and suffixes from files names.
+    'strippable_separators': "-—@",     # iterable of chars to strip when stripping prefixes and suffixes from files names.
     'deprecated_audio_codecs': ['adpcm_', 'pcm_'],
     'known_video_types': ['.3gp', '.3g2', '.avi', '.fid', '.flv', '.iso', '.m4v', '.mkv', '.mov', '.mp4', '.mpg',
                           '.mpeg', '.ms-wmv', '.ogm', '.rmvb', '.sfv', '.swf', '.webm', '.wmv', ],

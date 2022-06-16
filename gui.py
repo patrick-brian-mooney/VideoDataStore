@@ -2235,9 +2235,18 @@ class MainWindow(tk.Tk):
         """Go ahead and start the video-processing process.
         """
         self.set_window_status("Processing queued videos ...", True, False)
-        mh.process_videos_in_separate_thread(self)
-        self.rebuild_list()
-        self.status_bar.queue_default_text()
+        old_stdout, old_stderr = sys.stdout, sys.stderr
+
+        try:
+            batch_win = gu.BatchProcessingProgressWindow(self)
+            sys.stdout = batch_win.redirector
+            sys.stderr = sys.stdout
+            mh.process_videos_in_separate_thread(self, batch_win, setup_proc=batch_win.set_cancel_func,
+                                                 teardown_proc=batch_win.enable_OK_button, update_proc=None)
+        finally:
+            sys.stdout, sys.stderr = old_stdout, old_stderr
+            self.rebuild_list()
+            self.status_bar.queue_default_text()
 
     @gu.only_if_DB_loaded
     @gu.trap_and_report_errors
@@ -2461,6 +2470,8 @@ class MainWindow(tk.Tk):
                                                  fixes_to_strip=self.displayed_database.settings['strip phrases'] if data['Remove strip phrases from file names'] else None,
                                                  auto_rename=data['Auto-generate new filename'])
                 if data['Manually approve each file name during move']:
+                    if not new_file_path.exists():      # File disappeared since we started? Move along.
+                        continue
                     new_file = filedialog.asksaveasfilename(initialdir=dir_to_move_files_to, parent=self,
                                                             initialfile=str(new_file_path.name),
                                                             title=f"Move {current_file.name} to ...")
@@ -2486,6 +2497,7 @@ class MainWindow(tk.Tk):
                                                                             database_to_modify=self.displayed_database,
                                                                             num_already_tagged_files=0,
                                                                             parent_window=self)
+            self.rebuild_list()
 
     @gu.only_if_DB_loaded
     @gu.trap_and_report_errors

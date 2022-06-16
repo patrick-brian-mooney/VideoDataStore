@@ -747,7 +747,7 @@ class TextBoxStreamRedirector(object):
         if parent:
             self.popupnow(parent)
 
-    def popupnow(self, parent: typing.Optional[typing.Union[tk.Toplevel, ttk.Frame]] = None) -> None:
+    def popupnow(self, parent: typing.Optional[typing.Union[tk.Tk, tk.Toplevel, ttk.Frame]] = None) -> None:
         if self.text:
             return
         self.text = ScrolledText(parent or tk.Toplevel())
@@ -791,8 +791,18 @@ def TextBoxRedirector(func: typing.Callable) -> typing.Callable:
     return on_call
 
 
-# This next function is a convenience function that wraps a subclass of TextBoxStreamRedirector so that it's safe
-# to use from another thread.
+# This next class is a version of TextBoxStreamRedirector that is safe to use from a thread other than the main
+# GUI thread. It's followed by a convenience function that uses it to safely call redirect_prints_to_text_box from
+# a thread other than the main GUI thread.
+class ThreadSafeStreamRedirector(TextBoxStreamRedirector):
+    def __init__(self, scheduler, *pargs, **kwargs):
+        TextBoxStreamRedirector.__init__(self, *pargs, **kwargs)
+        self.scheduler = scheduler
+
+    def write(self, text: str) -> None:
+        self.scheduler.queue_task(TextBoxStreamRedirector.write, self, text=text)
+
+
 def thread_safe_text_box_redirector(func: typing.Callable,
                                     *pargs,
                                     scheduler: TaskScheduler,
@@ -801,15 +811,11 @@ def thread_safe_text_box_redirector(func: typing.Callable,
     routes updates through SCHEDULER.
     """
     assert isinstance(scheduler, TaskScheduler)
-
-    class ThreadSafeStreamRedirector(TextBoxStreamRedirector):
-        def write(self, text: str) -> None:
-            scheduler.queue_task(TextBoxStreamRedirector.write, self, text=text)
-
-    return redirect_prints_to_text_box(func, *pargs, stream_redirector_class=ThreadSafeStreamRedirector, **kwargs)
+    return redirect_prints_to_text_box(func, *pargs,
+                                       stream_redirector_class=lambda: ThreadSafeStreamRedirector(scheduler), **kwargs)
 
 
-# This next is an selection_rect that redirects prints to a MainWindow's status bar, plus convenience invocation utilities.
+# This next is a selection_rect that redirects prints to a StatusBar, plus convenience invocation utilities.
 class StatusBarStreamRedirector(object):
     """A stream to which stdout/stderr can be redirected. Instead of printing ot a
     console, output is directed to a StatusBar object that sits at the bottom of a
@@ -2093,6 +2099,51 @@ class DatabaseInfoWindow(tk.Toplevel):
         if self._is_changed() and not ask_yes_or_no("Discard changes to file data?", "Cancel?", parent=self):
             return
         self.do_close()
+
+
+# Other special-purpose window-creation code.
+class BatchProcessingProgressWindow(tk.Toplevel):
+    """A window used to show the progress of batch files when running in the GUI.
+
+    When initializing, PARENT *must* be specified, and *must* be a MainWindow. This
+    is not checked by the code because coding such an assert would require
+    refactoring, but it's important anyway.
+    """
+    def __init__(self, parent, *pargs, **kwargs):
+        tk.Toplevel.__init__(self, parent, *pargs, **kwargs)
+        self.actual_cancel_func = None
+        self.parent = parent
+        self.make_widgets()
+
+    def make_widgets(self) -> None:
+        button_pane = ttk.Frame(self)
+        button_pane.pack(side=tk.BOTTOM, fill=tk.X)
+        self.OK_button = ttk.Button(button_pane, text="OK", command=self.destroy)
+        self.OK_button.state(['disabled'])
+        self.OK_button.pack(side=tk.RIGHT, expand=tk.NO)
+        self.cancel_button = ttk.Button(button_pane, text="Cancel", command=self.handle_cancel)
+        self.cancel_button.pack(side=tk.RIGHT, expand=tk.NO)
+        self.canceling_label = ttk.Label(self, text='')
+        self.canceling_label.config(font=utils.prefs['label-font'])
+        self.canceling_label.pack(side=tk.LEFT, expand=tk.NO)
+
+        self.redirector = ThreadSafeStreamRedirector(scheduler=self.parent.scheduler, parent=self)
+
+    def handle_cancel(self) -> None:
+        #FIXME: set the relevant label text here
+        if self.actual_cancel_func:
+            self.actual_cancel_func()
+        else:
+            print('\n\n\n\nWARNING: Unable to cancel batch processing!')
+            print('No cancellation procedure was supplied to the batch processing dialog box!')
+            print('\n(This should never happen.)\n\n\n\n')
+
+    def set_cancel_func(self, func: typing.Callable,
+                        num_videos_to_process: int) -> None:
+        self.actual_cancel_func = func
+
+    def enable_OK_button(self) -> None:
+        self.parent.scheduler.queue_task(self.OK_button.state, ['!disabled'])
 
 
 # Miscellaneous window-launching code.
