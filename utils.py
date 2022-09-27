@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """"Namespace for utilities used throughout the VideoDataStore code.
+
+This module is part of VideoDataStore, a video database/processing utility.
+VideoDataStore is copyright 2022 by Patrick Mooney. It is free software
+released under the GNU GPL, either version 3 or (at your option) any later
+version. See the file LICENSE.md for details.
 """
 
 

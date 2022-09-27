@@ -1,5 +1,10 @@
 """A module that contains utility code to help abstract and provide a clean
 interface to the command-line parameters of the ffmpeg application.
+
+This module is part of VideoDataStore, a video database/processing utility.
+VideoDataStore is copyright 2022 by Patrick Mooney. It is free software
+released under the GNU GPL, either version 3 or (at your option) any later
+version. See the file LICENSE.md for details.
 """
 
 

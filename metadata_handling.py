@@ -5,7 +5,9 @@ in metadata files, and provides an ability to export it as JSON; and a (basic,
 Python-based) CLI/UI for editing that metadata.
 
 This module is part of VideoDataStore, a video database/processing utility.
-VideoDataStore is copyright 2022 by Patrick Mooney.
+VideoDataStore is copyright 2022 by Patrick Mooney. It is free software
+released under the GNU GPL, either version 3 or (at your option) any later
+version. See the file LICENSE.md for details.
 """
 
 
