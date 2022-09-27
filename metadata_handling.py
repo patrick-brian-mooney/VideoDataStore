@@ -1486,6 +1486,8 @@ class MetadataStore(MutableMapping):
         if len(self) != orig_length:
             print("Pruned %d entries!" % (orig_length - len(self)))
             self.write_data()
+        else:
+            print("No files pruned!")
 
     def rename_file(self, which_file: Path,
                     new_name: Path,
@@ -2508,13 +2510,8 @@ def schedule_audio_recompression(which_store: MetadataStore) -> None:
 
 
 if __name__ == "__main__":
-    force_test = True
+    force_test = False
     if force_test:
-        d = MetadataStore(file_location=Path("""/media/patrick/b42ae87d-c564-4aaf-957d-23f0072ac43d/.oubliette/.metadata.dat"""))
-        print(repr(d))
-        process_videos(d)
-        if d.writer:
-            d.writer.join()
         import sys; sys.exit()
     if False:
         import sys

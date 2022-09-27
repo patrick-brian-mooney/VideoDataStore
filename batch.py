@@ -1,0 +1,52 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Command-line interface to the batch-processing functionality of
+VideoDataStore.
+
+Makes a single batch-processing pass through all files references by
+METADATA_FILE that need to be batch-processed. May not fully batch-process all
+files: if an error is encountered, VideoDataStore will attempt to adjust the
+parameters so that it is more likely to succeed next time. It does not,
+however, automatically make another pass through the files referenced by the
+database that still need processing.
+
+This program is part of VideoDataStore, a video database/processing utility.
+VideoDataStore is copyright 2022 by Patrick Mooney. It is free software
+released under the GNU GPL, either version 3 or (at your option) any later
+version. See the file LICENSE.md for details.
+"""
+
+
+import argparse
+from pathlib import Path
+import sys
+import typing
+
+
+import metadata_handling as mh
+import utils
+
+
+def parse_args(args: typing.List) -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--prune-first', '--prune', '-p', action='store_true', help="Prune missing files from the database before processing.")
+    parser.add_argument('--version', '--vers', '--ver', action='version', version=f'{utils.__progname__} {utils.__version__}, running under Python {sys.version}', help="Display version information and exit.")
+    parser.add_argument('filename', type=Path, help="The database storing information about the files to be processed.")
+    args = parser.parse_args(args)
+
+    data = mh.MetadataStore(file_location=args.filename)
+    if args.prune_first:
+        print("Pruning missing files ...")
+        data.prune_missing_files()
+
+    mh.process_videos(data)
+    if data.writer:
+        data.writer.join()
+
+
+if __name__ == "__main__":
+    force_test = True
+    if force_test:
+        parse_args(['--prune', """/media/patrick/b42ae87d-c564-4aaf-957d-23f0072ac43d/.oubliette/.metadata.dat"""])
+
+    parse_args(sys.argv[1:])
