@@ -45,8 +45,9 @@ def parse_args(args: typing.List) -> None:
 
 
 if __name__ == "__main__":
-    force_test = True
+    force_test = False
     if force_test:
         parse_args(['--prune', """/media/patrick/b42ae87d-c564-4aaf-957d-23f0072ac43d/.oubliette/.metadata.dat"""])
+        sys.exit()
 
     parse_args(sys.argv[1:])
