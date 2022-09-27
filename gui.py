@@ -3,7 +3,10 @@
 """"Provides basic GUI functionality for the VideoDataStore project.
 """
 
-import pyximport; pyximport.install()           # FIXME! decide whether we actually want to do this
+try:
+    import pyximport; pyximport.install()           # FIXME! decide whether we actually want to do this
+except ImportError:
+    pass
 
 import datetime
 import io
@@ -282,6 +285,8 @@ class FileInfoWindow(tk.Toplevel):
         self.which_file = which_file
         self.which_database = which_database
         self.parent_window = parent_window
+        self.initial_tags = set(which_database[which_file]['tags'] if 'tags' in which_database[which_file] else [])
+        self.initial_processing = which_database[which_file]['next_processing'] if 'next_processing' in which_database[which_file] else [][:]
         self.protocol("WM_DELETE_WINDOW", self.handle_cancel)
         self.title(f"Details: {which_file.name}")
         self.make_widgets()
@@ -366,11 +371,20 @@ class FileInfoWindow(tk.Toplevel):
         self.which_database[self.which_file]['next_processing'] = params
         self.close_window()
 
+    def _needs_confirm_to_close(self) -> bool:
+        """Check to see whether we need to bother the user asking if changes should be
+        abandoned. If there have been no meaningful changes, return False; if there have
+        been any meaningful changes, return True.
+        """
+        return (self.initial_tags != set(self.tags_pane.extract_tags())) or (self.initial_processing != self.params_pane.extract_params())
+
     def handle_cancel(self) -> None:
         """Handle the cancel button in the dialog box (or the close-window event).
         """
-        if gu.confirm_prompt("Discard changes to file data?", "Discard changes?", self):
-            self.close_window()
+        if self._needs_confirm_to_close():
+            if not not gu.confirm_prompt("Discard changes to file data?", "Discard changes?", self):
+                return
+        self.close_window()
 
 
 class MultiFileTaggingWindow(tk.Toplevel):
@@ -540,13 +554,14 @@ class MultiFileTaggingWindow(tk.Toplevel):
         if new_name:
             try:
                 if len(self.files_to_tag) > 0:
+                    new_name = Path(utils.relative_to(self.master.displayed_database.file_location, new_name)) / new_name.name
                     if self.files_to_tag[0] == self.current_file:
                         self.files_to_tag[0] = new_name
                 else:
                     self.files_to_tag = [new_name]
             except (TypeError,):
                 pass
-            self.current_file = new_name        # CHECKME: is it a Path?
+            self.current_file = new_name
             self.update_status_labels()
 
     @gu.trap_and_report_errors
@@ -562,7 +577,7 @@ class MultiFileTaggingWindow(tk.Toplevel):
         name of the file currently being edited.
         """
         if self.current_file:
-            self.current_file_name_label['text'] = f"Currently tagging: {self.current_file}"            # FIXME! Make this relative_to the database itself (to fix 'after renaming, full path displayed' problem)
+            self.current_file_name_label['text'] = f"Currently tagging: {self.current_file}"
         self.completion_label['text'] = f"Tagged / Remaining: {self.num_already_tagged_files} / {len(self.files_to_tag) + len(self.files_to_skip)}"
 
     def _populate_tags(self, tags: typing.List[str]) -> None:
@@ -580,7 +595,7 @@ class MultiFileTaggingWindow(tk.Toplevel):
         """
         self.parent_window.rebuild_list()
         self.parent_window.subwindows['incremental tag'] = None
-        self.destroy()      # FIXME! Does anything else need to happen here?
+        self.destroy()      # FIXME! Check: Does anything else need to happen here?
 
     def _approve_current_tags(self) -> None:
         """Apply the currently entered tags to the file currently being tagged.
@@ -629,7 +644,7 @@ class MultiFileTaggingWindow(tk.Toplevel):
             self.files_to_skip = list()
         if self.files_to_tag:
             while (len(self.files_to_tag) > 0) and (not self.files_to_tag[0].exists()):
-                self.files_to_tag.pop(0)    # Underlying db may have changed; make sure the file we're switching to still exists.
+                self.files_to_tag.pop(0)    # Underlying db may have changed; make sure the file we're switching to still exists. Keep trying until it does or until we run out of files to try.
             self.current_file = self.files_to_tag[0]
             self._populate_tags(self.database_to_modify[self.current_file]['tags'])
             self.update_status_labels()
@@ -1305,11 +1320,17 @@ class VideoFilter(ttk.Frame):
         """
         return self.match_mode.filter_procs[self.match_mode._getval()]
 
-    def handle_entry_change(self, event: typing.Optional[tk.Event] = None) -> None:
+    def handle_entry_change(self, event: typing.Optional[tk.Event] = None,
+                            ignore_keystroke_time: bool = False) -> None:
         """Handle a change to the content of the filter.
+
+        Consumes an EVENT, if one is passed, but does nothing with it. If
+        IGNORE_KEYSTROKE_TIME is False (the default), does nothing unless it's been
+        "long enough" (as configured in the global preferences)  since the last
+        keystroke.
         """
         # First: if it last keystroke wasn't long ago enough, don't filter: there are other filtration events scheduled.
-        if time.monotonic() < (self.last_keystroke + (pref('filter-delay')/1000)):
+        if (not ignore_keystroke_time) and (time.monotonic() < (self.last_keystroke + (pref('filter-delay')/1000))):
             return
 
         # Next: avoid re-filtering a full list to full based on an empty filter.
@@ -1332,6 +1353,13 @@ class VideoFilter(ttk.Frame):
             if new_sel:
                 scroller.selection_set(new_sel)
                 scroller.see(new_sel)
+
+    def _apply_immediately(self) -> None:
+        """Forces the current filter to definitely be re-applied to the list of displayed
+        files immediately, without needing to wait long enough after a keystroke. This
+        is handy, for instance, when rebuilding the list from scratch.
+        """
+        self.handle_entry_change(ignore_keystroke_time=True)
 
     def respond_to_entry_change(self, event: tk.Event) -> None:
         """Handle a keystroke event inside the filter bar. We do this by (a) letting
@@ -1496,7 +1524,7 @@ class VideoScroller(ttk.Frame):
 
     def rebuild_list(self) -> None:
         """Rebuild the list, based on the contents of the root window's displayed_database
-        MetadataStore
+        MetadataStore.
 
         # FIXME: preserve the current selection.
         """
@@ -1518,6 +1546,7 @@ class VideoScroller(ttk.Frame):
         for key, value in self.master.master.displayed_database.items():
             self.the_list.insert('', 'end', iid=key, text=str(value), values=self._entry_data(key, db))
 
+        self.master.entry_filter._apply_immediately()
         self.re_sort_list()
 
 
@@ -1578,7 +1607,7 @@ class MainWindow(tk.Tk):
             assert isinstance(database_to_display, Path)
 
         tk.Tk.__init__(self, *pargs, **kwargs)
-        self.minsize(150, 100)          # FIXME: is this good enough?
+        self.minsize(150, 100)
         self.wm_geometry(pref('window-geometry'))
         self.displayed_database = None  # Or a references to a MetadataStore.
         self.dirty = False              # True if unsaved changes have been made.
@@ -1723,7 +1752,7 @@ class MainWindow(tk.Tk):
             return
         self.update_GUI_prefs()
         try:
-            if self.batch_processing_thread:
+            if self.batch_processing_thread is not None:
                 self.set_window_status("Waiting for batch processing to finish ...", immediate=True)
                 self.batch_processing_thread.join()
         except (AttributeError,):
@@ -1757,7 +1786,7 @@ class MainWindow(tk.Tk):
         file. The name is long enough already that it's worth avoiding making it longer,
         though.
         """
-        sel = self.entire_current_selection()           # FIXME: annotate types!
+        sel = self.entire_current_selection()
         if len(sel) == 0:
             self.set_window_status("Nothing to copy: no files selected!", True, True)
             return
@@ -1929,12 +1958,13 @@ class MainWindow(tk.Tk):
         made by looking at the 'deprecated_containers' prefs key.
         """
         data = gu.get_data_from_user({'Re-containerize even if size increases': {'kind': bool, 'initial': True, 'validator': None}})
-        if not data:
-            return
-        self.set_window_status("Scheduling re-containerization of videos in deprecated formats ...", True, False)
-        gu.redirect_prints_to_status_bar(self.status_bar, True, mh.schedule_deprecated_recontainerizing,
-                                         self.displayed_database, data['Re-containerize even if size increases'])
-        self.set_default_window_status(False)
+        if data:
+            self.set_window_status("Scheduling re-containerization of videos in deprecated formats ...", True, False)
+            gu.redirect_prints_to_status_bar(self.status_bar, True, mh.schedule_deprecated_recontainerizing,
+                                             self.displayed_database, data['Re-containerize even if size increases'])
+            self.set_default_window_status(False)
+        else:
+            self.set_window_status_to_canceled(True)
 
     @gu.only_if_DB_loaded
     @gu.trap_and_report_errors
@@ -1950,10 +1980,18 @@ class MainWindow(tk.Tk):
             'maximum height': {'kind': int,
                                'validator': gu.positive_integer_validator_func,
                                'initial': pref('max_video_height')},
-            "": {'kind': 'text', 'validator': None, 'initial': 'Videos larger in either dimension will be resized to fit within the specified size'},
+            "even if size goes up": {'kind': bool,
+                                     'validator': None,
+                                     'initial': True},
+            "even if already recompressed": {'kind': bool,
+                                             'validator': None,
+                                             'initial': False},
+            "": {'kind': 'text', 'validator': None,
+                 'initial': 'Videos larger in either dimension will be resized to fit within the specified size'},
         })
         if data:
-            mh.schedule_large_downsizing(which_store=self.displayed_database, max_width=data['maximum width'], max_height=data['maximum height'])
+            mh.schedule_large_downsizing(which_store=self.displayed_database, max_width=data['maximum width'],
+                                         max_height=data['maximum height'], even_if_size_increase=data['even if size goes up'])
         else:
             self.set_window_status_to_canceled(True)
 
@@ -1964,7 +2002,11 @@ class MainWindow(tk.Tk):
         """Schedule re-encoding of "high bitrate" videos, a determination made based on
         the Kush-gauge characteristics defined in the preferences.
         """
-        mh.schedule_hi_bitrate_downsizing(self.displayed_database)
+        data = gu.get_data_from_user({"even if size goes up": {'kind': bool, 'validator': None, 'initial': False}})
+        if data:
+            mh.schedule_hi_bitrate_downsizing(self.displayed_database, data['even if size goes up'])
+        else:
+            self.set_window_status_to_canceled(True)
 
     @gu.only_if_DB_loaded
     @gu.trap_and_report_errors
@@ -2239,10 +2281,13 @@ class MainWindow(tk.Tk):
 
         try:
             batch_win = gu.BatchProcessingProgressWindow(self)
+            batch_win.lift()
+            batch_win.focus_set()
+            batch_win.update_idletasks()
             sys.stdout = batch_win.redirector
             sys.stderr = sys.stdout
             mh.process_videos_in_separate_thread(self, batch_win, setup_proc=batch_win.set_cancel_func,
-                                                 teardown_proc=batch_win.enable_OK_button, update_proc=None)
+                                                 teardown_proc=batch_win.enable_OK_button, update_proc=lambda *e: batch_win.update_idletasks())
         finally:
             sys.stdout, sys.stderr = old_stdout, old_stderr
             self.rebuild_list()
@@ -2303,7 +2348,7 @@ class MainWindow(tk.Tk):
                 db.add_file_to_database(Path(f))
                 os.utime(f, times=(os.stat(f).st_atime, old_mtime))
             except Exception as errrr:
-                print(f"Can't operate on {Path(f).name}: the system said: {errrr}")         # FIXME: wrap in a pop-up text box!
+                print(f"Can't operate on {Path(f).name}: the system said: {errrr}")
             if ((i + 1) % 1000) == 0:
                 self.set_window_status(f"Updated {i+1} entries.", True)
         self.rebuild_list()
@@ -2470,7 +2515,7 @@ class MainWindow(tk.Tk):
                                                  fixes_to_strip=self.displayed_database.settings['strip phrases'] if data['Remove strip phrases from file names'] else None,
                                                  auto_rename=data['Auto-generate new filename'])
                 if data['Manually approve each file name during move']:
-                    if not new_file_path.exists():      # File disappeared since we started? Move along.
+                    if not current_file.exists():      # File disappeared since we started? Move along.
                         continue
                     new_file = filedialog.asksaveasfilename(initialdir=dir_to_move_files_to, parent=self,
                                                             initialfile=str(new_file_path.name),
@@ -2478,7 +2523,7 @@ class MainWindow(tk.Tk):
                     if not new_file:
                         self.set_window_status_to_canceled(True, True)
                         if "yes" == tk_msgbox.askquestion(message="Cancel the entire rest of the file-moving operation? ('No' just skips this single file.)"):
-                            return                                      # FIXME! Should we just move along to next file instead?
+                            return
                         else:
                             continue
                     new_file_path = Path(new_file)
@@ -2523,7 +2568,7 @@ class MainWindow(tk.Tk):
         """
         file_to_save = filedialog.asksaveasfilename(parent=self)
         if file_to_save:
-            self.set_window_status(f"Exporting database to {file_to_save}.", True, False)
+            self.set_window_status(f"Exporting database to {file_to_save} ...", True, False)
             self.displayed_database.export_metadata(Path(file_to_save))
             self.set_window_status(f"Exported database to {file_to_save}.", True, True)
 

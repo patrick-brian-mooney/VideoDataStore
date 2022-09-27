@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """Defines an object that associates metadata with files, stores that information
-in metadata files, and provides an ability to export it as JSON; and a UI for
-editing that metadata.
+in metadata files, and provides an ability to export it as JSON; and a (basic,
+Python-based) CLI/UI for editing that metadata.
+
+This module is part of VideoDataStore, a video database/processing utility.
+VideoDataStore is copyright 2022 by Patrick Mooney.
 """
 
 
@@ -14,6 +17,7 @@ import json
 import numbers
 import os
 import pickle
+import re
 import shlex
 import shutil
 import subprocess
@@ -28,7 +32,6 @@ from pathlib import Path
 from tkinter import *
 
 import ffmpeg_utils as fu
-import gui_utils as gu
 import utils
 from utils import pref      # used often enough to benefit from a shorter synonym.
 
@@ -39,6 +42,44 @@ class StopProcessingThisFile(Exception):
     pass
 
 
+# We're going to define some constants to match against when evaluating how to respond to FFmpeg errors.
+ERR_Q_TOO_SMALL = "too many packets buffered for output stream"
+ERR_EXPERIMENTAL_CODEC_USAGE = re.compile("(.*) in (.*) support is experimental")           # codec, container
+ERR_TAG_NOT_FOUND = re.compile("could not find tag for codec (.*) in stream")               # codec
+ERR_NONSTANDARD_MUXING = re.compile("muxing (.*) at (\d*)hz is not standard" )              # container, audio bitrate
+
+
+# And also specify which codecs apply to which stream.      #FIXME: Read list from FFMPEG!
+known_audio_codecs = {"wmav2", "pcm_s16le", "wmapro", "amr_nb", "pcm_mulaw", "nellymoser", "adpcm_swf"}
+known_video_codecs = {"flv1", "vp6f", "wmv3", "h263", "msmpeg4v3", "vp8"}
+
+
+def _needs_codec_change(ffmpeg_output: str) -> typing.Tuple[bool, bool]:
+    """Given FFMPEG_OUTPUT, a string that contains the lowercased version of the
+    output of an FFmpeg invocation, returns a 2-tuple (video, audio) of booleans
+    indicating whether the video codec and the audio codec (respectively) need to be
+    switched to the default video and audio codec specified in the preferences.
+    """
+    ret_video, ret_audio = False, False
+    bad_codecs = set()
+    for res in ERR_EXPERIMENTAL_CODEC_USAGE.findall(ffmpeg_output):
+        codec, container = res
+        bad_codecs.add(codec)
+    for codec in ERR_TAG_NOT_FOUND.findall(ffmpeg_output):
+        bad_codecs.add(codec)
+    if ERR_NONSTANDARD_MUXING.match(ffmpeg_output):
+        ret_audio = True
+
+    for codec in bad_codecs:
+        if codec in known_audio_codecs:
+            ret_audio = True
+        elif codec in known_video_codecs:
+            ret_video = True
+        else:
+            print(f"WARNING! Cannot determine whether codec '{codec}' stores audio or video information! Assming 'neither' ...")
+    return ret_video, ret_audio
+
+
 def _handle_processing_error(which_db: 'MetadataStore',
                              which_file: Path,
                              ffmpeg_output: str) -> None:
@@ -46,42 +87,37 @@ def _handle_processing_error(which_db: 'MetadataStore',
     parameters for the next run so that the error does not occur again then.
 
     #FIXME! Much of this could be re-written more elegantly and robustly in terms
-    of the accessor functions above.
+    of the accessor functions in ffmpeg_utils. Matching via regex would be smart here, too.
     """
     assert isinstance(which_file, Path)
     which_db._ensure_next_processing(which_file)
+    params = which_db[which_file]['next_processing']
+
     handled = False
     low_output = ffmpeg_output.lower()
     print('Attempting to adjust parameters to try to prevent errors for this file on next processing run ...')
 
-    if "too many packets buffered for output stream" in low_output:
-        # If ffmpeg can't detect the input format, the
-        if '-max_muxing_queue_size' in which_db[which_file]['next_processing']:
-            loc = which_db[which_file]['next_processing'].index('-max_muxing_queue_size')
-            next_size = 2 * int(which_db[which_file]['next_processing'][loc + 1])
-            print('   ... adjusted -max_muxing_queue_size to %s' % next_size)
-            which_db[which_file]['next_processing'][loc + 1] = str(next_size)
+    if (ERR_Q_TOO_SMALL in low_output):
+        # If ffmpeg can't detect the input format, the size of the muxing queue may be too small
+        current_q_size = fu.get_argument_parameter(params, '-max_muxing_queue_size')
+        if current_q_size:
+            params = fu.set_argument_parameter(params, '-max_muxing_queue_size', 2 * int(current_q_size))
+            print('   ... adjusted -max_muxing_queue_size to %s' % (2 * int(current_q_size)))
         else:
-            which_db[which_file]['next_processing'].extend(['-max_muxing_queue_size', '1024'])
+            params = fu.set_argument_parameter(params, '-max_muxing_queue_size', 1024)
             print('   ... specified -max_muxing_queue_size of 1024')
         handled = True
 
-    if "opus in mp4 support is experimental" in low_output or "could not find tag for codec wmav2 in stream" in low_output or \
-            "could not find tag for codec pcm_s16le in stream" in low_output or \
-            "not find tag for codec wmav2 in stream" in low_output or \
-            "could not find tag for codec wmapro in stream" in low_output or \
-            "could not find tag for codec pcm_mulaw in stream" in low_output:
-        which_db[which_file]['next_processing'].extend(['-acodec', pref('default_audio_codec'), '-q:a', '2'])
-        which_db.validate_codec_specs(which_file)       # Remove any duplicate -acodec specifiers.
+    change_video_codec, change_audio_codec = _needs_codec_change(low_output)
+
+    if change_audio_codec:
+        params = fu.set_argument_parameter(params, '-acodec', None)
+        params.extend(['-acodec', pref('default_audio_codec'), '-q:a', '2'])
         print('   ... specified -acodec ' + pref('default_audio_codec') + ' and a quality option!')
         handled = True
 
-    if ('could not find tag for codec flv1 in stream' in low_output) or \
-            ('could not find tag for codec vp6f in stream' in low_output) or \
-            ('could not find tag for codec wmv3 in stream' in low_output) or \
-            (("unable to find a suitable output format for 'copy'" in low_output) and ('flv1' in low_output)):
-        which_db[which_file]['next_processing'].extend(['-vcodec', pref('default_video_codec')])
-        which_db.validate_codec_specs(which_file)       # Remove any duplicate -vcodec specifiers
+    if change_video_codec:
+        params = fu.set_argument_parameter(params, '-vcodec', pref('default_video_codec'))
         print('   ... specified -vcodec ' + pref('default_video_codec'))
         handled = True
 
@@ -114,19 +150,22 @@ def _handle_processing_error(which_db: 'MetadataStore',
         which_db.schedule_video_resize(which_file, new_width=new_width, new_height=new_height)
         handled = True
 
-    if ("muxing mp3 at 11025hz is not standard" in low_output) or ("could not find tag for codec nellymoser in stream" in low_output) or \
-            ('could not find tag for codec adpcm_swf in stream' in low_output):
-        print("   ... specifying -acodec " + pref('default_audio_codec'))
-        which_db[which_file]['next_processing'].extend(['-acodec', pref('default_audio_codec')])
-        which_db.validate_codec_specs(which_file)   # Remove any duplicate -acodec specifiers
-        handled = True
-
-    if "unable to find a suitable output format format" in low_output:
+    if ("unable to find a suitable output format" in low_output):
         print("   ... abandoning attempt to process file!")
         which_db[which_file]['next_processing'] = list()
         handled = True
 
-    if not handled:
+    if ("filtering and streamcopy cannot be used together" in low_output):
+        if fu.is_only_copying_video(params):
+            params = fu.set_argument_parameter(params, '-vcodec', pref('default_video_codec'))
+        if fu.is_only_copying_audio(params):
+            params = fu.set_argument_parameter(params, '-acodec', None)
+            params.extend(['-acodec', pref('default_audio_codec'), '-q:a', '2'])
+
+    if handled:
+        which_db[which_file]['next_processing'] = params
+        which_db.validate_codec_specs(which_file)
+    else:
         print("   ... no strategy for handling this problem, sorry!")
 
 
@@ -146,11 +185,11 @@ def _report_ffmpeg_error(which_db: 'MetadataStore',
     if outfile.exists() and outfile.is_file():
         outfile.unlink()
     print()
-    time.sleep(0.1)
     raise StopProcessingThisFile
 
 
-def _size_is_acceptable(old_size: int, new_size: int,
+def _size_is_acceptable(new_size: int,
+                        old_size: int,
                         allow_size_increase: bool,
                         ignore_size_of_decrease: bool = False) -> bool:
     """Decide whether the NEW_SIZE of a processed file is acceptable, based on its
@@ -170,21 +209,42 @@ def _size_is_acceptable(old_size: int, new_size: int,
     return False
 
 
-def run_process(arguments: typing.List[str]) -> subprocess.CompletedProcess:
-    """Run a program (at this time, always ffmpeg). The calling thread (which will
-    never be the main GUI thread, when calling from a GUI, which calls
-    process_videos_in_separate_thread() to start the batch processing task) blocks
-    until the process is finished running. (But if we're driving this process from a
-    Python REPL, or if, gods forbid, we ever build a CLI for it, it will run in the
-    same thread as everything else in the program, which is also as intended.)
+def run_process(arguments: typing.List[str], *args,
+                stderr=subprocess.STDOUT,
+                stdout=subprocess.PIPE,
+                print_output: bool = True, **kwargs) -> subprocess.CompletedProcess:
+    """Run an external program. The calling thread (which will never be the main GUI
+    thread, when calling from a GUI, which calls process_videos_in_separate_thread()
+    to start the batch processing task) blocks until the process is finished
+    running. (But if we're driving this process from a Python REPL, or if, gods
+    forbid, we ever build a CLI for it, it will run in the same thread as everything
+    else in the program, which is also as intended.)
 
     The upshot is that the batch processing thread is blocked, but the main GUI
     thread is not, and batch processing can happen in the background while the GUI
     remains usable.
 
+    STDERR and STDOUT should be streams or similar appropriate objects; they will be
+    passed unmodified on to subprocess.run(). Other *args and **kwargs can be passed
+    to subprocess.run(), as well. By default, both are captured by the underlying
+    wrapped subprocess.run() call.
+
+    If PRINT_OUTPUT is True, stdout and stderr will be echoed to stdout, if they are
+    captured, after the subprocess.run() call is returned.
+
     #FIXME: ultimately we want to spawn this off to a separate process using the multiprocessing module.
     """
-    return subprocess.run(arguments, stderr=subprocess.STDOUT, stdout=subprocess.PIPE, universal_newlines=True)
+    ret = subprocess.run(arguments, *args, stderr=stderr, stdout=stdout, **kwargs)
+    # Next, convert ret.stdout from bytes to str, using our best guess as to encoding
+    if ret.stdout:
+        ret.stdout = utils.unicode_of(ret.stdout)
+        if print_output:
+            print(ret.stdout)
+    if ret.stderr:
+        ret.stderr = utils.unicode_of(ret.stderr)
+        if print_output:
+            print(ret.stderr)
+    return ret
 
 
 def _simple_video_process(which_db: 'MetadataStore',
@@ -221,7 +281,7 @@ def _simple_video_process(which_db: 'MetadataStore',
         return False
 
     # Check for, and handle, success
-    if _size_is_acceptable(outfile.stat().st_size, which_db[which_file]['file_metadata']['st_size'],
+    if _size_is_acceptable(outfile.stat().st_size, which_db[which_file]['file_metadata']['st_size'], False,
                            which_db[which_file]['next_processing_params']['allow_size_increase']):
         which_db[which_file]['next_processing'] = [][:]
         del which_db[which_file]['next_processing_params']
@@ -233,7 +293,8 @@ def _simple_video_process(which_db: 'MetadataStore',
             st_data = which_file.stat()
             outfile.replace(which_file)
             os.utime(which_file, (st_data.st_atime, which_db[which_file]['original_mdate']))
-            _ = which_db.get_filesystem_metadata(which_file), which_db.get_movie_metadata(which_file)   # Force metadata update.
+            _ = which_db.get_filesystem_metadata(which_file, suppress_write=True)       # Force metadata update.
+            _ = which_db.get_movie_metadata(which_file, suppress_write=True)            # Ditto.
         except (OSError,):
             pass
     else:
@@ -256,12 +317,13 @@ def _two_pass_video_process(which_db: 'MetadataStore',
     assert outfile.suffix.lower().strip() == '.mp4'  # Currently, this assumption is baked in below. #FIXME
 
     try:
-        bitrate = utils.kush_gauge(which_db[which_file]['movie_metadata']['frame width'], which_db[which_file]['movie_metadata']['frame height'])     #FIXME: what if resizing?
-
+        movie_metadata = which_db[which_file]['movie_metadata']
+        bitrate = utils.kush_gauge(movie_metadata['frame width'], movie_metadata['frame height'])  # FIXME: what if resizing?
         print("PROCESSING: first pass: %s at bitrate %s" % (which_file.absolute().relative_to(metadata_location.parent), bitrate))
         first_pass = initial_arguments + ["-c:v", pref('default_video_codec'), "-b:v", str(bitrate), "-pass", "1", "-an", "-f", "mp4", "/dev/null"]
 
         completed_process = run_process(first_pass)
+        print(completed_process.stdout)
         if completed_process.returncode:
             _report_ffmpeg_error(which_db, ffmpeg_output=completed_process.stdout, return_code=completed_process.returncode, which_file=which_file, outfile=outfile)
 
@@ -280,7 +342,7 @@ def _two_pass_video_process(which_db: 'MetadataStore',
         which_db[which_file]['next_processing'] = [][:]
         try:
             # Even if the video is larger, treat it as if it had been recompressed to prevent future attempts.
-            vcodec_index = initial_arguments.index('-vcodec')
+            vcodec_index = initial_arguments.index('-vcodec')       #FIXME! Check _is_only_copying_video
             if initial_arguments[1 + vcodec_index].lower().strip() != 'copy':
                 which_db[which_file]['recompressed'] = True
         except (ValueError, IndexError, KeyError):
@@ -292,7 +354,11 @@ def _two_pass_video_process(which_db: 'MetadataStore',
                 st_data = which_file.stat()
                 outfile.replace(which_file)
                 os.utime(which_file, (st_data.st_atime, which_db[which_file]['original_mdate']))
-                _ = which_db.get_filesystem_metadata(which_file), which_db.get_movie_metadata(which_file)   # Force metadata update.
+                _ = which_db.get_filesystem_metadata(which_file, suppress_write=True)   # Force metadata update.
+                _ = which_db.get_movie_metadata(which_file, suppress_write=True)        # Ditto.
+
+                #FIXME! If there are two files with the same name but different extensions, the already-existing .mp4
+                # file can be silently overwritten by renaming of the -processed.mp4 file!
 
                 # OK, clean up the two-pass logfiles
                 for f in (list(Path(os.getcwd()).rglob('ffmpeg2pass*.log')) + list(Path(os.getcwd()).rglob('ffmpeg2pass*log.temp')) + list(Path(os.getcwd()).rglob('ffmpeg2*log.mbtree'))):
@@ -305,7 +371,7 @@ def _two_pass_video_process(which_db: 'MetadataStore',
             return True
         else:
             if os.path.getsize(outfile) >= os.path.getsize(which_file):
-                # If, despite everything, we've produced a larger (or same-but-recompressed) file, delete it and signal failure.
+                # If, despite everything, we've produced a larger file, delete it and signal failure.
                 outfile.unlink()
                 print("ERROR! Recompressed file does not save any space! Keeping original ...")
                 return False
@@ -402,7 +468,7 @@ def process_video(which_db: 'MetadataStore',
         if success:
             if which_file.suffix != outfile.suffix:
                 new_name = which_file.with_suffix(outfile.suffix)
-                which_db.rename_file(which_file, new_name)
+                which_db.rename_file(which_file, new_name, suppress_write=True)
                 which_file = new_name
         which_db[which_file]['movie_metadata'] = _read_movie_metadata_from_file(which_file)
         if not suppress_write:
@@ -454,23 +520,22 @@ def process_videos(which_db: 'MetadataStore',
         setup_proc(do_cancel, len(videos_to_process))
 
     print("Beginning to process video queue at: " + datetime.datetime.now().isoformat())
-    i = 0
+    i, orig_len = 0, len(videos_to_process)
 
     try:
         while videos_to_process and not cancel:
             i += 1
             p = videos_to_process.pop()
-            if (i+1) % 5 == 0:
-                print("\n\n\nProcessing %d of %d videos." % (i + 1, len(videos_to_process)))
+            print("\n\n\nProcessing %d of %d videos." % (i, orig_len))
             if process_video(which_db, p, suppress_write=False):
                 consecutive_errors = 0
             else:
                 consecutive_errors += 1
-                if consecutive_errors >= 20:
-                    pass # raise RuntimeError("Twenty consecutive unprocessable files!")
+                if pref('max-consecutive-batch-errors'):
+                    if consecutive_errors >= pref('max-consecutive-batch-errors'):
+                        raise RuntimeError(f"{pref('max-consecutive-batch-errors')} consecutive processing errors!")
             if update_proc:
                 update_proc(i)
-            which_db.write_data()
     finally:
         if teardown_proc:
             teardown_proc()
@@ -538,6 +603,7 @@ def _update_version_zero_to_version_one(data: typing.Dict) -> typing.Dict:
         'data': data,
         'settings': utils.blank_settings_template(),
     }
+
 
 def read_and_validate_database(from_where: Path) -> MutableMapping:
     """Read in a stored database file and make sure that it passes basic sanity checks.
@@ -641,18 +707,8 @@ def _read_movie_metadata_from_file(which_file: Path) -> dict:
     try:
         ret['cache_size'] = which_file.stat().st_size
         ret['cache_time'] = time.time()
-        data = subprocess.run(['ffprobe', str(which_file)], stderr=subprocess.PIPE, stdout=subprocess.PIPE).stderr
-        try:  # FFProbe happily barfs out data in whatever text encoding was shoved into the file. Sigh. Let's try some common encodings, starting with the system default.
-            data = data.decode()
-        except Exception:
-            try:
-                data = data.decode('latin-1')
-            except Exception:
-                try:
-                    data = data.decode('utf-8')
-                except Exception:
-                    print("ERROR! Unable to determine encoding of data from FFProbe!")
-                    raise
+        data = run_process(['ffprobe', str(which_file)], print_output=False, stderr=subprocess.PIPE, stdout=subprocess.PIPE).stderr
+
         assert "Input #" in data, "ERROR: ffprobe output does not conform to expected format!"
         data = data[data.find("Input #"):]  # Chop off the program info data at the beginning
         data = [l.strip() for l in data.split('\n')[1:]]    # Convert to list, omitting header row, stripping whitespace off ends
@@ -1009,7 +1065,13 @@ class MetadataStore(MutableMapping):
         except Exception:
             pass
         try:
-            ret = ret.strip() + f" (with {sum([len(f['tags']) if ('tags' in f) else 0 for f in self])} total tags) "
+            ret = ret.strip() + f" (with {sum([len(self[f]['tags']) if ('tags' in self[f]) else 0 for f in self])} total tags) "
+        except Exception:
+            pass
+        try:
+            to_process = self._num_videos_to_process
+            if to_process:
+                ret = ret.strip() + f" (with {to_process} videos to be processed)"
         except Exception:
             pass
         try:
@@ -1476,7 +1538,7 @@ class MetadataStore(MutableMapping):
             self.writer = MetadataWriter(parent=self, data=self._disk_representation(), completion_notification_func=completion_notification_func)
             self.writer.start()
 
-    def export_metadata(self, export_location: typing.Optional[Path]=None) -> None:
+    def export_metadata(self, export_location: typing.Optional[Path] = None) -> None:
         """Export the data store in JSON format.
 
         Currently, this exports only the file-related data, not any metadata or
@@ -1706,10 +1768,10 @@ class MetadataStore(MutableMapping):
                             allow_repeated: bool = False,
                             suppress_write: bool = False) -> None:
         """Just for the sake of being difficult, some ffmpeg options are flags that take
-        no arguments; their presence is the flag. This function adds WHICH_OPTION, a
+        no arguments; their presence IS the flag. This function adds WHICH_OPTION, a
         flag of this type, to the current filterchain list for WHICH_FILE. If
         WHICH_OPTION is already in the current filterchain list, does nothing, unless
-        ALLOW_REPEATED iw True.
+        ALLOW_REPEATED is True.
 
         If changes are made, writes metadata to disk unless SUPPRESS_WRITE is True.
         """
@@ -1727,7 +1789,6 @@ class MetadataStore(MutableMapping):
                 self[which_file]['next_processing'] = fu.set_argument_parameter(self[which_file]['next_processing'], f'-vf {which_option}')
             return
 
-
         if filterchain_str:     # FiXME: Rewrite this to get the filterchain as a dict!
             if which_option in filterchain_str:     # string is already in filterchain, and we're not allowing duplicates? nothing to do.
                 return
@@ -1739,8 +1800,38 @@ class MetadataStore(MutableMapping):
             self.write_data()
 
     def clear_noarg_vf_option(self, which_file: Path,
-                              which_option: str) -> None:
-        pass    #FIXME!
+                              which_option: str,
+                              suppress_write: bool = False) -> None:
+        """Just for the sake of being difficult, some ffmpeg options are flags that take
+        no arguments; their presence IS the flag. This function removes WHICH_OPTION, a
+        flag of this type, from the current filterchain list for WHICH_FILE. If
+        WHICH_OPTION is not in the current filterchain list, does nothing.
+
+        If changes are made, writes metadata to disk unless SUPPRESS_WRITE is True.
+        """
+        # FIXME! We need to trace through this when it's called to make sure it's behaving as expected.
+        if not isinstance(which_file, Path):
+            which_file = Path(which_file)
+        self._ensure_next_processing(which_file)
+
+        # FIXME! This would be way easier if we parsed the string into a dict
+        filterchain_str = fu.get_argument_parameter(self[which_file]['next_processing'], '-vf')
+        while which_option in filterchain_str:
+            try:
+                idx = filterchain_str.index(which_option)
+            except ValueError:
+                continue
+            try:
+                next_comma = filterchain_str.index(',', idx)        # Location of next comma after beginning of parameter
+                # Found a comma after the parameter? Great, just eliminate the parameter and the comma following it.
+                filterchain_str = filterchain_str[:idx] + filterchain_str[1 + next_comma:]
+            except ValueError:
+                # No comma after the parameter? Great, the parameter is the last parameter in the list.
+                filterchain_str = filterchain_str[:idx]
+
+        self[which_file]['next_processing'] = fu.set_argument_parameter(self[which_file]['next_processing'], '-vf', filterchain_str)
+        if not suppress_write:
+            self.write_data()
 
     def set_af_option(self, which_file: Path,
                       af_key: str,
@@ -1939,7 +2030,7 @@ class MetadataStore(MutableMapping):
                 self.write_data()
 
     def schedule_video_rotation(self, which_file: Path,
-                                how_much: int,                           # FIXME: annotate type!
+                                how_much: int,
                                 soft_rotate: bool = False,
                                 suppress_write: bool = False):
         """Schedules video rotation for WHICH_FILE on the next processing run. If
@@ -2061,7 +2152,6 @@ class MetadataStore(MutableMapping):
             if not isinstance(w, str):
                 w = str(w)
             return w.strip().casefold()
-        cmp_form.cache_clear()                  # FIXME! Is this necessary? Or is the cache cleared every time the outer function is entered?
 
         must_include_one_of_these_tags = set(must_include_one_of_these_tags)
         may_not_include_any_of_these_tags = set(may_not_include_any_of_these_tags )
@@ -2224,8 +2314,10 @@ def schedule_deprecated_recontainerizing(which_store: MetadataStore,
             which_store.validate_codec_specs(p)
             which_store.set_argument_parameter(p, '-acodec', 'copy', only_if_absent=True)
             which_store.set_argument_parameter(p, '-vcodec', 'copy', only_if_absent=True)
-            if even_if_size_increase:
-                which_store[p]['next_processing_params']['allow_size_increase'] = True
+
+            # On this next setting: if the answer is "No," we don't want to turn it off for this file if another
+            # processing step has already turned it on.
+            which_store[p]['next_processing_params']['allow_size_increase'] = even_if_size_increase or which_store[p]['next_processing_params']['allow_size_increase']
             total += 1
     if total:
         print("Scheduled %d videos in deprecated formats for recontainerization!" % total)
@@ -2233,12 +2325,17 @@ def schedule_deprecated_recontainerizing(which_store: MetadataStore,
 
 def schedule_large_downsizing(which_store: MetadataStore,
                               max_width: int = None,
-                              max_height: int = None) -> None:
+                              max_height: int = None,
+                              even_if_size_increase: bool = False,
+                              even_if_recompressed: bool = False) -> None:
     """Convenience function: Go through videos with cached metadata and schedule those
     that are large for downsampling on the next processing run.
 
     MAX_HEIGHT and MAX_WIDTH are the maximum height and width. If they are None or
     otherwise Falsey, then the values specified in the preferences are used instead.
+    Already-recompressed videos are excluded unless EVEN_IF_RECOMPRESSED is True.
+    Video recompression that increases the size of the file will be abandoned unless
+    EVEN_IF_SIZE_INCREASE is True.
     """
     if not max_width:
         max_width = pref('max_video_width')
@@ -2246,20 +2343,23 @@ def schedule_large_downsizing(which_store: MetadataStore,
         max_height = pref('max_video_height')
 
     l1 = which_store.select_videos_from_movie_metadata(lambda p, rec: (int(rec['frame height']) > max_height),
-                                                       'frame height', int, True)
+                                                       'frame height', int, even_if_recompressed)
     l2 = which_store.select_videos_from_movie_metadata(lambda p, rec: (int(rec['frame width']) > max_width),
-                                                       'frame width', int, True)
+                                                       'frame width', int, even_if_recompressed)
     large_videos = sorted([i for i in list(set(l1 + l2)) if i.exists()])
     for i, f in enumerate(large_videos):
         which_store.schedule_video_resize(f, max_width=max_width, max_height=max_height, suppress_write=True)
+        # On this next setting: if the answer is "No," we don't want to turn it off for this file if another
+        # processing step has already turned it on.
+        which_store[f]['next_processing_params']['allow_size_increase'] = even_if_size_increase or which_store[f]['next_processing_params']['allow_size_increase']
+
         if ((i + 1) % 100 == 0) or ((i + 1) >= len(large_videos) - 3):
-            if i > 0:
-                which_store.write_data()
             print("Scheduled %d of %d videos for downsampling!" % (i + 1, len(large_videos)))
     which_store.write_data()
 
 
-def schedule_hi_bitrate_downsizing(which_store: MetadataStore) -> None:
+def schedule_hi_bitrate_downsizing(which_store: MetadataStore,
+                                   even_if_size_increase: bool = False) -> None:
     """Convenience function: Go through videos with cached metadata and schedule those
     that use a high bitrate for downsampling on the next processing run.
     """
@@ -2286,6 +2386,8 @@ def schedule_hi_bitrate_downsizing(which_store: MetadataStore) -> None:
     hi_bitrate_videos = which_store.select_videos_from_movie_metadata(find_hi_bitrate, exclude_recompressed_files=True)
     for i, f in enumerate(hi_bitrate_videos):
         which_store.schedule_video_resize(f, suppress_write=True)  # 'resize' works as well as if it were 'recompress' here.
+        if even_if_size_increase:
+            which_store[f]['next_processing_params']['allow_size_increase'] = True
         if ((i + 1) % 100 == 0) or ((i + 1) >= len(hi_bitrate_videos) - 3):
             if i > 0:
                 which_store.write_data()
@@ -2293,13 +2395,46 @@ def schedule_hi_bitrate_downsizing(which_store: MetadataStore) -> None:
     which_store.write_data()
 
 
-def schedule_spurious_stream_elimination(which_store: MetadataStore) -> None:
+def cli_stream_chooser(header_phrase: str,
+                       streams: typing.List[str]) -> typing.Iterable[str]:
+    """Given STREAMS, a list of textual descriptions of audio/video/subtitle/other
+    streams, produced by FFMPEG, prompt the user to decide which streams to keep.
+    The STREAMS list should be list of every stream in the video file.
+
+    Returns a list of strings that represents the zero-indexed numeric stream IDs
+    for the streams to be kept during reprocessing. For instance, if the user
+    selects the first, fourth, and ninth streams, returns ['0', '3', '8'].
+    """
+    done = False
+    print(f"\n{header_phrase}")
+    for s in streams:
+        print(s)
+    if input("Keep just first two? ").strip().lower().startswith('y'):
+        keepers = "0, 1"
+    else:
+        while not done:
+            keepers = input("Enter comma-separated list of zero-indexed streams to keep: ")
+            try:
+                stripped_keepers = [k.strip() for k in keepers.split(',')]
+                int_keepers = [int(k) for k in stripped_keepers]
+                if all([(0 < k < len(streams)) for k in int_keepers]):
+                    done = True
+            except Exception:
+                print(f"""Sorry, {keepers} is not a comma-separated list I can understand!\nEach stream ID must be between 0 and 1 less than the total number of streams.\nStream IDs must be integers.""")
+                continue
+    return keepers
+
+
+def schedule_spurious_stream_elimination(which_store: MetadataStore,
+                                         stream_chooser: typing.Callable = cli_stream_chooser) -> None:
     """Most of the time, what we want is for a video file to have a single audio stream
     and a single video stream. This goes through metadata for all known video files
     and asks the user what to do about files that have more streams than that.
 
-    #FIXME: Needs to be able to interact with the user from a GUI! (Currently, it
-    only tries to interact on the command line.)
+    STREAM_CHOOSER is a Callable that has the same call and return signature as
+    cli_stream_chooser(), above. #FIXME: annotate this parameter more specifically.
+
+    #FIXME: we need to write a GUI version based on get_data_from_user().
     """
     def find_polyploid_videos(p: Path, rec: dict) -> bool:
         try:
@@ -2316,19 +2451,13 @@ def schedule_spurious_stream_elimination(which_store: MetadataStore) -> None:
         return False  # If none of the criteria above are met, the video file is not polyploid.
 
     polyploid_videos = which_store.select_videos_from_movie_metadata(find_polyploid_videos, exclude_recompressed_files=False)
-    polyploid_videos = [v for v in polyploid_videos if '-map' not in which_store[v]['next_processing']]
+    polyploid_videos = [v for v in polyploid_videos if '-map' not in which_store[v]['next_processing']]     #FIXME! Don't just check for -map, abstract the detection!
     for i, f in enumerate(sorted(polyploid_videos)):
         which_store._ensure_next_processing(f)
-        if '-map' not in which_store[f]['next_processing']:  # If we've already scheduled stream mapping, leave it alone.
-            print("\nSpurious streams: %s (%d of %d)" % (f, i, len(polyploid_videos)))
-            for s in which_store[f]['movie_metadata']['all_streams']:
-                print(s)
-            if input("Keep just first two? ").strip().lower().startswith('y'):
-                keepers = "0, 1"
-            else:
-                keepers = input("Enter comma-separated list of zero-indexed streams to keep: ")
-            for stream in [k.strip() for k in keepers.split(',')]:
-                which_store[f]['next_processing'].extend(['-map', '0:' + stream])   # Not .set_argument_parameter(), which would only allow one mapping
+        keepers = stream_chooser(f"Spurious streams: {f} ({i} of {len(polyploid_videos)})",
+                                 which_store[f]['movie_metadata']['all_streams'])
+        for stream in keepers:
+            which_store[f]['next_processing'].extend(['-map', '0:' + stream])  # Not .set_argument_parameter(), which would only allow one mapping
         if ((i % 50) == 0) or (len(polyploid_videos) == i + 1):
             which_store.write_data()
 
@@ -2379,6 +2508,14 @@ def schedule_audio_recompression(which_store: MetadataStore) -> None:
 if __name__ == "__main__":
     force_test = True
     if force_test:
+        d = MetadataStore(file_location=Path("""/media/patrick/b42ae87d-c564-4aaf-957d-23f0072ac43d/.oubliette/.metadata.dat"""))
+        print(repr(d))
+        process_videos(d)
+        if d.writer:
+            d.writer.join()
+        import sys; sys.exit()
+    if False:
+        import sys
         from pprint import pprint
         ret = run_process(['ls', '-la'])
         pprint(ret.__dict__)

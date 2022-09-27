@@ -25,7 +25,7 @@ from tkinter import messagebox as tk_msgbox
 from tkinter import filedialog as filedialog
 from tkinter.scrolledtext import ScrolledText
 
-from PIL import ImageTk, Image          # https://python-pillow.org/
+from PIL import ImageTk, Image                  # https://python-pillow.org/
 
 
 import ffmpeg_utils as fu
@@ -256,7 +256,7 @@ def text_to_clipboard(source_widget,                    # Any widget or window o
     source_widget.update_idletasks()
 
 
-def delete_video(which_database: mh.MetadataStore,
+def delete_video(which_database: 'MetadataStore',
                  which_file: Path,
                  suppress_write: bool = False) -> None:
     """Delete the entry with NODE_ID as its ID from the database, permanently
@@ -281,7 +281,7 @@ def delete_video(which_database: mh.MetadataStore,
 
 
 def rename_video(old_name: Path,
-                 which_database: mh.MetadataStore,
+                 which_database: 'MetadataStore',
                  parent_window: typing.Union[tk.Tk, tk.Toplevel]) -> typing.Union[Path, bool]:
     """Handle a "rename video" event.
     """
@@ -294,7 +294,7 @@ def rename_video(old_name: Path,
         return False
 
 
-def schedule_video_resize(which_database: mh.MetadataStore,
+def schedule_video_resize(which_database: 'MetadataStore',
                           which_file: Path) -> None:
     """Friendly GUI-centered interface to video-resizing-scheduling operations that's
     more abstract than the function actually called directly from various GUI
@@ -315,7 +315,7 @@ def schedule_video_resize(which_database: mh.MetadataStore,
         which_database.schedule_video_resize(which_file, new_height=data['height'], new_width=data['width'], suppress_write=True)
 
 
-def schedule_audio_downsampling(which_database: mh.MetadataStore,
+def schedule_audio_downsampling(which_database: 'MetadataStore',
                                 which_file: Path,
                                 suppress_write: bool = False) -> None:
     """Friendly, GUI-centric interface to scheduling audio downsampling.
@@ -331,7 +331,7 @@ def schedule_audio_downsampling(which_database: mh.MetadataStore,
 
 
 @trap_and_report_errors
-def schedule_aspect_ratio_change(database: mh.MetadataStore,
+def schedule_aspect_ratio_change(database: 'MetadataStore',
                                  which_files: typing.Iterable[typing.Union[str, Path]]) -> None:
     """Schedule a change of aspect ratio, either "soft" (i.e., simply encode a new
     aspect ratio in the video's metadata, which not all players will honor, but
@@ -369,7 +369,7 @@ def schedule_aspect_ratio_change(database: mh.MetadataStore,
             database.write_data()
 
 
-def _schedule_cut(database: mh.MetadataStore,
+def _schedule_cut(database: 'MetadataStore',
                   which_files: typing.Iterable[typing.Union[str, Path]],
                   beginning_or_end: str,
                   command_line_switch: str,
@@ -427,7 +427,7 @@ def _schedule_cut(database: mh.MetadataStore,
 
 
 @trap_and_report_errors
-def schedule_beginning_cut(database: mh.MetadataStore,
+def schedule_beginning_cut(database: 'MetadataStore',
                            which_files: typing.Iterable[typing.Union[str, Path]],
                            suppress_write: bool = False) -> None:
     """Schedule the elimination of frames from the beginning of a video to occur on the
@@ -437,7 +437,7 @@ def schedule_beginning_cut(database: mh.MetadataStore,
 
 
 @trap_and_report_errors
-def schedule_end_cut(database: mh.MetadataStore,
+def schedule_end_cut(database: 'MetadataStore',
                      which_files: typing.Iterable[typing.Union[str, Path]],
                      suppress_write: bool = False) -> None:
     """Schedule the elimination of frames from the end of the video to occur on the
@@ -448,7 +448,7 @@ def schedule_end_cut(database: mh.MetadataStore,
 
 @trap_and_report_errors
 def schedule_frame_trim(parent_window: typing.Union[typing.Type[tk.Tk], typing.Type[tk.Toplevel], typing.Type[ttk.Frame], None],
-                        database: mh.MetadataStore,
+                        database: 'MetadataStore',
                         which_files: typing.Iterable[typing.Union[str, Path]]) -> None:
     """Allow the user to specify a geometry to which all frames in the video will be
     trimmed.
@@ -457,7 +457,7 @@ def schedule_frame_trim(parent_window: typing.Union[typing.Type[tk.Tk], typing.T
     try:
         for f in which_files:
             new_dim = get_video_trim_size(parent_window, f)
-            if not new_dim:
+            if new_dim:
                 assert len(new_dim) == 4, f"ERROR! get_video_trim_size() returned dimensions with {len(new_dim)} numbers instead of 4!"
                 top, left, bottom, right = new_dim
                 argument_param = f'{right-left}:{bottom-top}:{left}:{top}'
@@ -469,7 +469,7 @@ def schedule_frame_trim(parent_window: typing.Union[typing.Type[tk.Tk], typing.T
             database.write_data()
 
 
-def generic_add_ffmpeg_parameters(which_database: mh.MetadataStore,
+def generic_add_ffmpeg_parameters(which_database: 'MetadataStore',
                                   which_file: Path) -> None:
     """Prompt the user to free-enter parameters to be passed to ffmpeg on the next
     processing run. Does no validation.
@@ -489,7 +489,7 @@ def generic_add_ffmpeg_parameters(which_database: mh.MetadataStore,
         which_database[which_file]['next_processing'] = shlex.split(data['parameters'])
 
 
-def rename_tag(database: mh.MetadataStore,
+def rename_tag(database: 'MetadataStore',
                main_window: 'MainWindow',
                tags_window: typing.Optional['TagsInDatabaseWindow'] = None,
                tag_to_rename: str = '',
@@ -532,7 +532,7 @@ def rename_tag(database: mh.MetadataStore,
         main_window.set_window_status_to_canceled(True, True)
 
 
-def delete_tag(database: mh.MetadataStore,
+def delete_tag(database: 'MetadataStore',
                main_window: 'MainWindow',
                tags_window: typing.Optional['TagsInDatabaseWindow'] = None,
                tag_to_delete: str = '') -> None:
@@ -1017,6 +1017,7 @@ class ShellQuotedParametersPane(ttk.Frame):
     def _extract_quoted_params(self) -> typing.List[str]:
         """Extract the text from the tags field of SELF and turn it into a list of tags.
         """
+        #FIXME! We need to do some error handling here!
         return shlex.split(self.params_field.get())
 
     def _set_params(self, params: typing.List[str]) -> None:
@@ -1248,7 +1249,7 @@ def get_data_from_user(data_needed: typing.Dict[str, dict],
     Structure of the data_needed dictionary:
         { 'label':
             { 'kind': type,         # currently allowed: float, int, str, bool, list, Path, FileTaggerPane,
-                        # ProcessingParameterPane, and the strings "text" and "pathdir".
+                                        # ProcessingParameterPane, and the strings "text" and "pathdir".
               'validator': func,    # described below; None is also a valid option.
               'initial': value,     # initial value for this label. Need not be specified.
             },
@@ -1342,7 +1343,7 @@ def get_data_from_user(data_needed: typing.Dict[str, dict],
         return False
 
 
-def get_incremental_tag_mode(which_store: mh.MetadataStore) -> typing.Iterable[typing.Union[str, Path]]:
+def get_incremental_tag_mode(which_store: 'MetadataStore') -> typing.Iterable[typing.Union[str, Path]]:
     """Presents the user with a dialog box asking the order in which they want to see
     files listed as those files are being incrementally_tagged. Returns a function
     that sorts a list of those files.
@@ -1392,7 +1393,7 @@ def get_incremental_tag_mode(which_store: mh.MetadataStore) -> typing.Iterable[t
 
 
 def do_tag_files(which_files: typing.Iterable[Path],
-                 which_database: mh.MetadataStore) -> typing.Union[typing.List[str], bool, None]:
+                 which_database: 'MetadataStore') -> typing.Union[typing.List[str], bool, None]:
     """Assemble a dialog box to ask for tags that will be applied to each file in
     WHICH_FILES. The tags are entered in a single text field, space-separated;
     POSIX-shell-like quoting allows whitespace inside of tags.
@@ -1963,14 +1964,14 @@ def get_video_trim_size(parent_window: typing.Union[typing.Type[tk.Tk], typing.T
     box.grab_set()
     box.wait_window()
 
-    return ret         # FIXME!
+    return ret
 
 
 class DatabaseInfoWindow(tk.Toplevel):
     """A window that presents an overview of database info, including allowing editing
     of certain metadata.
     """
-    def __init__(self, which_database: mh.MetadataStore,
+    def __init__(self, which_database: 'MetadataStore',
                  parent_window: typing.Union[tk.Tk, tk.Toplevel, 'MainWindow'], *pargs, **kwargs):
         tk.Toplevel.__init__(self)
         self.parent_window = parent_window

@@ -12,11 +12,9 @@ import locale
 import os
 from pathlib import Path
 import re
-import subprocess
+import shutil
 import typing
 import unicodedata
-
-from bs4 import UnicodeDammit       # https://www.crummy.com/software/BeautifulSoup/bs4/doc/
 
 
 # The metadata store itself, and other filesystem data that's necessary
@@ -58,6 +56,7 @@ defaults = {
     'nice_loc': None,                   # As above, for the Unix `nice` program.
     'plugins_loc': 'plugins/',          # plugins directory, either absolute, or relative to the script's home directory
     'nice_value': 15,                   # `nice` value to use when launching ffmpeg on systems with `nice` installed.
+    'max-consecutive-batch-errors': 20, # If non-zero, stop batch processing if this many consecutive files can't be processed.
 
     'debugging': False,                  # Are we currently adding debugging code?
 
@@ -244,9 +243,32 @@ def time_str_from_timestamp(stamp: float) -> str:
 
 def unicode_of(what: typing.Union[str, bytes]) -> str:
     """Just force WHAT to be a Unicode string, as much as we can possibly automate
-    that.
+    that. We start by using the system default, then trying UTF-8, and then, if
+    either or both is installed, tries UnicodeDammit and chardet. If all else fails,
+    decodes to Latin-1, which should always work although it may munge data. If even
+    *that* doesn't work or some unknown godawful reason, the error will propagate
+    upwards.
+
+    This comes in handy when interacting with external programs, which may just barf
+    up data in whatever format without caring about encoding.
     """
-    return UnicodeDammit(what).unicode_markup
+    try:
+        what = what.decode()
+    except Exception:
+        try:
+            what = what.decode('utf-8')
+        except Exception:
+            try:
+                from bs4 import UnicodeDammit       # https://www.crummy.com/software/BeautifulSoup/bs4/doc/
+                return UnicodeDammit(what).unicode_markup
+            except Exception:
+                try:
+                    import chardet
+                    char_info = chardet.detect(what)
+                    what = what.decode(char_info['encoding'])
+                except Exception:
+                    what = what.decode('latin-1')
+    return what
 
 
 @functools.lru_cache(maxsize=None)
@@ -287,17 +309,9 @@ def path_of(what: str) -> typing.Union[str, None]:
     filesystem path to it as a string. If we cannot determine the filesystem path,
     return WHAT unmodified, in the hope that it represents an executable in the
     system $PATH.
-
-    # FIXME! Only works on POSIX-compliant systems. Windows users are still left out by
-    Bill Gates's bRAvE dECiSiOn tO Do tHiNGs mY oWN bRAvE wAy.
-
-    # FIXME! use shutil.which() instead!
     """
     try:
-        result = subprocess.run(['which', what], stdout=subprocess.PIPE, check=True).stdout
-        return unicode_of(result).strip()
-    except (subprocess.CalledProcessError,) as err:
-        return what
+        shutil.which(what)
     except Exception as err:
         return None
 
@@ -310,9 +324,9 @@ def relative_to(from_where: Path,
     Relies largely on os.path.relpath(), but that's not *quite* what we want here;
     if FROM_WHERE is a file, we don't want the initial '../' that means "move up
     from that file to its parent_window directory"; users expect '../' to mean "'"move up
-    from one directory to another," not "take the parent_window of this file," which is a
-    rather pedantic interpretation from a UI perspective even if it's perfectly
-    correct from a path-operation perspective.
+    from one directory to another," not "take the parent directory of this file,"
+    which is a rather pedantic interpretation from a UI perspective even if it's
+    perfectly correct from a path-operation perspective.
 
     In fact, os.path.relpath() assumes both components are directories, which is
     kind of weird, so we test and correct both FROM_WHERE and TO_WHERE.

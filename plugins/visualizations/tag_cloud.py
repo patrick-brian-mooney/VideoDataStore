@@ -59,7 +59,7 @@ class WordCloudVisualizer(plugins.BasePlugin):
         if params['display in window']:
             tempdir = Path(tempfile.gettempdir())
             rendered_image_path = None
-            while not rendered_image_path:  # Not totally immune to race conditions, but should make them pretty unlikely
+            while not rendered_image_path:  # Not totally immune to race conditions, but should make them very unlikely
                 new_path = tempdir / str(Path(str(uuid.uuid4())).with_suffix('.png'))
                 if not new_path.exists():
                     rendered_image_path = new_path

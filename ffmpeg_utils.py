@@ -55,7 +55,7 @@ def set_argument_parameter(arguments: typing.List[str],
     sets the "parameter" for the argument in the list. The "parameter" for a
     command-line argument is the argument following it. For instance, in
         ffmpeg -i fillum.wmv
-    ... the "parameter" of the -i switch is "fillum.wmv".
+    ... the parameter of the -i switch is "fillum.wmv".
 
     If WHICH_ARGUMENT already exists in ARGUMENTS, then the ARGUMENT_VALUE is
     replaced in the same position; otherwise, [WHICH_ARGUMENT, ARGUMENT_VALUE] is
