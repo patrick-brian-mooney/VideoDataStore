@@ -41,6 +41,7 @@ def parse_args(args: typing.List) -> None:
 
     mh.process_videos(data)
     if data.writer:
+        print("Waiting for save to finish ...")
         data.writer.join()
 
 

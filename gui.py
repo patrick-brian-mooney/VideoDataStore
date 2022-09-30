@@ -2395,7 +2395,7 @@ class MainWindow(tk.Tk):
     @gu.only_if_DB_loaded
     @gu.trap_and_report_errors
     def do_specify_holding_directory(self) -> None:
-        """Specify a "holding directory," the directory from which files are imported.
+        """Specify a "holding directory," the directory from which files are moved.
         """
         dir = filedialog.askdirectory(title="Directory to move files from", parent=self)
         if dir:

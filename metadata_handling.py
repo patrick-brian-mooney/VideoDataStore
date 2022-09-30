@@ -31,11 +31,10 @@ import uuid
 from collections import OrderedDict
 from collections.abc import MutableMapping
 from pathlib import Path
-from tkinter import *
 
 import ffmpeg_utils as fu
 import utils
-from utils import pref      # used often enough to benefit from a shorter synonym.
+from utils import pref          # used often enough to benefit from a shorter synonym.
 
 
 class StopProcessingThisFile(Exception):
@@ -49,11 +48,13 @@ ERR_Q_TOO_SMALL = "too many packets buffered for output stream"
 ERR_EXPERIMENTAL_CODEC_USAGE = re.compile("(.*) in (.*) support is experimental")           # codec, container
 ERR_TAG_NOT_FOUND = re.compile("could not find tag for codec (.*) in stream")               # codec
 ERR_NONSTANDARD_MUXING = re.compile("muxing (.*) at (\d*)hz is not standard" )              # container, audio bitrate
+ERR_BAD_HEIGHT = 'height not divisible by'
+ERR_CANNOT_FILTER_WHEN_COPYING = "filtering and streamcopy cannot be used together"
+ERR_NO_OUTPUT_FORMAT_FOUND = "unable to find a suitable output format"
 
 
-# And also specify which codecs apply to which stream.      #FIXME: Read list from FFMPEG!
-known_audio_codecs = {"wmav2", "pcm_s16le", "wmapro", "amr_nb", "pcm_mulaw", "nellymoser", "adpcm_swf"}
-known_video_codecs = {"flv1", "vp6f", "wmv3", "h263", "msmpeg4v3", "vp8"}
+# And also specify which codecs apply to which stream.
+known_audio_codecs, known_video_codecs, _ = fu.get_codec_list()
 
 
 def _needs_codec_change(ffmpeg_output: str) -> typing.Tuple[bool, bool]:
@@ -69,7 +70,7 @@ def _needs_codec_change(ffmpeg_output: str) -> typing.Tuple[bool, bool]:
         bad_codecs.add(codec)
     for codec in ERR_TAG_NOT_FOUND.findall(ffmpeg_output):
         bad_codecs.add(codec)
-    if ERR_NONSTANDARD_MUXING.match(ffmpeg_output):
+    if ERR_NONSTANDARD_MUXING.findall(ffmpeg_output):
         ret_audio = True
 
     for codec in bad_codecs:
@@ -123,46 +124,36 @@ def _handle_processing_error(which_db: 'MetadataStore',
         print('   ... specified -vcodec ' + pref('default_video_codec'))
         handled = True
 
-    if ('height not divisible by' in low_output):
-        # FIXME: we need to deal with -vf options more generally, including by splitting on commas.
-        # Currently, we assume that -vf is followed only by a single option.
+    if (ERR_BAD_HEIGHT in low_output):
         print("   ... explicitly specifying allowable height and width!")
-        if '-vf' in which_db[which_file]['next_processing']:
-            last_index, removals = None, list()
-            for i in range(which_db[which_file]['next_processing'].count('-vf')):
-                index = which_db[which_file]['next_processing'].index('-vf', last_index + 1 if isinstance(last_index, int) else 0)
-                if index < len(which_db[which_file]['next_processing']):
-                    last_index = index
-                    if which_db[which_file]['next_processing'][index + 1].startswith('scale='):
-                        removals.extend([index, index+1])
-                        new_width, new_height = [int(dim) for dim in which_db[which_file]['next_processing'][index + 1][6:].split(':')]
-                    elif which_db[which_file]['next_processing'][index + 1].startswith('-'):
-                        removals.append(index)
-                else:       # If -vf is the last option and has no parameters, mark it for removal.
-                    removals.append(index)
-            if removals:
-                new_opts = list()
-                for i, opt in enumerate(which_db[which_file]['next_processing']):
-                    if i not in removals:
-                        new_opts.append(opt)
-                which_db[which_file]['next_processing'] = new_opts
+        chain = fu.get_video_filterchain(params)
+        new_width, new_height = None, None
+        if chain.as_str().strip():
+            scale = chain['scale']
+            try:
+                new_width, new_height = scale.split(':')
+                new_height += 1
+            except (ValueError,):
+                pass
         else:
             new_width = which_db[which_file]['movie_metadata']['frame width']
             new_height = which_db[which_file]['movie_metadata']['frame height']
         which_db.schedule_video_resize(which_file, new_width=new_width, new_height=new_height)
         handled = True
 
-    if ("unable to find a suitable output format" in low_output):
-        print("   ... abandoning attempt to process file!")
-        which_db[which_file]['next_processing'] = list()
-        handled = True
-
-    if ("filtering and streamcopy cannot be used together" in low_output):
+    if (ERR_CANNOT_FILTER_WHEN_COPYING in low_output):
         if fu.is_only_copying_video(params):
             params = fu.set_argument_parameter(params, '-vcodec', pref('default_video_codec'))
         if fu.is_only_copying_audio(params):
             params = fu.set_argument_parameter(params, '-acodec', None)
             params.extend(['-acodec', pref('default_audio_codec'), '-q:a', '2'])
+
+    if (ERR_NO_OUTPUT_FORMAT_FOUND in low_output):
+        # If we haven't found another strategy for dealing with this problem yet, give up on processing this file.
+        if not handled:
+            print("   ... abandoning attempt to process file!")
+            which_db[which_file]['next_processing'] = list()
+            handled = True
 
     if handled:
         which_db[which_file]['next_processing'] = params
@@ -211,44 +202,6 @@ def _size_is_acceptable(new_size: int,
     return False
 
 
-def run_process(arguments: typing.List[str], *args,
-                stderr=subprocess.STDOUT,
-                stdout=subprocess.PIPE,
-                print_output: bool = True, **kwargs) -> subprocess.CompletedProcess:
-    """Run an external program. The calling thread (which will never be the main GUI
-    thread, when calling from a GUI, which calls process_videos_in_separate_thread()
-    to start the batch processing task) blocks until the process is finished
-    running. (But if we're driving this process from a Python REPL, or if, gods
-    forbid, we ever build a CLI for it, it will run in the same thread as everything
-    else in the program, which is also as intended.)
-
-    The upshot is that the batch processing thread is blocked, but the main GUI
-    thread is not, and batch processing can happen in the background while the GUI
-    remains usable.
-
-    STDERR and STDOUT should be streams or similar appropriate objects; they will be
-    passed unmodified on to subprocess.run(). Other *args and **kwargs can be passed
-    to subprocess.run(), as well. By default, both are captured by the underlying
-    wrapped subprocess.run() call.
-
-    If PRINT_OUTPUT is True, stdout and stderr will be echoed to stdout, if they are
-    captured, after the subprocess.run() call is returned.
-
-    #FIXME: ultimately we want to spawn this off to a separate process using the multiprocessing module.
-    """
-    ret = subprocess.run(arguments, *args, stderr=stderr, stdout=stdout, **kwargs)
-    # Next, convert ret.stdout from bytes to str, using our best guess as to encoding
-    if ret.stdout:
-        ret.stdout = utils.unicode_of(ret.stdout)
-        if print_output:
-            print(ret.stdout)
-    if ret.stderr:
-        ret.stderr = utils.unicode_of(ret.stderr)
-        if print_output:
-            print(ret.stderr)
-    return ret
-
-
 def _simple_video_process(which_db: 'MetadataStore',
                           which_file: Path,
                           initial_arguments: typing.List[str],
@@ -273,7 +226,7 @@ def _simple_video_process(which_db: 'MetadataStore',
         print("\nPROCESSING: copying data from %s to new container" % which_file.absolute().relative_to(metadata_location))
     arguments.append(str(outfile))
 
-    completed_process = run_process(arguments)
+    completed_process = utils.run_process(arguments)
     if completed_process.returncode:
         _report_ffmpeg_error(which_db, ffmpeg_output=completed_process.stdout, return_code=completed_process.returncode, which_file=which_file, outfile=outfile)
     if not (outfile.exists() and outfile.is_file()):    # Seems unlikely if we made it this far, but check anyway.
@@ -324,14 +277,14 @@ def _two_pass_video_process(which_db: 'MetadataStore',
         print("PROCESSING: first pass: %s at bitrate %s" % (which_file.absolute().relative_to(metadata_location.parent), bitrate))
         first_pass = initial_arguments + ["-c:v", pref('default_video_codec'), "-b:v", str(bitrate), "-pass", "1", "-an", "-f", "mp4", "/dev/null"]
 
-        completed_process = run_process(first_pass)
+        completed_process = utils.run_process(first_pass)
         print(completed_process.stdout)
         if completed_process.returncode:
             _report_ffmpeg_error(which_db, ffmpeg_output=completed_process.stdout, return_code=completed_process.returncode, which_file=which_file, outfile=outfile)
 
         print("PROCESSING: second pass: %s at bitrate %s" % (which_file.absolute().relative_to(metadata_location.parent), bitrate))
         second_pass = initial_arguments + ["-c:v", pref('default_video_codec'), "-b:v", str(bitrate), "-pass", "2", str(outfile)]
-        completed_process = run_process(second_pass)
+        completed_process = utils.run_process(second_pass)
         if completed_process.returncode:
             _report_ffmpeg_error(which_db, ffmpeg_output=completed_process.stdout, return_code=completed_process.returncode, which_file=which_file, outfile=outfile)
         if not (outfile.exists() and outfile.is_file()):  # Seems unlikely if we made it this far, but check anyway.
@@ -443,12 +396,18 @@ def process_video(which_db: 'MetadataStore',
                 initial_arguments.extend(["-preset", pref('ffmpeg_preset')])
         if _simple_video_process(which_db, which_file, initial_arguments, outfile):
             new_size = os.path.getsize(which_file)      # OUTFILE has already been removed-by-renaming at this point.
-            print("Re-encoding saved %d bytes, or %.3f%%\n" % ((old_size - new_size), 100 *  ((old_size - new_size) / old_size)))
+            if old_size >= new_size:
+                print("Re-encoding saved %d bytes, or %.3f%%\n" % ((old_size - new_size), 100 * ((old_size - new_size) / old_size)))
+            else:
+                print("Re-encoding used an additional %d bytes, or %.3f%%\n" % ((new_size - old_size), 100 * ((new_size - old_size) / old_size)))
             success = True
             return True
         elif _two_pass_video_process(which_db, which_file, initial_arguments, outfile):
             new_size = os.path.getsize(which_file)
-            print("Re-encoding saved %d bytes, or %.3f%%\n" % ((old_size - new_size), (100 * (old_size - new_size) / old_size)))
+            if old_size >= new_size:
+                print("Re-encoding saved %d bytes, or %.3f%%\n" % ((old_size - new_size), 100 * ((old_size - new_size) / old_size)))
+            else:
+                print("Re-encoding used an additional %d bytes, or %.3f%%\n" %((new_size - old_size), 100 * ((new_size - old_size) / old_size)))
             success = True
             return True
         else:
@@ -527,9 +486,9 @@ def process_videos(which_db: 'MetadataStore',
     try:
         while videos_to_process and not cancel:
             i += 1
-            p = videos_to_process.pop()
+            which_file = videos_to_process.pop()
             print("\n\n\nProcessing %d of %d videos." % (i, orig_len))
-            if process_video(which_db, p, suppress_write=False):
+            if process_video(which_db, which_file, suppress_write=False):
                 consecutive_errors = 0
             else:
                 consecutive_errors += 1
@@ -709,7 +668,7 @@ def _read_movie_metadata_from_file(which_file: Path) -> dict:
     try:
         ret['cache_size'] = which_file.stat().st_size
         ret['cache_time'] = time.time()
-        data = run_process(['ffprobe', str(which_file)], print_output=False, stderr=subprocess.PIPE, stdout=subprocess.PIPE).stderr
+        data = utils.run_process(['ffprobe', str(which_file)], print_output=False, stderr=subprocess.PIPE, stdout=subprocess.PIPE).stderr
 
         assert "Input #" in data, "ERROR: ffprobe output does not conform to expected format!"
         data = data[data.find("Input #"):]  # Chop off the program info data at the beginning
@@ -1674,7 +1633,7 @@ class MetadataStore(MutableMapping):
         assert isinstance(which_file, Path)
         if ('next_processing' not in self[which_file]) or not isinstance(self[which_file]['next_processing'], list):
             self[which_file]['next_processing'] = list()
-        if ('next_processing_params' not in self[which_file]) or not isinstance(self[which_file]['next_processing'], dict):
+        if ('next_processing_params' not in self[which_file]) or not isinstance(self[which_file]['next_processing_params'], dict):
             self[which_file]['next_processing_params'] = fu.default_processing_goals()
 
     def clear_next_processing(self, which_file: Path) -> None:
@@ -2516,7 +2475,7 @@ if __name__ == "__main__":
     if False:
         import sys
         from pprint import pprint
-        ret = run_process(['ls', '-la'])
+        ret = utils.run_process(['ls', '-la'])
         pprint(ret.__dict__)
         sys.exit()
     if False:

@@ -280,7 +280,8 @@ class FilterChain(collections.abc.MutableMapping):
         values extracted from key-value pairs and the boolean value True, signifying
         that the underlying filterchain both uses the flag as a equals-separated
         key-value pair and as a flag with no options. This function makes no effort
-        to avoid this situation.
+        to avoid this situation, even though the underlying filterchain is probably
+        faulty from FFmpeg's point of view.
 
         This function never returns False, though it does return None.
         """
@@ -453,21 +454,18 @@ class FilterChain(collections.abc.MutableMapping):
         return key
 
 
-# Convenience wrappers to ease restructuring.   #FIXME: delete these when no longer necessary.
-def _filterchain_from_dict(filterchain: FilterChain) -> str:
-    return filterchain.as_str()
-
-
 def get_video_filterchain(arguments: typing.List[str]) -> FilterChain:
     """Splits the filterchain specified as the parameter for -vf into a dictionary-
-    like structure. If -vf is not specified in ARGUMENTS, returns an empty dict.
+    like structure. If -vf is not specified in ARGUMENTS, returns an empty
+    FilterChain.
     """
     return FilterChain(get_argument_parameter(arguments, '-vf'))
 
 
 def get_audio_filterchain(arguments: typing.List[str]) -> FilterChain:
     """Splits the filterchain specified as the parameter for -af into a dictionary-
-    like structure. If -af is not specified in ARGUMENTS, returns an empty dict.
+    like structure. If -af is not specified in ARGUMENTS, returns an empty
+    FilterChain.
     """
     return FilterChain(get_argument_parameter(arguments, '-af'))
 
@@ -486,6 +484,41 @@ def video_duration_from_ffprobe(which_video: typing.Union[Path, str]) -> typing.
             return float(res.stdout)
     except (Exception,) as errrr:
         return errrr
+
+
+def get_codec_list() -> typing.Tuple[typing.Set[str], typing.Set[str], typing.Set[str]]:
+    """Calls FFmpeg and determines what codecs the current build supports. Returns
+    three lists, each containing the internal codec names of different types of
+    codecs. In order, the lists returned represent audio, video, and subtitles
+    codecs. FFmpeg seems to have an additional codec category, with type D in the
+    info output (which is not defined); I just group these under "misc" and do
+    nothing, not even return the set, because I never need it.
+
+    Parses FFmpeg output directly and is therefore rather fragile.
+    """
+    audio, video, subtitle, misc = set(), set(), set(), set()
+    data = utils.run_process(['ffmpeg', '-codecs'], print_output=False)
+    lines = data.stdout.split('\n')
+    sep = [l for l in lines if "-------" in l.lower()]
+    begin = 1 + lines.index(sep[0])
+    codecs = lines[begin:]
+    for c in codecs:
+        try:
+            flags, identifier = c[:8].strip(), c[8:29].strip()      # actually c[29:] is the textual name of the codec, but we don't need this.
+            if flags[2] == 'V':
+                video.add(identifier)
+            elif flags[2] == 'A':
+                audio.add(identifier)
+            elif flags[2] == 'S':
+                subtitle.add(identifier)
+            elif flags[2] == "D":
+                misc.add(identifier)
+            else:
+                print(f"WARNING! Unable to identify codec type {flags[2]} for codec {identifier}! Ignoring ...")
+        except (IndexError,):       # Skip any blank lines that FFmpeg throws at us.
+            continue
+
+    return audio, video, subtitle
 
 if __name__ == "__main__":
     print("Running self-test code")

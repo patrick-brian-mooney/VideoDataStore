@@ -15,6 +15,7 @@ import functools
 import json
 import locale
 import os
+import subprocess
 from pathlib import Path
 import re
 import shutil
@@ -28,6 +29,8 @@ metadata_name = '.metadata.dat'
 
 __progname__ = 'VideoDataStore'
 __version__ = "alpha version"
+
+__program_loc__ = Path(__file__).parent
 
 file_version = 1
 
@@ -316,7 +319,7 @@ def path_of(what: str) -> typing.Union[str, None]:
     system $PATH.
     """
     try:
-        shutil.which(what)
+        return shutil.which(what)
     except Exception as err:
         return None
 
@@ -564,3 +567,41 @@ def produce_playlist(which_files: typing.List[Path],
     file_encoding = 'utf-8' if (format == 'm3u8') else locale.getpreferredencoding()
     with open(playlist_location, 'wt', encoding=file_encoding) as playlist_file:
         playlist_file.writelines(which_files)
+
+
+def run_process(arguments: typing.List[str], *args,
+                stderr=subprocess.STDOUT,
+                stdout=subprocess.PIPE,
+                print_output: bool = True, **kwargs) -> subprocess.CompletedProcess:
+    """Run an external program. The calling thread (which will never be the main GUI
+    thread, when calling from a GUI, which calls process_videos_in_separate_thread()
+    to start the batch processing task) blocks until the process is finished
+    running. (But if we're driving this process from a Python REPL, or if, gods
+    forbid, we ever build a CLI for it, it will run in the same thread as everything
+    else in the program, which is also as intended.)
+
+    The upshot is that the batch processing thread is blocked, but the main GUI
+    thread is not, and batch processing can happen in the background while the GUI
+    remains usable.
+
+    STDERR and STDOUT should be streams or similar appropriate objects; they will be
+    passed unmodified on to subprocess.run(). Other *args and **kwargs can be passed
+    to subprocess.run(), as well. By default, both are captured by the underlying
+    wrapped subprocess.run() call.
+
+    If PRINT_OUTPUT is True, stdout and stderr will be echoed to stdout, if they are
+    captured, after the subprocess.run() call is returned.
+
+    #FIXME: ultimately we want to spawn this off to a separate process using the multiprocessing module.
+    """
+    ret = subprocess.run(arguments, *args, stderr=stderr, stdout=stdout, **kwargs)
+    # Next, convert ret.stdout from bytes to str, using our best guess as to encoding
+    if ret.stdout:
+        ret.stdout = unicode_of(ret.stdout)
+        if print_output:
+            print(ret.stdout)
+    if ret.stderr:
+        ret.stderr = unicode_of(ret.stderr)
+        if print_output:
+            print(ret.stderr)
+    return ret

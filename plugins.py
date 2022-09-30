@@ -33,7 +33,7 @@ def ensure_installed(module_name: str) -> bool:
     """"Checks to see whether MODULE_NAME can be imported; if not, attempts to install
     it using pip, then tries to import it again. If it's able to import it at any
     time during this process, quits trying and returns True. If it's unable to
-    import the module even after all of this, returns False.
+    load the module file even after all of this, returns False.
 
     Partially based on https://stackoverflow.com/a/50255019/5562328
     """
@@ -45,7 +45,12 @@ def ensure_installed(module_name: str) -> bool:
             raise ImportError
     except (ImportError,):
         pass
-    subprocess.check_call([sys.executable, "-m", "pip", "install", module_name])
+
+    try:
+        subprocess.check_call([sys.executable, "-m", "pip", "install", module_name])
+    except (subprocess.CalledProcessError,):
+        return False
+
     if module_name in sys.modules:
         del sys.modules[module_name]
     try:
@@ -121,9 +126,9 @@ def do_about_plugins_box() -> None:
     gu.not_implemented_GUI()                # FIXME!
 
 
-def get_plugin(f: Path) -> typing.Union[BasePlugin, None]:
-    """Given F, the path to a file that might contain a plugin, import the file and
-    extract the plug-in class, and create and return an instance.
+def get_plugin(f: Path) -> typing.Union[typing.Type[BasePlugin], None]:
+    """Given F, the path to a file that might contain a plugin, load the module file
+    and extract the plug-in class, and create and return an instance.
 
     If this is not possible for any reason, print info to stdout and return None.
     """
@@ -158,7 +163,7 @@ def get_plugin(f: Path) -> typing.Union[BasePlugin, None]:
         print(f"Cannot import {f} as a Python module! The system said: {errrr}.")
         return None
     except (IOError,) as errrr:
-        print(f"Cannot import {f} due to I/O error! The system said: {errrr}.")
+        print(f"Cannot load module {f} due to I/O error! The system said: {errrr}.")
         return None
 
 
@@ -173,7 +178,7 @@ def register_windows(main_window: 'MainWindow',
 
 
 def call_plugin(main_window: 'MainWindow',
-                plugin: BasePlugin,
+                plugin: typing.Type[BasePlugin],
                 plugin_name: str) -> None:
     """Given a reference to main_window, the main application window, and PLUGIN, the
     instance of a subclass of BasePlugin, call the plugin instance, passing it a
@@ -203,7 +208,8 @@ def call_plugin(main_window: 'MainWindow',
         main_window.rebuild_list()
         main_window.do_save()
 
-    register_windows(main_window, [window_data])
+    if window_data:
+        register_windows(main_window, [window_data])
 
 
 def init_plugins(main_window: 'MainWindow',
@@ -238,7 +244,7 @@ def init_plugins(main_window: 'MainWindow',
         ret.add_separator()
 
     for fold in (f for f in current_folder.glob('*') if f.is_dir()):
-        m = init_plugins(main_window, ret, fold, False)
+        m = init_plugins(main_window=main_window, parent_menu=ret, current_folder=fold, add_about_menu_item=False)
         if m:
             ret.add_cascade(label=fold.name, menu=m)
             added_folders = True
@@ -249,7 +255,7 @@ def init_plugins(main_window: 'MainWindow',
             if (ret.index(tk.END) is not None) and (added_folders) and (not added_separator):
                 ret.add_separator()
                 added_separator = True
-            ret.add_command(label=p.plugin_name, command=lambda: call_plugin(main_window, p, plug_file))
+            ret.add_command(label=p.plugin_name, command=lambda plug=p, name=plug_file: call_plugin(main_window=main_window, plugin=plug, plugin_name=str(name)))
 
     i = ret.index(tk.END)
     if isinstance(i, int):
