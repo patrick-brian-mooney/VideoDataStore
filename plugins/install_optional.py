@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""A sample plugin demonstrating how VideoDataStore plugins must be written.
+"""
+
+
+import collections
+import os
+from pathlib import Path
+import re
+import tkinter as tk
+import typing
+
+
+import utils
+import metadata_handling as mh
+import plugins
+
+
+class InstallOptionalModules(plugins.BasePlugin):
+    plugin_name = "Install optional Python modules"
+
+    def __init__(self) -> None:
+        """No special initialization needed here.
+        """
+        pass
+
+    exclude_from_search = ('.git', 'lib', 'lib64', '.idea', )
+
+    STATEMENT_imp_from_as = re.compile(r'from (.*) \bimport\b (.*) as (.*)')
+    STATEMENT_imp_from = re.compile(r'from (.*) \bimport\b(.*)')
+    STATEMENT_imp_as = re.compile(r'\bimport\b (.*) as (.*)')
+    STATEMENT_imp_simple = re.compile(r'\bimport\b (.*)')
+
+    def do_processing(self, database: mh.MetadataStore) -> typing.Iterable[typing.Tuple[str, tk.Toplevel]]:
+        """Go through each Python file that makes up the program, line by line, and
+        find all of the `import` statements. Parse them to see which modules are
+        being imported, and try to load those modules. If that's not possible, try
+        to install those modules.
+        """
+        python_files, import_lines, module_names = set(), set(), set()
+
+        # First, find all of the Python files in the project, aside from those in excluded directories.
+        for dirpath, dirnames, filenames in os.walk(utils.__program_loc__):
+            excluded = False
+            for dir in self.exclude_from_search:
+                if dir in dirpath.lower():
+                    excluded = True
+                    break
+            if not excluded:
+                meaningful_files = [(Path(dirpath) / f) for f in filenames if Path(f).suffix == '.py']
+                if meaningful_files:
+                    python_files.update(meaningful_files)
+
+        # Now, find all lines in those files with the word "import" in them.
+        for f in python_files:
+            with open(f, mode='r', encoding='utf-8') as p_file:
+                import_lines.update([l.strip() for l in p_file if 'import' in l])
+
+        # Now, go through the list exactly once, splitting any lines containing semicolons, in case they contain
+        # multiple imports.
+        signal = object()
+        import_lines = collections.deque(import_lines)
+        import_lines.append(signal)
+        while import_lines[0] is not signal:
+            curr_line = import_lines.popleft()
+            if ';' in curr_line:
+                for l in [clause.strip() for clause in curr_line.split(';')]:
+                    import_lines.append(l)
+            else:
+                import_lines.append(curr_line)
+
+        # now we've been through once, and import_lines[0] is the signal object. Remove it, and convert back to set.
+        import_lines.popleft()
+        import_lines = set(import_lines)
+
+        # now iterate over import_lines, checking for syntactical validity & finding the imported module names.
+        for l in import_lines:
+            for regex in (self.STATEMENT_imp_from_as, self.STATEMENT_imp_from,
+                          self.STATEMENT_imp_as, self.STATEMENT_imp_simple):
+                if (match := regex.findall(l)):
+                    for data in match:              # Conveniently, module name is always the 1st element in the tuple
+                        module_names.add(data[0] if isinstance(data, tuple) else data)
+                    break
+
+        for m in module_names:
+            _ = plugins.ensure_installed(m)
+
+        return list()
+
+
+__PLUGIN_CLASS__ = InstallOptionalModules     # This variable must be defined and must refer to the plugin class.
+
+
+if __name__ == "__main__":
+    print("Sorry, no self-test code here!")
