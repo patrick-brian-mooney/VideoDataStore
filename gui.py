@@ -1028,7 +1028,7 @@ class MainTreeview(FlexibleTreeview):
                 }, window_title=f"Enter new dimensions for {f.name}")
                 if data:
                     changed = True
-                    gu.schedule_video_resize(which_file=f, new_width=data['new width'], new_height=data['new height'], suppress_write=True)
+                    database.schedule_video_resize(which_file=f, new_width=data['new width'], new_height=data['new height'], suppress_write=True)
         finally:
             if changed:
                 self.master.master.master.displayed_database.write_data()
