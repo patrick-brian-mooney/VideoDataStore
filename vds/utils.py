@@ -15,10 +15,12 @@ import functools
 import json
 import locale
 import os
-import subprocess
+
 from pathlib import Path
+
 import re
 import shutil
+import subprocess
 import typing
 import unicodedata
 
@@ -49,7 +51,7 @@ defaults = {
     'num_ffmpeg_threads': 2,            # Number of threads ffmpeg is allowed to use.
     'ffmpeg_preset': "slow",
     'single_CRF_value': 23,             # What CRF value to use when making an attempt at one-pass encoding
-    'default_container_format': '.mp4', # Extension to use on re-encoded videos.
+    'proc_file_ext': '.mp4',            # Extension to use on re-encoded videos. Anything but .mp4 is VERY experimental.
     'default_video_codec': 'libx264',   # codec name (as understood by ffmpeg) to use when re-encoding video
     'default_audio_codec': 'aac',       # codec name (as understood by ffmpeg) to use when re-encoding audio
     'deprecated_containers': ['3gp', '480', '720', 'flv', 'mpg', 'avi', 'fid', 'mpeg', 'ms-wmv', 'webm', 'wmv'],
@@ -196,6 +198,10 @@ def clean_name(suggested_name: Path,
     item from both the beginning and end of the file until none of them are found.
     Whitespace is also removed from the beginnings and ends of files, and so are any
     strings in STRIPPABLE_SEPARATORS, a constant defined elsewhere.
+
+    #FIXME! To avoid silently overwriting existing files, we need to modify this,
+    and all code that calls it, to allow specifying the desired extension the file
+    is ultimately going to wind up with and use that when checking for preexistence.
     """
     assert auto_rename is True, "ERROR! Passing False for AUTO_RENAME to utils.clean_name is not yet supported!"
     new_name, suffix = suggested_name.stem, suggested_name.suffix
@@ -253,12 +259,12 @@ def unicode_of(what: typing.Union[str, bytes]) -> str:
     """Just force WHAT to be a Unicode string, as much as we can possibly automate
     that. We start by using the system default, then trying UTF-8, and then, if
     either or both is installed, tries UnicodeDammit and chardet. If all else fails,
-    decodes to Latin-1, which should always work although it may munge data. If even
-    *that* doesn't work or some unknown godawful reason, the error will propagate
-    upwards.
+    decodes to Latin-1, which should always not fail although it may munge data. If
+    even *that* doesn't work or some unknown godawful reason, the error will
+    propagate upwards.
 
     This comes in handy when interacting with external programs, which may just barf
-    up data in whatever format without caring about encoding.
+    up data without caring about encoding.
     """
     try:
         what = what.decode()
@@ -285,6 +291,7 @@ def case_insensitive_tag_comparator(s: str) -> str:
     """
     return str.casefold(s.strip())
 
+
 @functools.lru_cache(maxsize=None)
 def case_sensitive_tag_comparator(s: str) -> str:
     """Convenience function to produce and cache tag comparisons.
@@ -308,8 +315,14 @@ def default_sort(the_input: str) -> str:
 
 
 @functools.lru_cache(maxsize=None)
-def regex_compile(the_input: str) -> re.Pattern:
-    return re.compile(the_input)
+def regex_compile(the_input: str, *args, **kwargs) -> re.Pattern:
+    """Utility function that caches the results of re.compile(), a potentially slow
+    function. There's no useful point in cacheing information that will definitely
+    never be needed again, but it does take up memory for the rest of the program's
+    run, so it's only worth using when the same pattern is likely to nned to be
+    compiled multiple times.
+    """
+    return re.compile(the_input, *args, **kwargs)
 
 
 def path_of(what: str) -> typing.Union[str, None]:

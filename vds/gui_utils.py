@@ -9,10 +9,13 @@ version. See the file LICENSE.md for details.
 """
 
 
+import abc
 import collections
 import numbers
 import os
+
 from pathlib import Path
+
 import platform
 import random
 import shlex
@@ -22,6 +25,7 @@ import tempfile
 import threading
 import typing
 import uuid
+import weakref
 import webbrowser
 
 import tkinter as tk
@@ -77,17 +81,17 @@ def not_under_windows(message: str = 'It is not possible to do that under Micros
 
     Based partly on https://www.geeksforgeeks.org/decorators-with-parameters-in-python/
     """
-    def Windoze(func) -> None:
-        def wrapper(*args, **kwargs):
+    def windoze(func) -> typing.Callable:
+        def wrapper(*args, **kwargs) -> None:
             error_message_box(message)
         return wrapper
 
-    def NonWindoze(func) -> typing.Any:
-        def wrapper(*args, **kwargs):
+    def non_windoze(func) -> typing.Callable:
+        def wrapper(*args, **kwargs) -> typing.Any:
             return func(*args, **kwargs)
         return wrapper
 
-    return Windoze if utils.running_under_windows() else NonWindoze
+    return windoze if utils.running_under_windows() else non_windoze
 
 
 # small and medium utility functions next
@@ -455,6 +459,8 @@ def schedule_frame_trim(parent_window: typing.Union[typing.Type[tk.Tk], typing.T
                         which_files: typing.Iterable[typing.Union[str, Path]]) -> None:
     """Allow the user to specify a geometry to which all frames in the video will be
     trimmed.
+
+    FIXME! Do we want to do a hard crop instead of a soft crop? https://video.stackexchange.com/a/4571
     """
     changed = False
     try:
@@ -464,8 +470,7 @@ def schedule_frame_trim(parent_window: typing.Union[typing.Type[tk.Tk], typing.T
                 assert len(new_dim) == 4, f"ERROR! get_video_trim_size() returned dimensions with {len(new_dim)} numbers instead of 4!"
                 top, left, bottom, right = new_dim
                 argument_param = f'{right-left}:{bottom-top}:{left}:{top}'
-                # FIXME! Do we want to do a hard crop instead of a soft crop? https://video.stackexchange.com/a/4571
-                database.set_vf_option(f, 'crop', argument_param, suppress_write=True)
+                database.set_vf_option(f, 'crop', argument_param, before=('scale',), suppress_write=True)       # FIXME! Check whether this is reliably placed before a 'scale' argument!
                 changed = True
     finally:
         if changed:
@@ -567,6 +572,76 @@ def delete_tag(database: 'MetadataStore',
             main_window.set_window_status_to_canceled(True, True)
     else:
         main_window.set_window_status('Nothing to do!', True, True)
+
+
+# Mix-in class for application windows that allows them to respond to events in other windows, such as file-renaming.
+class BasicWindowMessagingMixIn:
+    """Mix this class in to declare that an application window supports messaging about
+    events that occur in other windows. This class provides default methods that do
+    nothing and need to be overridden in subclasses. It also provides a useful message-
+    passing call that allows messages to be promulgated to all instances, and a central
+    list, INSTANCES, in which all instances of BasicWindowMessagingMixIn and its
+    subclasses are tracked with a WeakSet (to prevent this list from otherwise allowing
+    dead objects to be garbage collected).
+
+    It is very important that any subclass that overrides __new__() also calls back to
+    the original so that the relevant instance is checked. So the message for a changed
+    file might be sent with something like:
+
+        cls.dispatch('EVENT_filename_changed', old_name='version 3.txt', new_name='version 4.txt'),
+
+    where `cls` is BasicWindowMessagingMixIn or any subclass or an instance of any of
+    these, and the message "the file 'version 3.txt" has been renamed to
+    "version 4.txt". will be sent to all instances of any subclass of
+    BWMessagingMixIn.
+    """
+    instances = weakref.WeakSet()
+
+    @staticmethod
+    def __new__(cls, *args, **kwargs):
+        instance = super().__new__(cls)
+        BasicWindowMessagingMixIn.instances.add(instance)
+        return instance
+
+    @staticmethod
+    def dispatch(message: str,
+                 *args, **kwargs) -> None:
+        """Dispatch MESSAGE, a message, to all interested windows, along with any required
+        additional information in *ARGS and **KWARGS. MESSAGE is the name of the method to
+        be invoked on the relevant window objects; it should be the name of one of the
+        abstract procedures below.
+        """
+        for wind in BasicWindowMessagingMixIn.instances:
+            meth = getattr(wind, message, None)
+            if meth:
+                meth(*args, **kwargs)
+
+    def _print_warning(self, func_name: str) -> None:
+        print(f"WARNING! Class {self.__class__.__name__} inherits method {func_name} from BasicWindowMessagingMixIn!")
+        print("This is bad: the function should be explicitly declared and not call its superclass method.")
+        print("Crashing now ...\n")
+        raise NotImplementedError
+
+    def EVENT_filename_changed(self, old_name: typing.Union[str, Path],
+                               new_name: typing.Union[str, Path]) -> None:
+        """Notify all relevant windows that a file has changed its name.
+        """
+        BasicWindowMessagingMixIn._print_warning(self, 'EVENT_filename_changed')
+
+    def EVENT_file_deleted(self, which_file: typing.Union[str, Path]) -> None:
+        """Notify all relevant windows that a file has been deleted.
+        """
+        BasicWindowMessagingMixIn._print_warning(self, 'EVENT_file_deleted')
+
+    def EVENT_file_change_on_disk(self, which_file: typing.Union[str, Path]) -> None:
+        """Notify all relevant windows that a file has changed on disk.
+        """
+        BasicWindowMessagingMixIn._print_warning(self, 'EVENT_file_change_on_disk')
+
+    def EVENT_file_tags_change(self, which_file: typing.Union[str, Path]) -> None:
+        """Notify all relevant windows that a file's tags have changed.
+        """
+        BasicWindowMessagingMixIn._print_warning(self, 'EVENT_file_tags_change')
 
 
 # Wrapper classes to make Tkinter controls have a consistent interface so they can be called abstractly.
@@ -1020,7 +1095,7 @@ class ShellQuotedParametersPane(ttk.Frame):
     def _extract_quoted_params(self) -> typing.List[str]:
         """Extract the text from the tags field of SELF and turn it into a list of tags.
         """
-        #FIXME! We need to do some error handling here!
+        # FIXME! We need to do some error handling here!
         return shlex.split(self.params_field.get())
 
     def _set_params(self, params: typing.List[str]) -> None:
@@ -1102,7 +1177,7 @@ class DataGetter(ttk.Frame):
         pref('options-for-scrollbar'), a vertical scroll bar is created so that the
         options pane can be scrolled vertically.
 
-        #FIXME! Currently, the supplied default values are validated. This is a bad
+        # FIXME! Currently, the supplied default values are validated. This is a bad
         idea, though I'm leaving it in place during development: I want to catch any of
         my own errors in this regard. But there are times when the database stores, for
         instance, "???" instead of an integer because ffmpeg or os.stat() can't
@@ -1290,7 +1365,7 @@ def get_data_from_user(data_needed: typing.Dict[str, dict],
     The return value for the 'text' label will be the contents of the 'initial'
     field.
 
-    If 'kind' is the FileTaggerPane or ProcessingParameterPane types, that pene will
+    If 'kind' is the FileTaggerPane or ProcessingParameterPane types, that pane will
     be created and its relevant data will be returned.
 
     If the VALIDATOR key is specified, that function will be called to validate the
@@ -1307,7 +1382,22 @@ def get_data_from_user(data_needed: typing.Dict[str, dict],
     is the list type: it specifies the options in the listbox presented.
     """
     assert data_needed, "No data requested in request to get_data_from_user()!"
-    data_form_window = tk.Toplevel()
+
+    class DataEntryWindow(tk.Toplevel, BasicWindowMessagingMixIn):
+        def EVENT_file_deleted(self, which_file: typing.Union[str, Path]) -> None:
+            pass        # intentionally ignore this event
+
+        def EVENT_filename_changed(self, old_name: typing.Union[str, Path],
+                               new_name: typing.Union[str, Path]) -> None:
+            pass        # intentionally ignore this event
+
+        def EVENT_file_tags_change(self, which_file: typing.Union[str, Path]) -> None:
+            pass        # intentionally ignore this event
+
+        def EVENT_file_change_on_disk(self, which_file: typing.Union[str, Path]) -> None:
+            pass        # intentionally ignore this event
+
+    data_form_window = DataEntryWindow()
     returned_data = None
 
     def handle_OK():
@@ -1408,52 +1498,24 @@ def do_tag_files(which_files: typing.Iterable[Path],
     False. (The function *never* returns the boolean value True.)
 
     If WHICH_FILES is empty, returns None, as a special case.
-
-    #FIXME! replace this with a get_data_from_user() call!
     """
     if not which_files:         # Passed an empty list? Silently do nothing.
         return
 
-    tags_window = tk.Toplevel()
-    entered_tags = list()
+    multiple = (len(which_files) > 1)
+    data = get_data_from_user(data_needed={
+        '':
+            {'kind': 'text',
+             'validator': None,
+             'initial': f"Enter tags for {'these' if multiple else 'this'} {len(which_files)} file{'s' if multiple else ''}",
+             },
+        "Tags to add":
+            {'kind': FileTaggerPane, 'validator': None, 'initial': None},
+    }, window_title=f"Enter tags ...")
 
-    @trap_and_report_errors
-    def handle_OK():
-        """Handle the OK button: destroy the window and, if there have been any changes,
-        set the nonlocal EDIT_SUCCESSFUL flag so the new info can be integrated into the
-        database.
-        """
-        nonlocal entered_tags
-        entered_tags = shlex.split(tags_window.data_input_frame.params_field.get().strip())
-        tags_window.destroy()
-
-    def handle_cancel():
-        """Handle window-closing events that don't constitute "successful editing that
-        results in changed information."
-        """
-        tags_window.destroy()
-
-    window_title = "Enter tags for "
-    if len(which_files) == 1:
-        window_title += f"{which_files[0].name}"
-    else:
-        window_title += f"these {len(which_files)} files"
-    tags_window.title(window_title)
-    tags_window.data_input_frame = FileTaggerPane(parent=tags_window)
-    tags_window.data_input_frame.pack(expand=tk.YES, fill=tk.BOTH)
-    ttk.Button(tags_window, text="OK", command=handle_OK).pack(side=tk.RIGHT)
-    ttk.Button(tags_window, text="Cancel", command=handle_cancel).pack(side=tk.RIGHT)
-    tags_window.bind('<Escape>', lambda e: handle_cancel())
-    tags_window.bind('<Return>', lambda e: handle_OK())
-    tags_window.lift()
-    tags_window.focus_set()
-    tags_window.grab_set()
-    tags_window.wait_window()
-
-    if entered_tags:                           # User entered valid data, then hit OK!
-        return entered_tags
-    else:                                       # User canceled!
-        return False
+    if not data:
+        return False        # User canceled!
+    return data['Tags to add']
 
 
 class ProcessingParameterPane(ShellQuotedParametersPane):
@@ -1538,7 +1600,7 @@ class ScrolledCanvas(tk.Canvas):
         self.config(xscrollcommand=self.hbar.set)
 
 
-class GraphicDisplayWindow(tk.Toplevel):
+class GraphicDisplayWindow(tk.Toplevel, BasicWindowMessagingMixIn):
     """A window for displaying graphics -- not used directly by the main code, but
     useful for visualizations, etc.
 
@@ -1563,7 +1625,7 @@ class GraphicDisplayWindow(tk.Toplevel):
         # self.graphic_object.image_panel.draw()
         self.protocol("WM_DELETE_WINDOW", self.handle_close)
         self.focus()
-        # FIXME: Lutz's sample code binds various events here for UI usability purposes. Implement at least some of this.
+        # FIXME: Lutz's code binds various events here for UI usability purposes. Implement at least some of this.
 
     def set_image_from_file(self, image_location: Path,
                             forcesize: typing.Tuple[int, int] = ()) -> None:
@@ -1720,6 +1782,20 @@ class GraphicDisplayWindow(tk.Toplevel):
         # FIXME: handle other cleanup tasks first. Is there a temporary file we should delete?
         self.destroy()
 
+    # Now, the application-events handling mechanism.
+    def EVENT_file_deleted(self, which_file: typing.Union[str, Path]) -> None:
+        pass        # FIXME! check to see if WHICH_FILE is our IMAGE_LOCATION
+
+    def EVENT_filename_changed(self, old_name: typing.Union[str, Path],
+                               new_name: typing.Union[str, Path]) -> None:
+        pass        # FIXME! check to see if OLD_NAME is our IMAGE_LOCATION
+
+    def EVENT_file_tags_change(self, which_file: typing.Union[str, Path]) -> None:
+        pass        # intentionally ignore this event
+
+    def EVENT_file_change_on_disk(self, which_file: typing.Union[str, Path]) -> None:
+        pass        # FIXME! check to see if WHICH_FILE is our IMAGE_LOCATION and reload if so.
+
 
 def get_video_thumbnail(which_video: typing.Union[str, Path],
                         try_hard: bool = False) -> typing.Union[Path, typing.Type[BaseException]]:
@@ -1764,7 +1840,7 @@ def get_video_trim_size(parent_window: typing.Union[typing.Type[tk.Tk], typing.T
     IF canceled, returns None; otherwise, returns a (top, left, bottom, right) tuple
     indicating the crop dimensions relative to the video frame.
 
-    # FIXME: try guessing initial cropping rectangle with ffmpeg -cropdetect!
+    # FIXME: try guessing initial cropping rectangle with ffmpeg -cropdetect! See https://www.bogotobogo.com/FFMpeg/ffmpeg_cropdetect_ffplay.php
     """
     assert video_location
     ret = None
@@ -1784,7 +1860,7 @@ def get_video_trim_size(parent_window: typing.Union[typing.Type[tk.Tk], typing.T
                 top, bottom = bottom, top
             self.top, self.left, self.bottom, self.right = top, left, bottom, right
 
-    class TrimVideoSelectionWindow(GraphicDisplayWindow):
+    class TrimVideoSelectionWindow(GraphicDisplayWindow, BasicWindowMessagingMixIn):
         """Display a thumbnail of a particular video and allow the user to drag to select
         a rectangular area that will be used as the boundaries at which the video file
         will be trimmed.
@@ -1961,6 +2037,20 @@ def get_video_trim_size(parent_window: typing.Union[typing.Type[tk.Tk], typing.T
             """
             pass
 
+        # and handlers for the BasicWindowMessagingMixIn
+        def EVENT_file_deleted(self, which_file: typing.Union[str, Path]) -> None:
+            pass  # FIXME! check to see if WHICH_FILE is our VIDEO_LOCATION
+
+        def EVENT_filename_changed(self, old_name: typing.Union[str, Path],
+                                   new_name: typing.Union[str, Path]) -> None:
+            pass  # FIXME! check to see if OLD_NAME is our VIDEO_LOCATION
+
+        def EVENT_file_tags_change(self, which_file: typing.Union[str, Path]) -> None:
+            pass  # intentionally ignore this event
+
+        def EVENT_file_change_on_disk(self, which_file: typing.Union[str, Path]) -> None:
+            pass  # FIXME! check to see if WHICH_FILE is our VIDEO_LOCATION and reload if so.
+
     box = TrimVideoSelectionWindow(parent=parent_window, video_location=video_location, title=f"Set trim size for {video_location.name}")
     box.lift()
     box.focus_set()
@@ -2045,11 +2135,11 @@ class DatabaseInfoWindow(tk.Toplevel):
         """Handle the OK button in the dialog box.
         """
         re_scan_files = False
-        if (self.which_database.settings['include video'] != self.tracks_videos_checkbutton._getval()):
+        if self.which_database.settings['include video'] != self.tracks_videos_checkbutton._getval():
             re_scan_files = True
-        if (self.which_database.settings['include audio'] != self.tracks_audio_checkbutton._getval()):
+        if self.which_database.settings['include audio'] != self.tracks_audio_checkbutton._getval():
             re_scan_files = True
-        if (self.which_database.settings['include others'] != self.tracks_other_checkbutton._getval()):
+        if self.which_database.settings['include others'] != self.tracks_other_checkbutton._getval():
             re_scan_files = True
 
         self.which_database.settings['include video'] = self.tracks_videos_checkbutton._getval()
@@ -2060,14 +2150,19 @@ class DatabaseInfoWindow(tk.Toplevel):
         self.which_database.metadata['database description'] = self.db_desc_entry._getval().strip()
 
         if re_scan_files:
-            if ask_yes_or_no("You have changed which types of files are being tracked in this database. Would you like to re-scan the folders containing files and update the database?", title="Update database?", parent=self):
+            if ask_yes_or_no("You have changed which types of files are being tracked in this database. Would you like "
+                             "to re-scan the folders containing files and update the database?",
+                             title="Update database?", parent=self):
                 self.parent_window.set_window_status("Updating database ...", True, False)
-                redirect_prints_to_status_bar(self.parent_window.status_bar, False, self.which_database.prune_missing_files)
-                redirect_prints_to_status_bar(self.parent_window.status_bar, False, self.which_database.scan_for_new_files)
+                redirect_prints_to_status_bar(self.parent_window.status_bar, False,
+                                              self.which_database.prune_missing_files)
+                redirect_prints_to_status_bar(self.parent_window.status_bar, False,
+                                              self.which_database.scan_for_new_files)
                 self.parent_window.rebuild_list()
                 self.parent_window.set_default_window_status(immediate=True)
             else:
-                self.parent_window.set_window_status("Database not updated. Use File/Re-scan .. and File/Remove missing ... to update manually.", True, True)
+                self.parent_window.set_window_status("Database not updated. Use File/Re-scan .. and File/Remove "
+                                                     "missing ... to update manually.", True, True)
         self.which_database.write_data()
         self.do_close()
 
@@ -2104,6 +2199,19 @@ class DatabaseInfoWindow(tk.Toplevel):
             return
         self.do_close()
 
+    def EVENT_file_deleted(self, which_file: typing.Union[str, Path]) -> None:
+        pass  # FIXME! check to see if we need to update info
+
+    def EVENT_filename_changed(self, old_name: typing.Union[str, Path],
+                               new_name: typing.Union[str, Path]) -> None:
+        pass  # intetionally ignore this event
+
+    def EVENT_file_tags_change(self, which_file: typing.Union[str, Path]) -> None:
+        pass  # FIXME! check to see if we need to update info
+
+    def EVENT_file_change_on_disk(self, which_file: typing.Union[str, Path]) -> None:
+        pass  # FIXME! check to see if we need to update info
+
 
 # Other special-purpose window-creation code.
 class BatchProcessingProgressWindow(tk.Toplevel):
@@ -2134,13 +2242,15 @@ class BatchProcessingProgressWindow(tk.Toplevel):
         self.redirector = ThreadSafeStreamRedirector(scheduler=self.parent.scheduler, parent=self)
 
     def handle_cancel(self) -> None:
-        #FIXME: set the relevant label text here
+        self.parent.set_window_status("Canceling batch processing ...", True, False)
         if self.actual_cancel_func:
             self.actual_cancel_func()
+            self.parent.set_window_status("Batch processing canceled!", True, True)
         else:
             print('\n\n\n\nWARNING: Unable to cancel batch processing!')
             print('No cancellation procedure was supplied to the batch processing dialog box!')
             print('\n(This should never happen.)\n\n\n\n')
+            self.parent.set_window_status("Unable to cancel batch processing!", True, True)
 
     def set_cancel_func(self, func: typing.Callable,
                         num_videos_to_process: int) -> None:

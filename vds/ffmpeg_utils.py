@@ -26,7 +26,6 @@ def default_processing_goals(**kwargs) -> typing.Dict[str, typing.Union[bool]]:
     return dict(collections.ChainMap(kwargs, {'allow_size_increase': False}))
 
 
-
 def get_argument_parameter(arguments: typing.List[str],
                            which_argument: str) -> typing.Union[str, None]:
     """Given ARGUMENTS, a list of command-line arguments, extract the parameter for
@@ -109,7 +108,7 @@ def _extract_af_option(arguments: typing.List[str],
     """Extracts a single filterchain option from the -af parameters.
 
     if -af is not in ARGUMENTS, or if WHICH_OPTION is not specified in its
-    filterchain, returns None
+    filterchain, returns None.
     """
     filters = get_audio_filterchain(arguments)
     if filters and which_option in filters:
@@ -201,7 +200,7 @@ class FilterChain(collections.abc.MutableMapping):
 
     Because the details of filterchain handling can get hairy, this class provides
     a clean, high-level way to deal with these strings that helps hide the internal
-    details of what's happening during process. Create a FilterChain object by
+    details of what's happening during the process. Create a FilterChain object by
     passing a string that specifies initial options; use the methods of the object
     to make changes; then use its as_str() method to export a string representation
     again.
@@ -241,7 +240,17 @@ class FilterChain(collections.abc.MutableMapping):
                 else:
                     self.filterchain.append((item.strip(),))
 
+    def clean_filterchain(self) -> None:
+        """Does an in-place cleaning and validation of the FilterChain object to ensure it
+        has the structure that FFmpeg and the rest of the VDS code expects.
+
+        Modifies the filterchain in place; returns None.
+        """
+        pass    # FIXME! Currently, we need to:
+                    # ensure 'crop' comes before 'scale'
+
     def as_str(self) -> str:
+        self.clean_filterchain()
         ret = ""
         for item in self.filterchain:
             assert 0 < len(item) < 3, "Underlying representation of a FilterChain contains malformed items!"
@@ -252,6 +261,9 @@ class FilterChain(collections.abc.MutableMapping):
         return ret.strip().strip(',').strip()
 
     def __str__(self) -> str:
+        return self.as_str()
+
+    def __repr__(self) -> str:
         return f"FilterChain({self.as_str()})"
 
     def __getitem__(self, key: str,
@@ -260,7 +272,7 @@ class FilterChain(collections.abc.MutableMapping):
         """Goes through the items in the FilterChain's underlying representation,
         looking for KEY. If KEY is not in the underlying FilterChain, raises KeyError
         if FORGIVE_MISSING is False (the default). Indexing a missing key returns None
-        when FORGIVE_MISSING is True.
+        instead of raising an error when FORGIVE_MISSING is True.
 
         If KEY *is* in the underlying representation:
           * if KEY indexes a value as part of a key-value pair:
@@ -269,7 +281,7 @@ class FilterChain(collections.abc.MutableMapping):
             * if KEY appears multiple times, and ONLY_FIRST is False, returns a list of
               all values indexed by that key, in the order in which they appear (but
               does not return any information about their positions, except insofar as
-              their relative order is preserved).
+              their ordering relative to each other is preserved).
           * otherwise, if KEY appears as a flag-type option:
             * if KEY only appears once, or if ONLY_FRIST is True, returns True.
             * if KEY appears multiple times, and ONLY_FIRST is False, returns a list of
@@ -281,9 +293,11 @@ class FilterChain(collections.abc.MutableMapping):
         that the underlying filterchain both uses the flag as a equals-separated
         key-value pair and as a flag with no options. This function makes no effort
         to avoid this situation, even though the underlying filterchain is probably
-        faulty from FFmpeg's point of view.
+        faulty from FFmpeg's point of view. The Right Thing To Do here is not to
+        confuse flags with key-value pairs in the first place. The FilterChain object
+        does not attempt to save you from making that mistake.
 
-        This function never returns False, though it does return None.
+        This function never returns False, though it does sometimes return None.
         """
         try:
             if not self.filterchain:        # Underlying representation is Falsey? FilterChain does not contain KEY.
@@ -339,7 +353,8 @@ class FilterChain(collections.abc.MutableMapping):
 
     def __setitem__(self, key: str,
                     value: typing.Union[str, typing.Tuple] = (),
-                    allow_repeated: bool = False) -> None:
+                    allow_repeated: bool = False,
+                    before: typing.Optional[typing.Iterable[str]] = ()) -> None:
         """Sets KEY to VALUE in SELF's underlying filtergraph to VALUE. If VALUE is an
         empty tuple (the default), it encodes a flag-type (present/not present, no
         arguments) entry in the filterchain. If it consists of a value, then it sets a
@@ -352,9 +367,29 @@ class FilterChain(collections.abc.MutableMapping):
         in the filterchain, it (with any appropriate VALUE) is added to the end of the
         filterchain.
 
-        If ALLOW_REPEATED is True, the KEY (and, if appropriate, its associated VALUE)
-        are added to the end of the filterchain, without making any other modifications
-        to the chain itself.
+        If ALLOW_REPEATED is True (and BEFORE is empty), the KEY (and, if appropriate,
+        its associated VALUE) are added to the end of the filterchain, without making
+        any other modifications to the chain itself.
+
+        If BEFORE is specified, it must be an iterable of strings constituting options
+        -- the KEY part of the key-value pairs that are stored. If BEFORE is not empty,
+        it specifies the list of options that the inserted option must precede. The
+        option added to the filterchain will be placed before the first of these options
+        occur in the filterchain, if any do.
+
+        If BEFORE is specified and ALLOW_REPEATED is False, any preexisting values are
+        deleted. (If ALLOW_REPEATED is False and the filterchain has an existing
+        parameter with the same key and that existing parameter comes before any of the
+        items in BEFORE, then the new key-value pair will replace the existing pair in
+        place. Otherwise, the new key-value pair will be placed immediately before the
+        first item from BEFORE that occurs, if any do. If no items from BEFORE exist and
+        the KEY is not replacing an earlier identical KEY, then the key-value pair is
+        placed at the end of the chain.)
+
+        If BEFORE is specified and ALLOW_REPEATED is True, then the new key-value pair
+        is placed immediately before the first-occurring item from BEFORE, if any occur.
+        If none do, the new key-value pair is placed at the end. In neither case are any
+        other occurrences of the key touched.
         """
         assert isinstance(key, str), "Non-string KEY passed to FilterChain.__setitem__() !"
         if not value:
@@ -363,6 +398,35 @@ class FilterChain(collections.abc.MutableMapping):
             assert isinstance(value, str), "Non-string VALUE passed to FilterChain.__setitem__() !"
         if isinstance(value, tuple):
             assert not value, "Non-empty tuple passed as VALUE to FilterChain.__setitem__()!"
+
+        key, value = key.strip(), (value.strip() if value else value)
+
+        # if we're handling a list of place-before constraints, figure how to satisfy those constraints first.
+        if before:
+            assert isinstance(before, collections.abc.Iterable)
+            assert all([isinstance(x, str) for x in before])
+
+            keys = tuple(i[0] for i in self.filterchain)
+            earliest = 400000000000000
+            for i in before:
+                if i in keys:
+                    earliest = min(earliest, keys.index(i))
+            if key in keys:
+                earliest = min(earliest, keys.index(key))
+            pos = min(earliest, len(self.filterchain))
+            if key in [i[0] for i in self.filterchain]:
+                if allow_repeated:
+                    fc = self.filterchain
+                    self.filterchain = fc[:pos] + [(key, value)] if value else [(key,)] + fc[pos:]
+                else:
+                    fc = [i for i in self.filterchain if i[0] != key]
+                    self.filterchain = fc[:pos] + [(key, value)] if value else [(key,)] + fc[pos:]
+            elif pos >= (len(self.filterchain) - 1):
+                self.filterchain.append((key, value) if value else (key,))
+            else:
+                fc = self.filterchain
+                self.filterchain = fc[:pos] + [(key, value)] if value else [(key,)] + fc[pos:]
+            return
 
         if allow_repeated:
             if value:
@@ -375,7 +439,7 @@ class FilterChain(collections.abc.MutableMapping):
         new_filterchain = list()
         for item in self.filterchain:
             if item[0].strip() == key.strip():
-                if found:           # if we've already found and handled KEY in this filterchain, skip any further instances of it
+                if found:           # if we've found & handled KEY in this filterchain, skip any more instances of it
                     continue
                 new_filterchain.append((item[0].strip(), value.strip()))
                 found = True
@@ -411,8 +475,8 @@ class FilterChain(collections.abc.MutableMapping):
     def __delitem__(self, key: str,
                     only_first: bool = False) -> None:
         """Delete KEY from the FilterChain, along with any value it may be associated with.
-        If ONLY_FIRST is True, deletes only the first instance of KEY; otherwise, delete
-        every instance.
+        If ONLY_FIRST is True, deletes only the first instance of KEY; otherwise,
+        deletes every instance.
         """
 
         assert isinstance(key, str), "Attempt to delete non-string key from a FilterChain!"
@@ -444,14 +508,42 @@ class FilterChain(collections.abc.MutableMapping):
         """
         self.__delitem__(key, only_first=False)
 
+    def index(self, what: str,
+              all_occurrences: bool = False,
+              error_if_not_found: bool = True) -> typing.Union[int, typing.List[int], None]:
+        """Returns the (zero-based) index where the key WHAT occurs in the SELF
+        filterchain, if it does occur.
+
+        If ERROR_IF_NOT_FOUND is True, raises ValueError if WHAT does not occur in the
+        filterchain. Otherwise, returns None (if ALL_OCCURRENCES is False) or an empty
+        list (if ALL_OCCURRENCES is True).
+
+        If ALL_OCCURRENCES is True, returns a list of all indices in the filterchain
+        where WHAT occurs as a key, instead of the index of the first item only. If WHAT
+        occurs only once, the list will be of one item; if it does not occur at all and
+        ERROR_IF_NOT_FOUND is False, it will be a list of zero items. (If it does not
+        occur at all and ERROR_IF_NOT_FOUND is True, ValueError will be raised instead.)
+        """
+        keys = [i[0] for i in self.filterchain]
+        if what not in keys:
+            if error_if_not_found:
+                raise ValueError
+            elif all_occurrences:
+                return list()
+            else:
+                return None
+
+        if all_occurrences:
+            return [i for i, k in enumerate(keys) if k == what]
+        else:
+            return keys.index(what)
+
+
     def __iter__(self):
         return iter(self.filterchain)
 
     def __len__(self):
         return len(self.filterchain)
-
-    def _keytransform(self, key):
-        return key
 
 
 def get_video_filterchain(arguments: typing.List[str]) -> FilterChain:
@@ -468,6 +560,43 @@ def get_audio_filterchain(arguments: typing.List[str]) -> FilterChain:
     FilterChain.
     """
     return FilterChain(get_argument_parameter(arguments, '-af'))
+
+
+def frame_size_is_changing(which_db: 'MetadataStore',
+                           which_file: Path) -> bool:
+    """Returns True if the next processing run is currently scheduled to change the
+    size of the video frame; or False if not.
+
+    Since we take some pains to make sure that cropping happens before scaling,
+    just checking to see what size we scale to should be good enough here.
+    Alternately, if we crop but don't scale, then we can assume that the video size
+    is going to change.
+    """
+    movie_metadata = which_db[which_file]['movie_metadata']
+    filters = get_video_filterchain(which_db[which_file]['next_processing'])
+    if 'scale' in filters:
+        h, v = (int(n.strip()) for n in filters['scale'].split(':'))
+        if (h != movie_metadata['frame width']) or (v != movie_metadata['frame height']):
+            return True
+    if 'crop' in filters:
+        return True
+    return False
+
+
+def get_video_dim_after_processing(which_db: 'MetadataStore',
+                                   which_file: Path) -> typing.Tuple[int, int]:
+    """Returns a (width, height) tuple indicating the size that the video will be after
+    processing occurs. Takes resizing into account.
+
+    #FIXME: Does not take clipping into account, but it should.
+    """
+    filters = get_video_filterchain(which_db[which_file]['next_processing'])
+    movie_metadata = which_db[which_file]['movie_metadata']
+    if frame_size_is_changing(which_db, which_file):
+        if 'scale' in filters:
+            return tuple(int(n.strip()) for n in filters['scale'].split(':'))
+        # FIXME: check for trimming!
+    return (movie_metadata['frame width'], movie_metadata['frame height'])
 
 
 def video_duration_from_ffprobe(which_video: typing.Union[Path, str]) -> typing.Union[float, typing.Type[BaseException]]:

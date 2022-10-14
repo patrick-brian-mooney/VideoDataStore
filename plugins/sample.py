@@ -7,7 +7,9 @@
 import tkinter as tk
 import typing
 
-from vds import gui_utils as gu, metadata_handling as mh, plugins
+from vds import gui_utils as gu
+import vds.metadata_handling as mh
+import vds.plugins as plugins
 
 
 class SamplePlugin(plugins.BasePlugin):

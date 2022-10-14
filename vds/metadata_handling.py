@@ -269,11 +269,13 @@ def _two_pass_video_process(which_db: 'MetadataStore',
     assert isinstance(which_file, Path)
     assert isinstance(outfile, Path)
     metadata_location = which_db.file_location.parent if which_db.file_location else Path.cwd()
-    assert outfile.suffix.lower().strip() == '.mp4'  # Currently, this assumption is baked in below. #FIXME
+    assert outfile.suffix.lower().strip() == pref('proc_file_ext')  # Currently, this assumption is baked in below. #FIXME
 
     try:
         movie_metadata = which_db[which_file]['movie_metadata']
-        bitrate = utils.kush_gauge(movie_metadata['frame width'], movie_metadata['frame height'])  # FIXME: what if resizing?
+        width, height = fu.get_video_dim_after_processing(which_db, which_file)
+        bitrate = utils.kush_gauge(width, height)
+
         print("PROCESSING: first pass: %s at bitrate %s" % (which_file.absolute().relative_to(metadata_location.parent), bitrate))
         first_pass = initial_arguments + ["-c:v", pref('default_video_codec'), "-b:v", str(bitrate), "-pass", "1", "-an", "-f", "mp4", "/dev/null"]
 
@@ -297,8 +299,7 @@ def _two_pass_video_process(which_db: 'MetadataStore',
         which_db[which_file]['next_processing'] = [][:]
         try:
             # Even if the video is larger, treat it as if it had been recompressed to prevent future attempts.
-            vcodec_index = initial_arguments.index('-vcodec')       #FIXME! Check _is_only_copying_video
-            if initial_arguments[1 + vcodec_index].lower().strip() != 'copy':
+            if not fu.is_only_copying_video(initial_arguments):
                 which_db[which_file]['recompressed'] = True
         except (ValueError, IndexError, KeyError):
             pass
@@ -312,7 +313,7 @@ def _two_pass_video_process(which_db: 'MetadataStore',
                 _ = which_db.get_filesystem_metadata(which_file, suppress_write=True)   # Force metadata update.
                 _ = which_db.get_movie_metadata(which_file, suppress_write=True)        # Ditto.
 
-                #FIXME! If there are two files with the same name but different extensions, the already-existing .mp4
+                # FIXME! If there are two files with the same name but different extensions, the already-existing .mp4
                 # file can be silently overwritten by renaming of the -processed.mp4 file!
 
                 # OK, clean up the two-pass logfiles
@@ -370,8 +371,8 @@ def process_video(which_db: 'MetadataStore',
     success = False
     try:
         outfile = utils.clean_name(which_file.parent / (which_file.stem + '-processed' + which_file.suffix))
-        if (outfile.suffix.lower() != '.mp4'):      # FIXME! Currently, this assumption is baked into other code.
-            outfile = outfile.with_suffix('.mp4')
+        if (outfile.suffix.lower() != pref('proc_file_ext')):
+            outfile = outfile.with_suffix(pref('proc_file_ext'))
         if pref('nice_loc') and pref('nice_value'):
             initial_arguments = [pref('nice_loc'), '-n', str(pref('nice_value'))]
         else:
@@ -570,7 +571,7 @@ def read_and_validate_database(from_where: Path) -> MutableMapping:
     """Read in a stored database file and make sure that it passes basic sanity checks.
     Returns the stored structure that was created by the MetaDataStore's
     _disk_representation() method. Note that this includes not only data stored in
-    the database (which is metadata about media files) but also the databases's own
+    the database (which is metadata about media files) but also the database's own
     metadata (about itself) and its settings, plus a file version number.
 
     Basic sanity checks are rather anemic here, but it does make some effort to
@@ -598,6 +599,10 @@ def read_and_validate_database(from_where: Path) -> MutableMapping:
         if file_data['data'][p]['next_processing']:
             if 'next_processing_params' not in file_data['data'][p]:
                 file_data['data'][p]['next_processing_params'] = fu.default_processing_goals()
+
+        else:
+            if 'next_processing_params' in file_data['data'][p]:
+                del file_data['data'][p]['next_processing_params']
         if 'tags' not in file_data['data'][p]:
             file_data['data'][p]['tags'] = list()
         else:           # eliminate duplicates while preserving order
@@ -672,7 +677,7 @@ def _read_movie_metadata_from_file(which_file: Path) -> dict:
 
         assert "Input #" in data, "ERROR: ffprobe output does not conform to expected format!"
         data = data[data.find("Input #"):]  # Chop off the program info data at the beginning
-        data = [l.strip() for l in data.split('\n')[1:]]    # Convert to list, omitting header row, stripping whitespace off ends
+        data = [l.strip() for l in data.split('\n')[1:]]    # Convert to list, omitting header row, stripping whitespace
         duration_line = [l for l in data if l.lower().startswith('duration:')][0]
         d, _, br = [i.strip() for i in duration_line.split(',')]
         ret['length'] = d.lower().lstrip("duration:").strip()
@@ -824,7 +829,7 @@ class MetadataWriter(threading.Thread):
             try:
                 with self.mutex:
                     data = self.to_write.pop(0)
-                completion_func = data[1] or completion_func                          # Track the latest non-nil completion function.
+                completion_func = data[1] or completion_func        # Track the latest non-nil completion function.
                 with bz2.open(fname, 'wt') as metadata_file:
                     metadata_file.write(utils.jsonify(pickle.loads(data[0])))
                 if self.parent.file_location.exists():
@@ -1002,8 +1007,8 @@ class MetadataStore(MutableMapping):
         There is no one-by-one yielder for this function; there's no point, because it
         needs to see every tag in every file before it can report counts.
 
-        (#FIXME: I guess we could *yield* tags as we come across them, then *return* a
-        list of counts corresponding to it, but there's no current need for this.)
+        I guess we could *yield* tags as we come across them, then *return* a list
+        of counts corresponding to it, but there's no current need for this.
         """
         ret = collections.defaultdict(int)
         for f in self:
@@ -1016,7 +1021,7 @@ class MetadataStore(MutableMapping):
             return dict(ret)
 
     def __repr__(self) -> str:
-        ret = "file metadata store"
+        ret = "MetadataStore"
         try:
             ret = ret.strip() + f" (for {len(self)} objects) "
         except Exception:
@@ -1702,6 +1707,7 @@ class MetadataStore(MutableMapping):
                       vf_key: str,
                       vf_value: typing.Union[str, None],
                       allow_repeated: bool = False,
+                      before: typing.Iterable = (),
                       suppress_write: bool = False) -> None:
         """Sets a filterchain option for the -vf switch for WHICH_FILE, which will be
         used on the next processing run. If the -vf switch is not yet used, adds it to
@@ -1714,6 +1720,10 @@ class MetadataStore(MutableMapping):
         In all cases, setting VF_VALUE to None will remove the relevant key-value
         pair from the 'next_processing' list.
 
+        If BEFORE is specified, it must be a list of option names that this option
+        will ensure occur only after this option is added. That is, it adds the option
+        in the middle, before any items that are in the list.
+
         Writes the modified metadata to disk unless SUPPRESS_WRITE is True.
         """
         assert isinstance(which_file, Path)
@@ -1721,7 +1731,8 @@ class MetadataStore(MutableMapping):
 
         f = fu.get_video_filterchain(self[which_file]['next_processing'])
         f.set_key_value_pair(key=vf_key, value=vf_value, allow_repeated=allow_repeated)
-        self[which_file]['next_processing'] = fu.set_argument_parameter(self[which_file]['next_processing'], '-vf', f.as_str())
+        self[which_file]['next_processing'] = fu.set_argument_parameter(self[which_file]['next_processing'],
+                                                                        '-vf', f.as_str())
 
         if not suppress_write:
             self.write_data()

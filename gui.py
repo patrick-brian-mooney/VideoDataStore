@@ -33,9 +33,13 @@ import tkinter.simpledialog as simpledialog
 from tkinter import messagebox as tk_msgbox
 from tkinter.dialog import Dialog
 
-from vds import gui_utils as gu, metadata_handling as mh, utils
-import vds.plugins as plugins
+import vds.gui_utils as gu
+import vds.metadata_handling as mh
+
+import vds.utils as utils
 from vds.utils import pref              # Used frequently enough that the short alias is worthwhile
+
+import vds.plugins as plugins
 
 
 # Next, definitions of tKinter-based classes used to construct the main window.
@@ -57,7 +61,7 @@ class FlexibleTreeview(ttk.Treeview):
         assert item is None
         return ttk.Treeview.get_children(self, item)
 
-    def _children(self, item = None) -> typing.List:      #FIXME: what type?
+    def _children(self, item = None) -> typing.List:      # FIXME: list of what?
         """Returns all children of the Treeview, including those currently filtered out.
         Mimics the syntax of get_children, but makes sure the user isn't trying to get
         the children of an individual item.
@@ -271,13 +275,13 @@ class FlexibleTreeview(ttk.Treeview):
         """
         region = self.identify("region", event.x, event.y)
         if region == "heading":
-            self._last_selected_column = self.identify_column(event.x)          # FIXME: stuffing the column number into a widget attribute is kind of hacky. There has to be a better way to do this.
+            self._last_selected_column = self.identify_column(event.x)
             self.rebuild_column_heading_popup_menu()
             self.column_header_popup.post(event.x_root, event.y_root)
             self.column_header_popup.focus_set()
 
 
-class FileInfoWindow(tk.Toplevel):
+class FileInfoWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
     """Window allowing for the display and editing of the info for a single file.
     """
     def __init__(self, which_file: Path,
@@ -389,23 +393,45 @@ class FileInfoWindow(tk.Toplevel):
                 return
         self.close_window()
 
+    # And now, app event protocol handlers for the BasicWindowMessagingMixIn class.
+    def EVENT_file_deleted(self, which_file: typing.Union[str, Path]) -> None:
+        pass        # FIXME! check to see if WHICH_FILE is our self.WHICH_FILE.
 
-class MultiFileTaggingWindow(tk.Toplevel):
+    def EVENT_filename_changed(self, old_name: typing.Union[str, Path],
+                               new_name: typing.Union[str, Path]) -> None:
+        pass        # FIXME! check to see if WHICH_FILE is our self.WHICH_FILE.
+
+    def EVENT_file_tags_change(self, which_file: typing.Union[str, Path]) -> None:
+        pass        # FIXME! check to see if WHICH_FILE is our self.WHICH_FILE.
+
+    def EVENT_file_change_on_disk(self, which_file: typing.Union[str, Path]) -> None:
+        pass        # FIXME! check to see if WHICH_FILE is our self.WHICH_FILE.
+
+
+class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
     """Window that presents a UI for incrementally tagging files, one by one, handling
     user actions and putting changes into the underlying database.
     """
     def __init__(self, files_to_tag: typing.Iterable[typing.Union[str, Path]],
                  database_to_modify: mh.MetadataStore,
                  num_already_tagged_files: int,
-                 parent_window: typing.Union[tk.Tk, tk.Toplevel], *pargs, **kwargs):
+                 parent_window: typing.Union[tk.Tk, tk.Toplevel],
+                 preferred_files: typing.Iterable[typing.Union[Path, str]] = (),
+                 *pargs, **kwargs):
         tk.Toplevel.__init__(self, *pargs, **kwargs)
         self.protocol("WM_DELETE_WINDOW", self.done_tagging)
         self.title(f"Tagging {database_to_modify.file_location.name}")
 
+        preferred_files = set(f if isinstance(f, str) else str(f) for f in preferred_files)
         self.files_to_skip = [f if (isinstance(f, str)) else str(f) for f in files_to_tag if (('incremental_temp_skip' in database_to_modify[f] and (database_to_modify[f]['incremental_temp_skip'])))]
+        self.files_to_skip = sorted(self.files_to_skip, key=lambda i: i in preferred_files, reverse=True)
         # testing for inclusion is a set is much faster than in a list, so build a set to test
         files_to_skip = set(self.files_to_skip)
-        self.files_to_tag = [f if (isinstance(f, str)) else str(f) for f in files_to_tag if str(f) not in files_to_skip]
+
+        # All right, put together the list of files to tag. Put any "preferred files" in first, then others.
+        self.files_to_tag = sorted([f if isinstance(f, str) else str(f) for f in files_to_tag if f not in files_to_skip],
+                                   key=lambda i: i in preferred_files, reverse=True)
+
         # Now replace both lists with Path() equivalents
         self.files_to_skip = [Path(p) for p in self.files_to_skip]
         self.files_to_tag = [Path(p) for p in self.files_to_tag]
@@ -557,8 +583,7 @@ class MultiFileTaggingWindow(tk.Toplevel):
         if new_name:
             try:
                 if len(self.files_to_tag) > 0:
-                    new_name = Path(
-                        utils.relative_to(self.master.displayed_database.file_location, new_name)) / new_name.name
+                    new_name = Path(utils.relative_to(self.master.displayed_database.file_location, new_name)) / new_name.name
                     if self.files_to_tag[0] == self.current_file:
                         self.files_to_tag[0] = new_name
                 else:
@@ -582,7 +607,7 @@ class MultiFileTaggingWindow(tk.Toplevel):
         """
         if self.current_file:
             self.current_file_name_label['text'] = f"Currently tagging: {self.current_file}"
-        self.completion_label['text'] = f"Tagged / Remaining: {self.num_already_tagged_files} / {len(self.files_to_tag) + len(self.files_to_skip)}"
+        self.completion_label['text'] = f"Tagged / Remaining / Skipped: {self.num_already_tagged_files} / {len(self.files_to_tag)} / {len(self.files_to_skip)}"
 
     def _populate_tags(self, tags: typing.List[str]) -> None:
         """Put the tags from TAGS into SELF's tags pane's editable tags field.
@@ -599,7 +624,7 @@ class MultiFileTaggingWindow(tk.Toplevel):
         """
         self.parent_window.rebuild_list()
         self.parent_window.subwindows['incremental tag'] = None
-        self.destroy()      # FIXME! Check: Does anything else need to happen here?
+        self.destroy()
 
     def _approve_current_tags(self) -> None:
         """Apply the currently entered tags to the file currently being tagged.
@@ -698,6 +723,20 @@ class MultiFileTaggingWindow(tk.Toplevel):
             self.parent_window.video_list.scroller.the_list.selection_set(self.current_file)
             self.parent_window.video_list.scroller.the_list.see(self.current_file)
 
+    # Now, the app event handlers that BasicWindowMessagingMixIn requires.
+    def EVENT_file_deleted(self, which_file: typing.Union[str, Path]) -> None:
+        pass        # FIXME! check to see if WHICH_FILE is on any of our lists
+
+    def EVENT_filename_changed(self, old_name: typing.Union[str, Path],
+                               new_name: typing.Union[str, Path]) -> None:
+        pass        # FIXME! check to see if OLD_NAME is on any of our lists
+
+    def EVENT_file_tags_change(self, which_file: typing.Union[str, Path]) -> None:
+        pass        # FIXME! check to see if WHICH_FILE is the file we're currently tagging
+
+    def EVENT_file_change_on_disk(self, which_file: typing.Union[str, Path]) -> None:
+        pass        # FIXME! check to see if WHICH_FILE is the file we're currently viewing and reload if so.
+
 
 class TagsTreeView(FlexibleTreeview):
     """A TreeView scroller used to display the list of all tags in the database.
@@ -793,8 +832,8 @@ class TagsTreeView(FlexibleTreeview):
             self.column_body_popup.focus_set()
 
 
-class TagsInDatabaseWindow(tk.Toplevel):
-    """A window that displays all of the tags in the current database
+class TagsInDatabaseWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
+    """A window that displays all the tags in the current database.
     """
     def __init__(self, database_to_display: mh.MetadataStore,
                  parent_window: typing.Union[tk.Tk, tk.Toplevel], *pargs, **kwargs):
@@ -850,6 +889,20 @@ class TagsInDatabaseWindow(tk.Toplevel):
         """Delete a specified tag from every file in the database that has it.
         """
         self.tags_list.do_delete_tag()
+
+    # And now the handlers for app events required by BasicWindowMessagingMixIn
+    def EVENT_file_deleted(self, which_file: typing.Union[str, Path]) -> None:
+        pass        # intentionally ignore this event
+
+    def EVENT_filename_changed(self, old_name: typing.Union[str, Path],
+                               new_name: typing.Union[str, Path]) -> None:
+        pass        # intentionally ignore this event
+
+    def EVENT_file_tags_change(self, which_file: typing.Union[str, Path]) -> None:
+        pass        # FIXME! Do we need to recalculate?
+
+    def EVENT_file_change_on_disk(self, which_file: typing.Union[str, Path]) -> None:
+        pass        # intentionally ignore this event
 
 
 class MainTreeview(FlexibleTreeview):
@@ -1602,7 +1655,7 @@ class VideoList(ttk.Frame):
         self.scroller.do_delete()
 
 
-class MainWindow(tk.Tk):
+class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
     """A top-level window that displays a MetadataStore object.
     """
     def __init__(self, database_to_display: typing.Optional[Path] = None,
@@ -2028,6 +2081,7 @@ class MainWindow(tk.Tk):
         bring the existing one to the top, if one does already exist.
         """
         if self.subwindows['incremental tag']:
+            self.set_window_status("Already engaged in incremental tagging!", True, True)
             self.subwindows['incremental tag'].lift()
         else:
             files_to_tag = gu.get_incremental_tag_mode(self.displayed_database)
@@ -2040,7 +2094,8 @@ class MainWindow(tk.Tk):
             self.subwindows['incremental tag'] = MultiFileTaggingWindow(files_to_tag=pruned_files,
                                                                         database_to_modify=self.displayed_database,
                                                                         num_already_tagged_files=len(files_to_tag) - len(pruned_files),
-                                                                        parent_window=self)
+                                                                        parent_window=self,
+                                                                        preferred_files=self.entire_current_selection())
 
     @gu.only_if_DB_loaded
     @gu.trap_and_report_errors
@@ -2138,7 +2193,7 @@ class MainWindow(tk.Tk):
                              new_dest: Path,
                              copy_func: typing.Callable[[Path, Path], None],
                              action_name: str) -> None:
-        """Selectively copy, or symlink of whatever, files to/in another location.
+        """Selectively copy, or symlink or whatever, files to/in another location.
 
         WHICH_FILES is a list of files to be copied. NEW_DEST is the directory into
         which the files are to be copied. COPY_FUNC is the function that does the actual
@@ -2152,7 +2207,7 @@ class MainWindow(tk.Tk):
         self.set_window_status(f"{len(which_files)} files found. {action_name} files ...", immediate=True)
         try:
             for f in which_files:
-                new_loc = new_dest / Path(f).name       # FIXME: Or is F already a Path?
+                new_loc = new_dest / Path(f).name
                 skip = False
 
                 while (not skip) and new_loc.exists():
@@ -2172,7 +2227,7 @@ class MainWindow(tk.Tk):
                 if not skip:
                     copy_func(f, new_loc)
         finally:
-            self.set_window_status('{action_name} finished', immediate=True, then_set_default=True)
+            self.set_window_status(f'{action_name} finished.', immediate=True, then_set_default=True)
 
     @gu.only_if_DB_loaded
     @gu.trap_and_report_errors
@@ -2186,12 +2241,15 @@ class MainWindow(tk.Tk):
         that Python's shutil.copy2 routine can't copy, especially under Windows.
         """
         data = self._get_copy_params(True)
-        self.set_window_status('Gathering files ...', immediate=True)
-        which_files = list(self.displayed_database.complex_video_select_by_tags(data['Only files with these tags'],
-                                                                                data['Skip files with these tags'],
-                                                                                data['Infer tags from file names']))
-        self._do_copy_or_whatever(which_files, data['Destination'], action_name="Copying",
-                                  copy_func=lambda src, dest: shutil.copy2(str(src), str(dest), follow_symlinks=not data['Copy symlinks as symlinks (not files)']))
+        if data:
+            self.set_window_status('Gathering files ...', immediate=True)
+            which_files = list(self.displayed_database.complex_video_select_by_tags(data['Only files with these tags'],
+                                                                                    data['Skip files with these tags'],
+                                                                                    data['Infer tags from file names']))
+            self._do_copy_or_whatever(which_files, data['Destination'], action_name="Copying",
+                                      copy_func=lambda src, dest: shutil.copy2(str(src), str(dest), follow_symlinks=not data['Copy symlinks as symlinks (not files)']))
+        else:
+            self.set_window_status_to_canceled(immediate=True)
 
     @gu.only_if_DB_loaded
     @gu.not_under_windows('Microsoft Windows does not support symbolic links.')
@@ -2200,12 +2258,15 @@ class MainWindow(tk.Tk):
         """Create symlinks to selected files in another location.
         """
         data = self._get_copy_params(False)
-        self.set_window_status('Gathering files ...', immediate=True)
-        which_files = list(self.displayed_database.complex_video_select_by_tags(data['Only files with these tags'],
-                                                                                data['Skip files with these tags'],
-                                                                                data['Infer tags from file names']))
-        self._do_copy_of_whatever(which_files, data['Destination'], action_name="Linking",
-                                  copy_func=lambda src, dest: dest.symlink_to(src))
+        if data:
+            self.set_window_status('Gathering files ...', immediate=True)
+            which_files = list(self.displayed_database.complex_video_select_by_tags(data['Only files with these tags'],
+                                                                                    data['Skip files with these tags'],
+                                                                                    data['Infer tags from file names']))
+            self._do_copy_or_whatever(which_files, data['Destination'], action_name="Linking",
+                                      copy_func=lambda src, dest: dest.symlink_to(src))
+        else:
+            self.set_window_status_to_canceled(immediate=True)
 
     @gu.only_if_DB_loaded
     @gu.trap_and_report_errors
@@ -2213,22 +2274,25 @@ class MainWindow(tk.Tk):
         """Create a Windows batch script to handle copying selected files under Windows.
         """
         data = self._get_copy_params(False)
-        self.set_window_status("Gathering files ...", immediate=True)
-        which_files = list(self.displayed_database.complex_video_select_by_tags(data['Only files with these tags'],
-                                                                                data['Skip files with these tags'],
-                                                                                data['Infer tags from file names']))
-        batch_file_name = filedialog.asksaveasfilename(initialfile='script.bat', title="Save batch file as ...", parent=self)
-        if not batch_file_name:
-            self.set_window_status_to_canceled(immediate=True, then_set_default=True)
-            return
-        destination = str(data['Destination'].resolve()).strip()
-        if not destination.endswith(os.path.sep):
-            destination += os.path.sep
-        with io.open(batch_file_name, mode='wt', encoding='utf-8', newline='\r\n') as batch_file:      # use Windows line endings, regardless of current OS
-            batch_file.write('@ECHO OFF\r\n\r\n')
-            batch_file.writelines([f'copy {shlex.quote(str(Path(f).resolve()))} {shlex.quote(destination)}\r\n' for f in which_files])
-            batch_file.write('\r\n\r\nECHO "Copying finished!')
-        self.set_window_status('Windows batch file created!', immediate=True, then_set_default=True)
+        if data:
+            self.set_window_status("Gathering files ...", immediate=True)
+            which_files = list(self.displayed_database.complex_video_select_by_tags(data['Only files with these tags'],
+                                                                                    data['Skip files with these tags'],
+                                                                                    data['Infer tags from file names']))
+            batch_file_name = filedialog.asksaveasfilename(initialfile='script.bat', title="Save batch file as ...", parent=self)
+            if not batch_file_name:
+                self.set_window_status_to_canceled(immediate=True, then_set_default=True)
+                return
+            destination = str(data['Destination'].resolve()).strip()
+            if not destination.endswith(os.path.sep):
+                destination += os.path.sep
+            with io.open(batch_file_name, mode='wt', encoding='utf-8', newline='\r\n') as batch_file:      # use Windows line endings, regardless of current OS
+                batch_file.write('@ECHO OFF\r\n\r\n')
+                batch_file.writelines([f'copy {shlex.quote(str(Path(f).resolve()))} {shlex.quote(destination)}\r\n' for f in which_files])
+                batch_file.write('\r\n\r\nECHO "Copying finished!')
+            self.set_window_status('Windows batch file created!', immediate=True, then_set_default=True)
+        else:
+            self.set_window_status_to_canceled(immediate=True)
 
     @gu.only_if_DB_loaded
     @gu.trap_and_report_errors
@@ -2245,21 +2309,24 @@ class MainWindow(tk.Tk):
         generalization does not hold.
         """
         data = self._get_copy_params(False)
-        self.set_window_status("Gathering files ...", immediate=True)
-        which_files = list(self.displayed_database.complex_video_select_by_tags(data['Only files with these tags'],
-                                                                                data['Skip files with these tags'],
-                                                                                data['Infer tags from file names']))
-        batch_file_name = filedialog.asksaveasfilename(initialfile='script.sh', title="Save copying script as ...", parent=self)
-        if not batch_file_name:
-            self.set_window_status_to_canceled(immediate=True, then_set_default=True)
-            return
-        destination = str(data['Destination'].resolve()).strip()
-        if not destination.endswith(os.path.sep):
-            destination += os.path.sep
-        with open(batch_file_name, mode='wt', encoding='utf-8') as batch_file:
-            batch_file.write('#!/bin/sh\n\n')
-            batch_file.writelines([f'cp {shlex.quote(str(Path(f).resolve()))} {shlex.quote(destination)}\n' for f in which_files])
-            batch_file.write('\n\necho "Copying finished!')
+        if data:
+            self.set_window_status("Gathering files ...", immediate=True)
+            which_files = list(self.displayed_database.complex_video_select_by_tags(data['Only files with these tags'],
+                                                                                    data['Skip files with these tags'],
+                                                                                    data['Infer tags from file names']))
+            batch_file_name = filedialog.asksaveasfilename(initialfile='script.sh', title="Save copying script as ...", parent=self)
+            if not batch_file_name:
+                self.set_window_status_to_canceled(immediate=True, then_set_default=True)
+                return
+            destination = str(data['Destination'].resolve()).strip()
+            if not destination.endswith(os.path.sep):
+                destination += os.path.sep
+            with open(batch_file_name, mode='wt', encoding='utf-8') as batch_file:
+                batch_file.write('#!/bin/sh\n\n')
+                batch_file.writelines([f'cp {shlex.quote(str(Path(f).resolve()))} {shlex.quote(destination)}\n' for f in which_files])
+                batch_file.write('\n\necho "Copying finished!')
+        else:
+            self.set_window_status_to_canceled(immediate=True)
 
         # Now make it world-executable.
         os.chmod(batch_file_name, os.stat(batch_file_name).st_mode | 0o111)
@@ -2366,6 +2433,7 @@ class MainWindow(tk.Tk):
         """
         dir = filedialog.askdirectory(title="Directory to ignore", parent=self)
         if not dir:
+            self.set_window_status_to_canceled(immediate=True)
             return
         dir = Path(dir)
         if not (dir.exists() and dir.is_dir()):
@@ -2401,6 +2469,8 @@ class MainWindow(tk.Tk):
             dir = utils.relative_to(self.displayed_database.file_location.resolve(), Path(dir).resolve())
             self.displayed_database.settings['holding directory'] = str(dir)
             self.set_window_status(f"Set holding directory for imported files to {dir}", True, True)
+        else:
+            self.set_window_status_to_canceled(True)
 
     @gu.only_if_DB_loaded
     @gu.trap_and_report_errors
@@ -2412,6 +2482,8 @@ class MainWindow(tk.Tk):
         elif gu.confirm_prompt(f"Forget existing holding directory {self.displayed_database.settings['holding directory']}?", parent=self):
             self.displayed_database.settings['holding directory'] = None
             self.set_window_status("Forgot database's holding directory!", True, True)
+        else:
+            self.set_window_status_to_canceled(True)
 
     @gu.only_if_DB_loaded
     @gu.trap_and_report_errors
@@ -2423,6 +2495,8 @@ class MainWindow(tk.Tk):
         which_str = simpledialog.askstring(title="Phrase to strip", prompt="Exact phrase to (case-insensitively) strip from the beginning and end of file names?")
         if which_str:
             self.displayed_database.add_strip_phrase(which_str)
+        else:
+            self.set_window_status_to_canceled(True)
 
     @gu.only_if_DB_loaded
     @gu.trap_and_report_errors
@@ -2484,6 +2558,7 @@ class MainWindow(tk.Tk):
                 'Incrementally tag files after moving': {'kind': bool, 'validator': None, 'initial': True},
             })
         if not data:
+            self.set_window_status_to_canceled(True)
             return
 
         tracking_settings_modified = False
@@ -2554,7 +2629,7 @@ class MainWindow(tk.Tk):
     @gu.TextBoxRedirector
     def do_scan_new_directory(self) -> None:
         """Ask the user for a directory to scan recursively for files, then scan it
-        recursively, adding files found to the database
+        recursively, adding files found to the database.
         """
         dir = filedialog.askdirectory(title="Directory to add", parent=self)
         if dir:
@@ -2564,7 +2639,9 @@ class MainWindow(tk.Tk):
                                                       include_video_files=self.displayed_database.settings['include video'],
                                                       include_other_files=self.displayed_database.settings['include others'])
             self.rebuild_list()
-            self.set_window_status("Added {len(self.displayed_database) - oldlen} files!", True, True)
+            self.set_window_status(f"Added {len(self.displayed_database) - oldlen} files!", True, True)
+        else:
+            self.set_window_status_to_canceled(immediate=True)
 
     @gu.only_if_DB_loaded
     @gu.trap_and_report_errors
@@ -2576,6 +2653,8 @@ class MainWindow(tk.Tk):
             self.set_window_status(f"Exporting database to {file_to_save} ...", True, False)
             self.displayed_database.export_metadata(Path(file_to_save))
             self.set_window_status(f"Exported database to {file_to_save}.", True, True)
+        else:
+            self.set_window_status_to_canceled(immediate=True)
 
     @gu.only_if_DB_loaded
     @gu.trap_and_report_errors
@@ -2588,6 +2667,8 @@ class MainWindow(tk.Tk):
             self.displayed_database.import_metadata(Path(file_to_merge))
             self.rebuild_list()
             self.set_window_status(f"Added {len(self.displayed_database) - oldlen} files by merging {file_to_merge}", True, True)
+        else:
+            self.set_window_status_to_canceled(immediate=True)
 
     @gu.trap_and_report_errors
     def do_current_debugging_command(self) -> None:
@@ -2725,6 +2806,20 @@ class MainWindow(tk.Tk):
             debugging_menu.add_command(label="Current test harness", command=self.do_current_debugging_command)
             top_level_menu.add_cascade(label="Debugging", menu=debugging_menu)
 
+    # And now the handlers for app events required by BasicWindowMessagingMixIn
+    def EVENT_file_deleted(self, which_file: typing.Union[str, Path]) -> None:
+        pass        # FIXME! delete file from main window list
+
+    def EVENT_filename_changed(self, old_name: typing.Union[str, Path],
+                               new_name: typing.Union[str, Path]) -> None:
+        pass        # FIXME! update main window list
+
+    def EVENT_file_tags_change(self, which_file: typing.Union[str, Path]) -> None:
+        pass        # FIXME! update main window list
+
+    def EVENT_file_change_on_disk(self, which_file: typing.Union[str, Path]) -> None:
+        pass        # FIXME! update main window list
+
 
 def setup(database_to_display: typing.Optional[Path] = None) -> MainWindow:
     """Do all required setup before the main program runs.
@@ -2746,7 +2841,7 @@ if __name__ == "__main__":
     if len(sys.argv) == 1:      # Just the program name specified on the command line, no database to open.
         setup().mainloop()
     elif len(sys.argv) == 2:    # Open database specified on command line.
-        setup().mainloop(Path(sys.argv[1]))
+        setup(Path(sys.argv[1])).mainloop()
     else:
         print("Only one database can be opened from the command line!")
         sys.exit(3)
