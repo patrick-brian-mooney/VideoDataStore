@@ -33,11 +33,9 @@ import tkinter.simpledialog as simpledialog
 from tkinter import messagebox as tk_msgbox
 from tkinter.dialog import Dialog
 
-import gui_utils as gu
-import metadata_handling as mh
-import plugins
-import utils
-from utils import pref              # Used frequently enough that the short alias is worthwhile
+from vds import gui_utils as gu, metadata_handling as mh, utils
+import vds.plugins as plugins
+from vds.utils import pref              # Used frequently enough that the short alias is worthwhile
 
 
 # Next, definitions of tKinter-based classes used to construct the main window.
@@ -559,7 +557,8 @@ class MultiFileTaggingWindow(tk.Toplevel):
         if new_name:
             try:
                 if len(self.files_to_tag) > 0:
-                    new_name = Path(utils.relative_to(self.master.displayed_database.file_location, new_name)) / new_name.name
+                    new_name = Path(
+                        utils.relative_to(self.master.displayed_database.file_location, new_name)) / new_name.name
                     if self.files_to_tag[0] == self.current_file:
                         self.files_to_tag[0] = new_name
                 else:
@@ -2533,7 +2532,8 @@ class MainWindow(tk.Tk):
                             continue
                     new_file_path = Path(new_file)
                 new_file_path = shutil.move(src=current_file, dst=new_file_path)        # Move the file, get its new Path.
-                new_file_rel_loc = Path(utils.relative_to(from_where=self.displayed_database.file_location, to_where=new_file_path))
+                new_file_rel_loc = Path(
+                    utils.relative_to(from_where=self.displayed_database.file_location, to_where=new_file_path))
                 new_file_path = new_file_rel_loc / new_file_path.name
                 moved_files.append(new_file_path)
                 self.displayed_database.add_file_to_database(new_file_path)
@@ -2719,7 +2719,8 @@ class MainWindow(tk.Tk):
         if pref('debugging'):
             debugging_menu = tk.Menu(top_level_menu, tearoff=True)
             debugging_menu.add_command(label="Force-rebuild file list", command=self.rebuild_list)
-            debugging_menu.add_command(label="Show preferences ...", command=lambda: gu.redirect_prints_to_text_box(pprint.pprint, dict(utils.prefs.data), indent=2))
+            debugging_menu.add_command(label="Show preferences ...", command=lambda: gu.redirect_prints_to_text_box(pprint.pprint, dict(
+                utils.prefs.data), indent=2))
             debugging_menu.add_separator()
             debugging_menu.add_command(label="Current test harness", command=self.do_current_debugging_command)
             top_level_menu.add_cascade(label="Debugging", menu=debugging_menu)

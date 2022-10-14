@@ -32,11 +32,9 @@ from tkinter.scrolledtext import ScrolledText
 
 from PIL import ImageTk, Image                  # https://python-pillow.org/
 
-
-import ffmpeg_utils as fu
-import metadata_handling as mh
-import utils
-from utils import pref
+from vds import ffmpeg_utils as fu
+import vds.utils as utils
+from vds.utils import pref
 
 
 # Utility decorators
@@ -135,7 +133,7 @@ def do_about_box() -> None:
     title_label.config(font=utils.prefs['title-font'])
     title_label.grid(columnspan=5, row=0)
     # URL_label = ttk.Label(box, text=utils.website_URL + '\n', fg='blue', font=utils.prefs['statusbar-font'])
-    URL_label = ttk.Label(content, text=utils.website_URL + '\n',  font=utils.prefs['statusbar-font'])
+    URL_label = ttk.Label(content, text=utils.website_URL + '\n', font=utils.prefs['statusbar-font'])
     URL_label.bind('<1>', func=lambda *e: open_program_website())
     URL_label.grid(columnspan=5, row=1)
 

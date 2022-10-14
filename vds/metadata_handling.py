@@ -32,9 +32,9 @@ from collections import OrderedDict
 from collections.abc import MutableMapping
 from pathlib import Path
 
-import ffmpeg_utils as fu
-import utils
-from utils import pref          # used often enough to benefit from a shorter synonym.
+from vds import ffmpeg_utils as fu
+import vds.utils as utils
+from vds.utils import pref          # used often enough to benefit from a shorter synonym.
 
 
 class StopProcessingThisFile(Exception):
@@ -895,7 +895,7 @@ class MetadataStore(MutableMapping):
             if file_location.is_dir():
                 file_location = file_location / utils.metadata_name
         else:
-            starting_position = (Path('.') / utils.metadata_name).resolve()
+            starting_position = (Path('..') / utils.metadata_name).resolve()
             file_location = find_metadata_file(starting_position) or starting_position
         self.file_location = file_location
 

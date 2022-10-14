@@ -22,9 +22,7 @@ from pathlib import Path
 import sys
 import typing
 
-
-import metadata_handling as mh
-import utils
+from vds import metadata_handling as mh, utils
 
 
 def parse_args(args: typing.List) -> None:

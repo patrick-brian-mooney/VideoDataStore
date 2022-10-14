@@ -11,10 +11,7 @@ import re
 import tkinter as tk
 import typing
 
-
-import utils
-import metadata_handling as mh
-import plugins
+from vds import metadata_handling as mh, plugins, utils
 
 
 class InstallOptionalModules(plugins.BasePlugin):

@@ -15,8 +15,8 @@ import typing
 from pathlib import Path
 
 
-import utils
-from utils import pref
+import vds.utils as utils
+from vds.utils import pref
 
 
 def default_processing_goals(**kwargs) -> typing.Dict[str, typing.Union[bool]]:

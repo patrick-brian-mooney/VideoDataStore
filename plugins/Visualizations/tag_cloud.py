@@ -19,10 +19,8 @@ import tkinter as tk
 from tkinter import filedialog as filedialog
 
 
-from utils import pref
-import gui_utils as gu
-import metadata_handling as mh
-import plugins
+from vds.utils import pref
+from vds import gui_utils as gu, metadata_handling as mh, plugins
 
 
 class WordCloudVisualizer(plugins.BasePlugin):

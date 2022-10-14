@@ -22,11 +22,9 @@ import uuid
 from pathlib import Path
 import tkinter as tk
 
-
-import gui_utils as gu
-import metadata_handling as mh
-import utils
-from utils import pref
+import vds.gui_utils as gu
+import vds.metadata_handling as mh
+from vds.utils import pref
 
 
 def ensure_installed(module_name: str) -> bool:

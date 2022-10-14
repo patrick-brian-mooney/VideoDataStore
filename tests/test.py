@@ -18,7 +18,7 @@ import signal
 import sys
 
 
-from metadata_handling import MetadataStore
+from vds.metadata_handling import MetadataStore
 
 import utils
 from utils import pref
