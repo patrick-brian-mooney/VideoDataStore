@@ -22,10 +22,13 @@ from pathlib import Path
 import sys
 import typing
 
-from vds import metadata_handling as mh, utils
+import vds.metadata_handling as mh
+import vds.utils as utils
 
 
 def parse_args(args: typing.List) -> None:
+    """Parse command-line arguments and kick off the batch-processing operation.
+    """
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--prune-first', '--prune', '-p', action='store_true', help="Prune missing files from the database before processing.")
     parser.add_argument('--version', '--vers', '--ver', action='version', version=f'{utils.__progname__} {utils.__version__}, running under Python {sys.version}', help="Display version information and exit.")
@@ -46,7 +49,7 @@ def parse_args(args: typing.List) -> None:
 if __name__ == "__main__":
     force_test = False
     if force_test:
-        parse_args(['--prune', """/media/patrick/b42ae87d-c564-4aaf-957d-23f0072ac43d/.oubliette/.metadata.dat"""])
+        parse_args(['--prune', "path to a database to process"])
         sys.exit()
 
     parse_args(sys.argv[1:])

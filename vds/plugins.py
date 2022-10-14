@@ -18,7 +18,6 @@ import sys
 import typing
 import uuid
 
-
 from pathlib import Path
 import tkinter as tk
 

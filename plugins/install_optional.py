@@ -11,16 +11,13 @@ import re
 import tkinter as tk
 import typing
 
-from vds import metadata_handling as mh, plugins, utils
+from vds import metadata_handling as mh
+import vds.plugins as plugins
+import vds.utils as utils
 
 
 class InstallOptionalModules(plugins.BasePlugin):
     plugin_name = "Install optional Python modules"
-
-    def __init__(self) -> None:
-        """No special initialization needed here.
-        """
-        pass
 
     exclude_from_search = ('.git', 'lib', 'lib64', '.idea', )
 

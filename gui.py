@@ -33,9 +33,13 @@ import tkinter.simpledialog as simpledialog
 from tkinter import messagebox as tk_msgbox
 from tkinter.dialog import Dialog
 
-from vds import gui_utils as gu, metadata_handling as mh, utils
-import vds.plugins as plugins
+import vds.gui_utils as gu
+import vds.metadata_handling as mh
+
+import vds.utils as utils
 from vds.utils import pref              # Used frequently enough that the short alias is worthwhile
+
+import vds.plugins as plugins
 
 
 # Next, definitions of tKinter-based classes used to construct the main window.
@@ -2138,7 +2142,7 @@ class MainWindow(tk.Tk):
                              new_dest: Path,
                              copy_func: typing.Callable[[Path, Path], None],
                              action_name: str) -> None:
-        """Selectively copy, or symlink of whatever, files to/in another location.
+        """Selectively copy, or symlink or whatever, files to/in another location.
 
         WHICH_FILES is a list of files to be copied. NEW_DEST is the directory into
         which the files are to be copied. COPY_FUNC is the function that does the actual
@@ -2172,7 +2176,7 @@ class MainWindow(tk.Tk):
                 if not skip:
                     copy_func(f, new_loc)
         finally:
-            self.set_window_status('{action_name} finished', immediate=True, then_set_default=True)
+            self.set_window_status(f'{action_name} finished', immediate=True, then_set_default=True)
 
     @gu.only_if_DB_loaded
     @gu.trap_and_report_errors
@@ -2554,7 +2558,7 @@ class MainWindow(tk.Tk):
     @gu.TextBoxRedirector
     def do_scan_new_directory(self) -> None:
         """Ask the user for a directory to scan recursively for files, then scan it
-        recursively, adding files found to the database
+        recursively, adding files found to the database.
         """
         dir = filedialog.askdirectory(title="Directory to add", parent=self)
         if dir:

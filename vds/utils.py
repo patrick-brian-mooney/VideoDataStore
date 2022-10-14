@@ -15,10 +15,12 @@ import functools
 import json
 import locale
 import os
-import subprocess
+
 from pathlib import Path
+
 import re
 import shutil
+import subprocess
 import typing
 import unicodedata
 
@@ -196,6 +198,10 @@ def clean_name(suggested_name: Path,
     item from both the beginning and end of the file until none of them are found.
     Whitespace is also removed from the beginnings and ends of files, and so are any
     strings in STRIPPABLE_SEPARATORS, a constant defined elsewhere.
+
+    #FIXME! To avoid silently overwriting existing files, we need to modify this,
+    and all code that calls it, to allow specifying the desired extension the file
+    is ultimately going to wind up with and use that when checking for preexistence.
     """
     assert auto_rename is True, "ERROR! Passing False for AUTO_RENAME to utils.clean_name is not yet supported!"
     new_name, suffix = suggested_name.stem, suggested_name.suffix
@@ -285,6 +291,7 @@ def case_insensitive_tag_comparator(s: str) -> str:
     """
     return str.casefold(s.strip())
 
+
 @functools.lru_cache(maxsize=None)
 def case_sensitive_tag_comparator(s: str) -> str:
     """Convenience function to produce and cache tag comparisons.
@@ -308,8 +315,14 @@ def default_sort(the_input: str) -> str:
 
 
 @functools.lru_cache(maxsize=None)
-def regex_compile(the_input: str) -> re.Pattern:
-    return re.compile(the_input)
+def regex_compile(the_input: str, *args, **kwargs) -> re.Pattern:
+    """Utility function that caches the results of re.compile(), a potentially slow
+    function. There's no useful point in cacheing information that will definitely
+    never be needed again, but it does take up memory for the rest of the program's
+    run, so it's only worth using when the same pattern is likely to nned to be
+    compiled multiple times.
+    """
+    return re.compile(the_input, *args, **kwargs)
 
 
 def path_of(what: str) -> typing.Union[str, None]:

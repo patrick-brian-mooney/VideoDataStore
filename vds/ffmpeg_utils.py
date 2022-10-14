@@ -201,7 +201,7 @@ class FilterChain(collections.abc.MutableMapping):
 
     Because the details of filterchain handling can get hairy, this class provides
     a clean, high-level way to deal with these strings that helps hide the internal
-    details of what's happening during process. Create a FilterChain object by
+    details of what's happening during the process. Create a FilterChain object by
     passing a string that specifies initial options; use the methods of the object
     to make changes; then use its as_str() method to export a string representation
     again.
@@ -260,7 +260,7 @@ class FilterChain(collections.abc.MutableMapping):
         """Goes through the items in the FilterChain's underlying representation,
         looking for KEY. If KEY is not in the underlying FilterChain, raises KeyError
         if FORGIVE_MISSING is False (the default). Indexing a missing key returns None
-        when FORGIVE_MISSING is True.
+        instead of raising an error when FORGIVE_MISSING is True.
 
         If KEY *is* in the underlying representation:
           * if KEY indexes a value as part of a key-value pair:
@@ -269,7 +269,7 @@ class FilterChain(collections.abc.MutableMapping):
             * if KEY appears multiple times, and ONLY_FIRST is False, returns a list of
               all values indexed by that key, in the order in which they appear (but
               does not return any information about their positions, except insofar as
-              their relative order is preserved).
+              their ordering relative to each other is preserved).
           * otherwise, if KEY appears as a flag-type option:
             * if KEY only appears once, or if ONLY_FRIST is True, returns True.
             * if KEY appears multiple times, and ONLY_FIRST is False, returns a list of
@@ -283,7 +283,7 @@ class FilterChain(collections.abc.MutableMapping):
         to avoid this situation, even though the underlying filterchain is probably
         faulty from FFmpeg's point of view.
 
-        This function never returns False, though it does return None.
+        This function never returns False, though it does sometimes return None.
         """
         try:
             if not self.filterchain:        # Underlying representation is Falsey? FilterChain does not contain KEY.
