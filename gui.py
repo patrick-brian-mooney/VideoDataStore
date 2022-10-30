@@ -2227,7 +2227,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
                 if not skip:
                     copy_func(f, new_loc)
         finally:
-            self.set_window_status(f'{action_name} finished.', immediate=True, then_set_default=True)
+            self.set_window_status(f'{action_name} finished', immediate=True, then_set_default=True)
 
     @gu.only_if_DB_loaded
     @gu.trap_and_report_errors
