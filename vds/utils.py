@@ -68,6 +68,10 @@ defaults = {
     'nice_value': 15,                   # `nice` value to use when launching ffmpeg on systems with `nice` installed.
     'max-consecutive-batch-errors': 20, # If non-zero, stop batch processing if this many consecutive files can't be processed.
 
+    'UNSAFE_use_pickle_save': False,    # Use much faster, but unsafe, save format.
+    'UNSAFE_allow_pickle_load': False,  # Allow pickled save files to be loaded. Must be True if the above is.
+    'UNSAFE_pickle_version': -1,        # Zero to five (as of Py 3.8), or else -1 to use the highest version.
+
     'debugging': False,                  # Are we currently adding debugging code?
 
     # Now, some preferences for the GUI
@@ -111,7 +115,7 @@ config_directories = [                  # directories in which we search for con
 ]
 
 
-#FIXME! we need a constant representing /dev/null, because on Windows, of course, it's just NUL to ffmpeg.
+# FIXME! we need a constant representing /dev/null, because on Windows, of course, it's just NUL to ffmpeg.
 
 
 def blank_settings_template() -> dict:
@@ -376,8 +380,8 @@ class PrefsTracker(collections.abc.MutableMapping):
     are by default always updated by writing changes to the front ChainMap in the list.
 
     Code which may update the preferences is responsible for manually writing changes
-    when it's done making them. This object assumes that changes have already been
-    written by the time it is destroyed.
+    (by calling save_preferences()) when it's done making them. This object assumes
+    that changes have already been written by the time it is destroyed.
     """
     def __init__(self, *args, **kwargs):
         """Go through the list of possible locations for preferences files, reading
@@ -427,6 +431,7 @@ class PrefsTracker(collections.abc.MutableMapping):
 
         # Finally, if we're passed any dict-type constructor arguments, update us.
         self.update(dict(*args, **kwargs))
+        self.validate_settings()
 
     def __getitem__(self, key: typing.Hashable) -> typing.Any:
         """Makes the object indexable by key so we don't have to keep referring to
@@ -532,6 +537,24 @@ class PrefsTracker(collections.abc.MutableMapping):
         assert isinstance(executable_path, (str, Path))
         self['helper-apps'][executable_description] = str(Path(executable_path).resolve())
         self.save_preferences()
+
+    def validate_settings(self, raise_error: bool = False) -> None:
+        """Checks whether all settings are compatible and sensible. Does not
+        exhaustively find all problems, but does attempt to avoid certain known issues.
+        Called automatically when prefs are loaded, and at certain other times when data
+        has been changed.
+
+        If RaiseError is True, raises ValueError with an appropriate message when
+        incompatibilities are detected; otherwise, prints a warning to stdout.
+        """
+        try:
+            if self['UNSAFE_use_pickle_save'] and not self['UNSAFE_allow_pickle_load']:
+                raise ValueError("Unsafe pickle files are set to be used to save data, but the program is not allowed to load them!")
+        except ValueError as errrr:
+            if raise_error:
+                raise errrr
+            else:
+                print(f"Unable to validate preferences data! The system said: {errrr}.")
 
 
 prefs = PrefsTracker()

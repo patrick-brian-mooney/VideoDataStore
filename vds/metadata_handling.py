@@ -567,6 +567,27 @@ def _update_version_zero_to_version_one(data: typing.Dict) -> typing.Dict:
     }
 
 
+def _unpack_database(f: Path) -> dict:
+    """Given F, a Path to a MetadataStore on disk, read that file and return it.
+
+    Tries to read the database as a compressed JSON file first. If that fails and we
+    are allowed to read pickle files, based on the preferences, then try that before
+    giving up.
+    """
+    try:
+        with bz2.open(f, 'rb') as metadata_file:
+            return json.load(metadata_file)
+    except (json.JSONDecodeError, UnicodeDecodeError) as err:
+        try:
+            if pref('UNSAFE_allow_pickle_load'):
+                with bz2.open(f, 'rb') as metadata_file:
+                    return pickle.load(metadata_file)
+            else:
+                raise RuntimeError("File cannot be decoded!")
+        except (pickle.PickleError, pickle.PicklingError):
+            raise RuntimeError("File cannot be unpickled!")
+
+
 def read_and_validate_database(from_where: Path) -> MutableMapping:
     """Read in a stored database file and make sure that it passes basic sanity checks.
     Returns the stored structure that was created by the MetaDataStore's
@@ -580,8 +601,7 @@ def read_and_validate_database(from_where: Path) -> MutableMapping:
     also tries to foresee a few possible problems that could conceivably arise.
     """
     assert isinstance(from_where, Path)
-    with bz2.open(from_where, 'rb') as metadata_file:
-        file_data = json.load(metadata_file)
+    file_data = _unpack_database(from_where)
     if 'version' not in file_data:              # Version zero files don't have a 'version' field.
         file_data = _update_version_zero_to_version_one(file_data)
 
@@ -830,8 +850,20 @@ class MetadataWriter(threading.Thread):
                 with self.mutex:
                     data = self.to_write.pop(0)
                 completion_func = data[1] or completion_func        # Track the latest non-nil completion function.
-                with bz2.open(fname, 'wt') as metadata_file:
-                    metadata_file.write(utils.jsonify(pickle.loads(data[0])))
+
+                # Now, write the data either in slow, safe JSON format or in quick, unsafe pickle format, based on prefs
+                if not pref('UNSAFE_use_pickle_save'):
+                    with bz2.open(fname, 'wt') as metadata_file:
+                        metadata_file.write(utils.jsonify(pickle.loads(data[0])))
+                else:
+                    with bz2.open(fname, 'wb') as metadata_file:
+                        # If the protocol specified in the preferences is -1, great! That's what we've already got!
+                        # Dump it to disk!
+                        if pref('UNSAFE_pickle_version') == -1:
+                            metadata_file.write(data[0])
+                        # Otherwise, un-pickle and re-pickle the data in the desired format.
+                        else:
+                            pickle.dump(pickle.loads(data[0]), metadata_file, protocol=pref('UNSAFE_pickle_version'))
                 if self.parent.file_location.exists():
                     new_name = Path(str(self.parent.file_location) + '.bak')
                     self.parent.file_location.rename(new_name)
@@ -852,7 +884,7 @@ class MetadataWriter(threading.Thread):
 
 
 # The metadata collection is a dictionary that maps file paths to information about those files. "file paths" means
-# paths to the files relative to the database location.
+# paths to the files, relative to the database location.
 
 # Fields that have been defined so far:
 #   'recompressed'          : boolean: has video been recompressed already?
@@ -1007,7 +1039,7 @@ class MetadataStore(MutableMapping):
         There is no one-by-one yielder for this function; there's no point, because it
         needs to see every tag in every file before it can report counts.
 
-        I guess we could *yield* tags as we come across them, then *return* a list
+        I guess we could *yield* tags as we come across them, then *return* a dict
         of counts corresponding to it, but there's no current need for this.
         """
         ret = collections.defaultdict(int)
