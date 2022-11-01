@@ -440,7 +440,7 @@ def process_video(which_db: 'MetadataStore',
 def process_videos(which_db: 'MetadataStore',
                    setup_proc: typing.Optional[typing.Callable[[typing.Callable], typing.Any]] = None,
                    teardown_proc: typing.Optional[typing.Callable] = None,
-                   update_proc: typing.Optional[typing.Callable[[numbers.Number], None]] = None) -> None:
+                   update_proc: typing.Optional[typing.Callable[[numbers.Number, typing.Union[str, Path]], None]] = None) -> None:
     """Starts a processing run for all videos that need processing. Determines whether
     a video needs processing based on whether there is a non-empty 'next_processing'
     list stored in the video's metadata. For each video that needs processing, this
@@ -497,7 +497,7 @@ def process_videos(which_db: 'MetadataStore',
                     if consecutive_errors >= pref('max-consecutive-batch-errors'):
                         raise RuntimeError(f"{pref('max-consecutive-batch-errors')} consecutive processing errors!")
             if update_proc:
-                update_proc(i)
+                update_proc(i, which_file)
     finally:
         if teardown_proc:
             teardown_proc()
@@ -507,7 +507,7 @@ class BatchProcessingThread(threading.Thread):
     def __init__(self, parent: 'MainWindow',
                  setup_proc: typing.Optional[typing.Callable] = None,
                  teardown_proc: typing.Optional[typing.Callable] = None,
-                 update_proc: typing.Optional[typing.Callable[[numbers.Number], None]] = None):
+                 update_proc: typing.Optional[typing.Callable[[numbers.Number, typing.Union[str, Path]], None]] = None):
         threading.Thread.__init__(self)
         self.parent = parent
         self.setup_proc = setup_proc
@@ -529,7 +529,7 @@ def process_videos_in_separate_thread(main_window: 'MainWindow',
                                       batch_window: typing.Optional['BatchProcessingProgressWindow'] = None,
                                       setup_proc: typing.Optional[typing.Callable] = None,
                                       teardown_proc: typing.Optional[typing.Callable] = None,
-                                      update_proc: typing.Optional[typing.Callable[[numbers.Number], None]] = None,
+                                      update_proc: typing.Optional[typing.Callable[[numbers.Number, typing.Union[str, Path]], None]] = None,
                                       ) -> None:
     """Run process_videos(), but spin it off to a separate thread. This is really only
     useful from the GUI, and therefore we want to be careful about how it might
@@ -1037,7 +1037,7 @@ class MetadataStore(MutableMapping):
         undefined.
 
         There is no one-by-one yielder for this function; there's no point, because it
-        needs to see every tag in every file before it can report counts.
+        needs to see every tag for every file before it can report counts.
 
         I guess we could *yield* tags as we come across them, then *return* a dict
         of counts corresponding to it, but there's no current need for this.

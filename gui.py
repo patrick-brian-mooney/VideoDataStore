@@ -302,7 +302,7 @@ class FileInfoWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         content = ttk.Frame(self, padding=5)
         file_info = self.which_database[self.which_file]
 
-        ttk.Label(content, text="Full path: ").grid(row=0, column=0, sticky=tk.E)
+        ttk.Label(content, text="Full path: ").grid(row=0, column=0, sticky=tk.E)           # FIXME! what if name changes?
         ttk.Label(content, text=str(self.which_file.resolve().parent)).grid(row=0, column=1, sticky=tk.W, columnspan=3)
         ttk.Label(content, text="Originally cached: ").grid(row=1, column=0, sticky=tk.E)
         ttk.Label(content, text=utils.time_str_from_timestamp(file_info['file_metadata']['cache_time'])).grid(row=1, column=1, sticky=tk.W, columnspan=3)
@@ -395,17 +395,27 @@ class FileInfoWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
 
     # And now, app event protocol handlers for the BasicWindowMessagingMixIn class.
     def EVENT_file_deleted(self, which_file: typing.Union[str, Path]) -> None:
-        pass        # FIXME! check to see if WHICH_FILE is our self.WHICH_FILE.
+        which_file = Path(utils.relative_to(self.parent_window.displayed_database.file_location, Path(which_file))) / Path(which_file).name
+        if which_file == self.which_file:
+            self.close_window()
 
     def EVENT_filename_changed(self, old_name: typing.Union[str, Path],
                                new_name: typing.Union[str, Path]) -> None:
-        pass        # FIXME! check to see if WHICH_FILE is our self.WHICH_FILE.
+        old_name = Path(utils.relative_to(self.parent_window.displayed_database.file_location, Path(old_name))) / Path(old_name).name
+        if old_name == self.which_file:
+            new_name = Path(utils.relative_to(self.parent_window.displayed_database.file_location, Path(new_name))) / Path(new_name).name
+            self.which_file = new_name
+            # FIXME! visual update! this requires refactoring, though.
 
     def EVENT_file_tags_change(self, which_file: typing.Union[str, Path]) -> None:
-        pass        # FIXME! check to see if WHICH_FILE is our self.WHICH_FILE.
+        which_file = Path(utils.relative_to(self.parent_window.displayed_database.file_location, Path(which_file))) / Path(which_file).name
+        if which_file == self.which_file:
+            pass        # FIXME! check to see if displayed tags need to be updated!
 
     def EVENT_file_change_on_disk(self, which_file: typing.Union[str, Path]) -> None:
-        pass        # FIXME! check to see if WHICH_FILE is our self.WHICH_FILE.
+        which_file = Path(utils.relative_to(self.parent_window.displayed_database.file_location, Path(which_file))) / Path(which_file).name
+        if which_file == self.which_file:
+            pass        # update displayed information! This requires refactoring, though.
 
 
 class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
@@ -579,6 +589,7 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
     def do_rename(self) -> None:
         """Rename the file we're currently tagging.
         """
+        old_name = self.current_file
         new_name = gu.rename_video(self.current_file, self.database_to_modify, parent_window=self)
         if new_name:
             try:
@@ -592,6 +603,8 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
                 pass
             self.current_file = new_name
             self.update_status_labels()
+        else:
+            self.parent_window.set_window_status_to_canceled(True, True)
 
     @gu.trap_and_report_errors
     def do_delete(self, suppress_write: bool = False) -> None:
@@ -599,6 +612,7 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         """
         gu.delete_video(self.database_to_modify, self.current_file, suppress_write=suppress_write)
         # Now move on to the next video that needs to be tagged: no point in tagging a video that doesn't exist any more.
+        gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_deleted', exception_windows=[self], which_file=self.current_file)
         self.skip_this_file()
 
     def update_status_labels(self) -> None:
@@ -725,17 +739,50 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
 
     # Now, the app event handlers that BasicWindowMessagingMixIn requires.
     def EVENT_file_deleted(self, which_file: typing.Union[str, Path]) -> None:
-        pass        # FIXME! check to see if WHICH_FILE is on any of our lists
+        """Handle the 'file deleted' event by checking to see if it's on any of our lists
+        and, if so, removing it. Also checks to see if it's the file we're currently
+        tagging, and, if so, moves on to the next file waiting to be tagged.
+        """
+        which_file = Path(utils.relative_to(self.parent_window.displayed_database.file_location, Path(which_file))) / Path(which_file).name
+        if which_file in self.files_to_skip:
+            self.files_to_skip.remove(which_file)
+        if which_file in self.files_to_tag:
+            self.files_to_tag.remove(which_file)
+        if self.current_file == which_file:
+            self.display_next_file()
+        self.update_status_labels()
 
     def EVENT_filename_changed(self, old_name: typing.Union[str, Path],
                                new_name: typing.Union[str, Path]) -> None:
-        pass        # FIXME! check to see if OLD_NAME is on any of our lists
+        """Handle the 'file renaming' event bY checking to see if (a) the file renamed
+        is in our to-tag to to-skip lists, and (b) checking to see if it's the file
+        we're currently tagging.
+        """
+        new_name = Path(utils.relative_to(self.parent_window.displayed_database.file_location, Path(new_name))) / Path(new_name).name
+        if old_name in self.files_to_skip:
+            self.files_to_skip[self.files_to_skip.index(old_name)] = new_name
+        if old_name in self.files_to_tag:
+            self.files_to_tag[self.files_to_tag.index(old_name)] = new_name
+        if self.current_file == old_name:
+            self.current_file = new_name
+        self.update_status_labels()
 
     def EVENT_file_tags_change(self, which_file: typing.Union[str, Path]) -> None:
         pass        # FIXME! check to see if WHICH_FILE is the file we're currently tagging
 
     def EVENT_file_change_on_disk(self, which_file: typing.Union[str, Path]) -> None:
-        pass        # FIXME! check to see if WHICH_FILE is the file we're currently viewing and reload if so.
+        """Handle the "file has changed on disk" notification to see whether the file in
+        question is the file we're currently examining. If so, and if the prefs say we
+        autoplay during tagging, then we restart the movie in question.
+
+        # FIXME! In case prefs say we don't autoplay, but the user has started it
+        manually, we should be tracking whether the "view file" button has been hit
+        since we changed which file we're tagging.
+        """
+        which_file = Path(utils.relative_to(self.parent_window.displayed_database.file_location, Path(which_file))) / Path(which_file).name
+        if (which_file == self.current_file) and (self.current_file.exists()):
+            if pref('auto-play-when-tagging'):
+                gu.view_media([self.current_file])
 
 
 class TagsTreeView(FlexibleTreeview):
@@ -787,6 +834,7 @@ class TagsTreeView(FlexibleTreeview):
         for t in self.selection():
             gu.rename_tag(database=self.master.master.database_to_display, main_window=self._root(),
                           tags_window=self.master.master, tag_to_rename=t)
+            gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_tags_change', which_file=t)
 
     def do_delete_tag(self) -> None:
         """Delete the currently selected tag from the database.
@@ -892,14 +940,14 @@ class TagsInDatabaseWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
 
     # And now the handlers for app events required by BasicWindowMessagingMixIn
     def EVENT_file_deleted(self, which_file: typing.Union[str, Path]) -> None:
-        pass        # intentionally ignore this event
+        pass        # intentionally ignore this event.
 
     def EVENT_filename_changed(self, old_name: typing.Union[str, Path],
                                new_name: typing.Union[str, Path]) -> None:
-        pass        # intentionally ignore this event
+        pass        # intentionally ignore this event.
 
     def EVENT_file_tags_change(self, which_file: typing.Union[str, Path]) -> None:
-        pass        # FIXME! Do we need to recalculate?
+        pass        # intentionally ignore this event.
 
     def EVENT_file_change_on_disk(self, which_file: typing.Union[str, Path]) -> None:
         pass        # intentionally ignore this event
@@ -913,7 +961,7 @@ class MainTreeview(FlexibleTreeview):
         """Delete the entry with NODE_ID as its ID from the database, permanently
         (after confirming, if we are allowed to confirm).
         """
-        gu.delete_video(which_database=self.master.master.master.displayed_database,
+        gu.delete_video(which_database=self.master.master.master.displayed_database, parent_window=self,
                         which_file=which_file, suppress_write=suppress_write)
 
     @gu.trap_and_report_errors
@@ -1031,6 +1079,7 @@ class MainTreeview(FlexibleTreeview):
                     if tag not in db[f]['tags']:
                         db[f]['tags'].append(tag)
                         self.master.rebuild_single_list_item(f, db)
+                gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_tags_change', which_file=f, exception_windows=(self,))
             self.master.master.master.displayed_database.write_data()
 
     @gu.trap_and_report_errors
@@ -1044,6 +1093,7 @@ class MainTreeview(FlexibleTreeview):
                 db[p]['tags'] = list()
                 db[p]['incrementally_tagged'] = False
                 self.master.rebuild_single_list_item(p, db)
+                gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_tags_change', which_file=p, exception_windows=[self])
 
     @gu.trap_and_report_errors
     def schedule_audio_removal(self) -> None:
@@ -2342,6 +2392,23 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
             self.displayed_database.empty_processing_queue(confirm=True)
             self.set_window_status("Processing queue emptied.", True, True)
 
+    def _video_processing_update(self, num_items: int,
+                                 which_file: typing.Union[str, Path]) -> None:
+        """Handle the intermittent requests to update the status of the overall process.
+        We handle this by doing two things: broadcasting the fact that a file has
+        changed on disk to every window that listens for file-related events; and by
+        running update_idletasks() to encourage the GUI to update.
+
+        This calls Tkinter code directly and indirectly, so it's important that code
+        that might be running in a thread other than the thread that started Tkinter
+        not call this function directly! Instead, add it to the global scheduler item
+        at self.scheduler with self.scheduler.queue_task().
+        """
+        # Intentionally refrain from excluding SELF from the message broadcast: we want to trigger that processing.
+        gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_change_on_disk', which_file=which_file)
+        # FIXME: eventually, we'll want to update a status bar here, no?
+        self.update_idletasks()
+
     @gu.only_if_DB_loaded
     @gu.trap_and_report_errors
     def do_process_videos(self) -> None:
@@ -2358,7 +2425,8 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
             sys.stdout = batch_win.redirector
             sys.stderr = sys.stdout
             mh.process_videos_in_separate_thread(self, batch_win, setup_proc=batch_win.set_cancel_func,
-                                                 teardown_proc=batch_win.enable_OK_button, update_proc=lambda *e: batch_win.update_idletasks())
+                                                 teardown_proc=batch_win.enable_OK_button,
+                                                 update_proc=lambda *a, **kwa: self.scheduler.queue_task(self._video_processing_update, *a, **kwa))
         finally:
             sys.stdout, sys.stderr = old_stdout, old_stderr
             self.rebuild_list()
@@ -2506,7 +2574,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         Leading and trailing whitespace are stripped from the strip phrases before
         they're added to the database list.
 
-        I'ts just a plain-text list of strip phrases, not regexes or anything else
+        It's just a plain-text list of strip phrases, not regexes or anything else
         fancy. For now, anyway.         # FIXME
         """
         which_file = filedialog.askopenfilename(title="File to import strip phrases from", parent=self)
@@ -2633,13 +2701,13 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         """
         dir = filedialog.askdirectory(title="Directory to add", parent=self)
         if dir:
-            oldlen = len(self.displayed_database)
+            old_len = len(self.displayed_database)
             self.displayed_database.populate_all_data(which_folder=Path(dir),
                                                       recurse=True, include_audio_files=self.displayed_database.settings['include audio'],
                                                       include_video_files=self.displayed_database.settings['include video'],
                                                       include_other_files=self.displayed_database.settings['include others'])
             self.rebuild_list()
-            self.set_window_status(f"Added {len(self.displayed_database) - oldlen} files!", True, True)
+            self.set_window_status(f"Added {len(self.displayed_database) - old_len} files!", True, True)
         else:
             self.set_window_status_to_canceled(immediate=True)
 
@@ -2671,6 +2739,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
             self.set_window_status_to_canceled(immediate=True)
 
     @gu.trap_and_report_errors
+    @gu.TextBoxRedirector
     def do_current_debugging_command(self) -> None:
         """A frequently rewritten harness that just calls whatever code is needed to help
         debug whatever's currently being debugged.
@@ -2808,17 +2877,23 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
 
     # And now the handlers for app events required by BasicWindowMessagingMixIn
     def EVENT_file_deleted(self, which_file: typing.Union[str, Path]) -> None:
-        pass        # FIXME! delete file from main window list
+        """Remove the deleted file from the file list.
+        """
+        self.video_list.scroller.delete_list_item(str(which_file))
 
     def EVENT_filename_changed(self, old_name: typing.Union[str, Path],
                                new_name: typing.Union[str, Path]) -> None:
         pass        # FIXME! update main window list
 
     def EVENT_file_tags_change(self, which_file: typing.Union[str, Path]) -> None:
-        pass        # FIXME! update main window list
+        """Rebuild the entry list for WHICH_FILE.
+        """
+        self.video_list.scroller.rebuild_single_list_item(which_file, self.displayed_database)
 
     def EVENT_file_change_on_disk(self, which_file: typing.Union[str, Path]) -> None:
-        pass        # FIXME! update main window list
+        """Rebuild the entry list for WHICH_FILE.
+        """
+        self.video_list.scroller.rebuild_single_list_item(which_file, self.displayed_database)
 
 
 def setup(database_to_display: typing.Optional[Path] = None) -> MainWindow:

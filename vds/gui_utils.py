@@ -265,9 +265,15 @@ def text_to_clipboard(source_widget,                    # Any widget or window o
 
 def delete_video(which_database: 'MetadataStore',
                  which_file: Path,
+                 parent_window: typing.Optional[typing.Union[typing.Type[tk.Tk], typing.Type[tk.Toplevel]]] = None,
                  suppress_write: bool = False) -> None:
-    """Delete the entry with NODE_ID as its ID from the database, permanently
-    (after confirming, if we are allowed to confirm).
+    """Delete the entry for WHICH_FILE from the WHICH_DATABASE, permanently (after
+    confirming, if we are allowed to confirm).
+
+    Sends out a 'file deleted' notification to all windows that are subclasses of
+    BasicWindowMessagingMixIn except for PARENT_WINDOW.
+
+    # FIXME: check that functions that call this supply a PARENT_WINDOW!
     """
     assert isinstance(which_file, Path)
     try:
@@ -282,6 +288,8 @@ def delete_video(which_database: 'MetadataStore',
         if (pref('confirm_file_deletion') and not confirm_prompt(f"Do you also want to delete the file {which_file} from disk ?")):
             return
         which_file.unlink()
+        BasicWindowMessagingMixIn.dispatch('EVENT_file_deleted', which_file=which_file,
+                                           exception_windows=[parent_window] if parent_window else ())
     finally:
         if not suppress_write:
             which_database.write_data()
@@ -296,6 +304,8 @@ def rename_video(old_name: Path,
                                             initialdir=old_name.resolve().parent, parent=parent_window)
     if new_name:
         which_database.rename_file(Path(old_name), Path(new_name))
+        BasicWindowMessagingMixIn.dispatch('EVENT_filename_changed', old_name=old_name, new_name=new_name,
+                                           exception_windows=(parent_window,))
         return Path(new_name)
     else:
         return False
@@ -528,6 +538,7 @@ def rename_tag(database: 'MetadataStore',
                 database[f]['tags'] = list(collections.OrderedDict.fromkeys(database[f]['tags']).keys())      # eliminate duplicates
                 main_window.video_list.scroller.rebuild_single_list_item(which_file=f, which_database=database)
                 changed += 1
+                BasicWindowMessagingMixIn.dispatch('EVENT_file_tags_change', which_file=f)
         if changed:
             main_window.set_window_status(f"Changed tag {to_rename} to {rename_to} in {changed} files", True)
             if tags_window:
@@ -574,15 +585,15 @@ def delete_tag(database: 'MetadataStore',
         main_window.set_window_status('Nothing to do!', True, True)
 
 
-# Mix-in class for application windows that allows them to respond to events in other windows, such as file-renaming.
+# Mix-in class for application windows that allows them to respond to events, such as file-renaming, in other windows.
 class BasicWindowMessagingMixIn:
     """Mix this class in to declare that an application window supports messaging about
     events that occur in other windows. This class provides default methods that do
     nothing and need to be overridden in subclasses. It also provides a useful message-
     passing call that allows messages to be promulgated to all instances, and a central
     list, INSTANCES, in which all instances of BasicWindowMessagingMixIn and its
-    subclasses are tracked with a WeakSet (to prevent this list from otherwise allowing
-    dead objects to be garbage collected).
+    subclasses are tracked with a WeakSet (to prevent this list from otherwise
+    preventing dead objects from being garbage collected).
 
     It is very important that any subclass that overrides __new__() also calls back to
     the original so that the relevant instance is checked. So the message for a changed
@@ -590,10 +601,17 @@ class BasicWindowMessagingMixIn:
 
         cls.dispatch('EVENT_filename_changed', old_name='version 3.txt', new_name='version 4.txt'),
 
-    where `cls` is BasicWindowMessagingMixIn or any subclass or an instance of any of
-    these, and the message "the file 'version 3.txt" has been renamed to
+    where `cls` is BasicWindowMessagingMixIn or any subclass, or an instance of any of
+    those, and the message is "the file 'version 3.txt" has been renamed to
     "version 4.txt". will be sent to all instances of any subclass of
     BWMessagingMixIn.
+
+    Note that the main framework currently only issues these notifications for
+    events related to ITEMS TRACKED IN THE CURRENT DATABASE, and does not make any
+    attempt to issue notifications for every single time it touches a disk.
+    Nevertheless, some subclasses of of BWMMixIn do respond to events for files
+    relevant to them even when those files are not items in the database, if any
+    cooperative code wants to issue such notifications.
     """
     instances = weakref.WeakSet()
 
@@ -603,18 +621,33 @@ class BasicWindowMessagingMixIn:
         BasicWindowMessagingMixIn.instances.add(instance)
         return instance
 
-    @staticmethod
-    def dispatch(message: str,
-                 *args, **kwargs) -> None:
+    @classmethod
+    def dispatch(cls, message: str,
+                 *args,
+                 exception_windows: typing.Iterable[typing.Union[typing.Type[type], typing.Type['BasicWindowMessagingMixIn']]] = (),
+                 **kwargs) -> None:
         """Dispatch MESSAGE, a message, to all interested windows, along with any required
         additional information in *ARGS and **KWARGS. MESSAGE is the name of the method to
         be invoked on the relevant window objects; it should be the name of one of the
         abstract procedures below.
+
+        EXCEPTIONS is a list of windows NOT to dispatch MESSAGE to. (This is allows a
+        window to avoid sending a message to itself, causing it to check to see if it
+        needs to perform the action it performed right before it sent the message.) It
+        can contain references to individual windows, and can also contain classes, in
+        which case no windows of those classes will receive the message.
         """
+        assert isinstance(message, str)
+        assert hasattr(cls, message), "ERROR! the MESSAGE passed to BasicWindowMessagingMixIn.dispatch() must be an attribute of that class!"
+        assert callable(getattr(cls, message)), "ERROR! the MESSAGE passed to BasicWindowMessagingMixIn.dispatch() must represent a callable method!"
+        assert isinstance(exception_windows, typing.Iterable)
+
         for wind in BasicWindowMessagingMixIn.instances:
-            meth = getattr(wind, message, None)
-            if meth:
-                meth(*args, **kwargs)
+            if wind not in exception_windows:
+                if not any([(type(t) == type(type)) and (isinstance(wind, t)) for t in exception_windows]):
+                    meth = getattr(wind, message, None)
+                    if meth:
+                        meth(*args, **kwargs)
 
     def _print_warning(self, func_name: str) -> None:
         print(f"WARNING! Class {self.__class__.__name__} inherits method {func_name} from BasicWindowMessagingMixIn!")
@@ -624,22 +657,22 @@ class BasicWindowMessagingMixIn:
 
     def EVENT_filename_changed(self, old_name: typing.Union[str, Path],
                                new_name: typing.Union[str, Path]) -> None:
-        """Notify all relevant windows that a file has changed its name.
+        """Function called when a file is renamed by the program.
         """
         BasicWindowMessagingMixIn._print_warning(self, 'EVENT_filename_changed')
 
     def EVENT_file_deleted(self, which_file: typing.Union[str, Path]) -> None:
-        """Notify all relevant windows that a file has been deleted.
+        """Function called when the program deletes a file.
         """
         BasicWindowMessagingMixIn._print_warning(self, 'EVENT_file_deleted')
 
     def EVENT_file_change_on_disk(self, which_file: typing.Union[str, Path]) -> None:
-        """Notify all relevant windows that a file has changed on disk.
+        """Function called when the program changes a file on disk.
         """
         BasicWindowMessagingMixIn._print_warning(self, 'EVENT_file_change_on_disk')
 
     def EVENT_file_tags_change(self, which_file: typing.Union[str, Path]) -> None:
-        """Notify all relevant windows that a file's tags have changed.
+        """Function called when the tags associated with a database item change.
         """
         BasicWindowMessagingMixIn._print_warning(self, 'EVENT_file_tags_change')
 
@@ -1003,7 +1036,7 @@ def positive_integer_validator_func(value: typing.Any) -> bool:
         assert int(value) > 0
         assert abs(float(value) - int(value)) < 0.00000001
         return True
-    except (ValueError, AssertionError) as errr:
+    except (ValueError, AssertionError) as errrr:
         error_message_box(f"The value {value} must be a positive integer.", errrr)
         return False
 
@@ -1316,13 +1349,30 @@ class DataGetter(ttk.Frame):
 
 
 def get_data_from_user(data_needed: typing.Dict[str, dict],
-                       window_title: typing.Optional[str] = "Parameters") -> typing.Union[bool, typing.Dict[str, typing.Any]]:
-    """Get some information from the user. This is a general routine that assembles a
-    query pane specifying what information is needed and how to present it; the
-    structure of the data is described below. It assembles a general dialog box,
-    shows it to the user, validates it, and then returns the requested data. It also
-    handles user interactions along the way. Returns False if the user cancels the
-    operation.
+                       window_title: typing.Optional[str] = "Parameters",
+                       supers: typing.Optional[typing.Iterable[typing.Type[type]]] = (),
+                       ) -> typing.Union[bool, typing.Dict[str, typing.Any]]:
+    """Get some information, specified by the DATA_NEEDED dictionary (format described
+    below), from the user. This is a general routine that assembles a query pane
+    specifying what information is needed and how to present it; the structure of
+    the data is described below. It assembles a general dialog box, shows it to the
+    user, validates it, and then returns the requested data. It also handles user
+    interactions along the way. Returns False if the user cancels the operation.
+
+    If SUPERS is specified, it must be a list of mix-in classes used to make the
+    data-requesting dialog. This allows the window to be customized by making it
+    possible for, say, BasicWindowMessagingMixIn to intervene in the window's
+    behavior. However, the current underlying structure of the window is not
+    particularly amenable to being mucked about with by mix-in classes. (#FIXME)
+
+    In any case, to add additional superclasses to the dialog window, simply specify
+    them as, say, supers=(BWMImplementationMixIn, AnotherMixIn). In that case,
+    those classes will be added to the base class in the superclass list of the
+    class instantiated to create the dialog window. That list of classes must
+    contain all of the needed implementation code to do what it does (and therefore
+    using BasicWindowMessagingMixIn directly is a bad idea, because it is an
+    abstract class that expects to have some methods overridden. Instead of being
+    used, it should be subclassed by a class that overrides its abstract methods).
 
     Structure of the data_needed dictionary:
         { 'label':
@@ -1344,7 +1394,7 @@ def get_data_from_user(data_needed: typing.Dict[str, dict],
     in the list. Validator functions (see below) are not allowed for list items.
 
     If 'kind' is the Path type, an interface for selecting a file will be presented,
-    giving both a "choose file ..." selection button an an entry widget allowing the
+    giving both a "choose file ..." selection button on an entry widget allowing the
     user to enter a full pathname. Automatic validation is performed (without
     needing to provide an additional validator function) to ensure that the data
     entered is a path to an actually existing regular file (or something that can be
@@ -1383,19 +1433,8 @@ def get_data_from_user(data_needed: typing.Dict[str, dict],
     """
     assert data_needed, "No data requested in request to get_data_from_user()!"
 
-    class DataEntryWindow(tk.Toplevel, BasicWindowMessagingMixIn):
-        def EVENT_file_deleted(self, which_file: typing.Union[str, Path]) -> None:
-            pass        # intentionally ignore this event
-
-        def EVENT_filename_changed(self, old_name: typing.Union[str, Path],
-                               new_name: typing.Union[str, Path]) -> None:
-            pass        # intentionally ignore this event
-
-        def EVENT_file_tags_change(self, which_file: typing.Union[str, Path]) -> None:
-            pass        # intentionally ignore this event
-
-        def EVENT_file_change_on_disk(self, which_file: typing.Union[str, Path]) -> None:
-            pass        # intentionally ignore this event
+    class DataEntryWindow(*([tk.Toplevel] + list(supers))):
+        pass
 
     data_form_window = DataEntryWindow()
     returned_data = None
@@ -1779,12 +1818,16 @@ class GraphicDisplayWindow(tk.Toplevel, BasicWindowMessagingMixIn):
         self.make_view_menu(top_level_menu)
 
     def handle_close(self) -> None:
-        # FIXME: handle other cleanup tasks first. Is there a temporary file we should delete?
+        # FIXME: handle other cleanup tasks first? Is there a temporary file we should delete?
         self.destroy()
 
     # Now, the application-events handling mechanism.
     def EVENT_file_deleted(self, which_file: typing.Union[str, Path]) -> None:
-        pass        # FIXME! check to see if WHICH_FILE is our IMAGE_LOCATION
+        """If the file we're displaying was deleted, destroy the window.
+        """
+        which_file = Path(utils.relative_to(self.parent_window.displayed_database.file_location, Path(which_file))) / Path(which_file).name
+        if which_file == self.image_location:
+            self.handle_close()
 
     def EVENT_filename_changed(self, old_name: typing.Union[str, Path],
                                new_name: typing.Union[str, Path]) -> None:
@@ -1794,7 +1837,11 @@ class GraphicDisplayWindow(tk.Toplevel, BasicWindowMessagingMixIn):
         pass        # intentionally ignore this event
 
     def EVENT_file_change_on_disk(self, which_file: typing.Union[str, Path]) -> None:
-        pass        # FIXME! check to see if WHICH_FILE is our IMAGE_LOCATION and reload if so.
+        """If the file we're displaying changed on disk, reload it.
+        """
+        which_file = Path(utils.relative_to(self.parent_window.displayed_database.file_location, Path(which_file))) / Path(which_file).name
+        if which_file == self.image_location:
+            self.set_image_from_file(image_location=self.image_location)
 
 
 def get_video_thumbnail(which_video: typing.Union[str, Path],
@@ -2038,18 +2085,25 @@ def get_video_trim_size(parent_window: typing.Union[typing.Type[tk.Tk], typing.T
             pass
 
         # and handlers for the BasicWindowMessagingMixIn
-        def EVENT_file_deleted(self, which_file: typing.Union[str, Path]) -> None:
-            pass  # FIXME! check to see if WHICH_FILE is our VIDEO_LOCATION
+        def EVENT_file_deleted(self, *args, **kwargs) -> None:
+            """Just being perfectly clear: inheritance is intentional here.
+            """
+            return BasicWindowMessagingMixIn.EVENT_file_deleted(self, *args, **kwargs)
 
-        def EVENT_filename_changed(self, old_name: typing.Union[str, Path],
-                                   new_name: typing.Union[str, Path]) -> None:
-            pass  # FIXME! check to see if OLD_NAME is our VIDEO_LOCATION
+        def EVENT_filename_changed(self, *args, **kwargs) -> None:
+            """Just being perfectly clear: inheritance is intentional here.
+            """
+            return BasicWindowMessagingMixIn.EVENT_filename_changed(self, *args, **kwargs)
 
-        def EVENT_file_tags_change(self, which_file: typing.Union[str, Path]) -> None:
-            pass  # intentionally ignore this event
+        def EVENT_file_tags_change(self, *args, **kwargs) -> None:
+            """Just being perfectly clear: inheritance is intentional here.
+            """
+            return BasicWindowMessagingMixIn.EVENTfile_tags_change(self, *args, **kwargs)
 
-        def EVENT_file_change_on_disk(self, which_file: typing.Union[str, Path]) -> None:
-            pass  # FIXME! check to see if WHICH_FILE is our VIDEO_LOCATION and reload if so.
+        def EVENT_file_change_on_disk(self, *args, **kwargs) -> None:
+            """Just being perfectly clear: inheritance is intentional here.
+            """
+            return BasicWindowMessagingMixIn.EVENT_file_change_on_disk(self, *args, **kwargs)
 
     box = TrimVideoSelectionWindow(parent=parent_window, video_location=video_location, title=f"Set trim size for {video_location.name}")
     box.lift()
@@ -2204,7 +2258,7 @@ class DatabaseInfoWindow(tk.Toplevel):
 
     def EVENT_filename_changed(self, old_name: typing.Union[str, Path],
                                new_name: typing.Union[str, Path]) -> None:
-        pass  # intetionally ignore this event
+        pass  # intentionally ignore this event
 
     def EVENT_file_tags_change(self, which_file: typing.Union[str, Path]) -> None:
         pass  # FIXME! check to see if we need to update info
