@@ -342,7 +342,7 @@ def path_of(what: str) -> typing.Union[str, None]:
 
 
 def relative_to(from_where: Path,
-                to_where: Path) -> str:
+                to_where: Path) -> Path:
     """Describe the path leading from the file or directory FROM_WHERE to the file or
     directory TO_WHERE, even if FROM_WHERE is not an ancestor of TO_WHERE.
 
@@ -364,7 +364,18 @@ def relative_to(from_where: Path,
     if to_where.is_file():
         to_where = to_where.parent
 
-    return os.path.relpath(to_where, from_where)
+    return Path(os.path.relpath(to_where, from_where))
+
+
+def relative_to_with_name(from_where: Path,
+                          to_where: Path) -> Path:
+    """Same as relative_to() above, but returns a Path with a terminal filename, not
+    just the relative directory structure.
+    """
+    assert isinstance(from_where, Path)
+    assert isinstance(to_where, Path)
+
+    return Path(relative_to(from_where, to_where)) / to_where.name
 
 
 class PrefsTracker(collections.abc.MutableMapping):

@@ -115,7 +115,7 @@ class FlexibleTreeview(ttk.Treeview):
         where the second parameter is a bool that is passed to the REVERSE parameter
         of the underlying list's .sort() method.
         """
-        if len(self['columns']) < 1:                # If there are no columns, there no data loaded: no point sorting.
+        if len(self['columns']) < 1:                # No columns? There's no data loaded, & no point sorting.
             return
         if new_sort:                                # If a new sort is specified, use it (and make it the default)
             assert isinstance(new_sort, tuple)
@@ -298,56 +298,104 @@ class FileInfoWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         self.title(f"Details: {which_file.name}")
         self.make_widgets()
 
-    def make_widgets(self) -> None:
-        content = ttk.Frame(self, padding=5)
+    def update_displayed_info(self) -> None:
         file_info = self.which_database[self.which_file]
 
-        ttk.Label(content, text="Full path: ").grid(row=0, column=0, sticky=tk.E)           # FIXME! what if name changes?
-        ttk.Label(content, text=str(self.which_file.resolve().parent)).grid(row=0, column=1, sticky=tk.W, columnspan=3)
-        ttk.Label(content, text="Originally cached: ").grid(row=1, column=0, sticky=tk.E)
-        ttk.Label(content, text=utils.time_str_from_timestamp(file_info['file_metadata']['cache_time'])).grid(row=1, column=1, sticky=tk.W, columnspan=3)
-        ttk.Label(content, text="Cached info updated: ").grid(row=2, column=0, sticky=tk.E)
-        ttk.Label(content, text=utils.time_str_from_timestamp(file_info['original_mdate'])).grid(row=2, column=1, sticky=tk.W, columnspan=3)
-        ttk.Label(content, text="Last file modification: ").grid(row=3, column=0, sticky=tk.E)
-        ttk.Label(content, text=utils.time_str_from_timestamp(file_info['file_metadata']['st_mtime'])).grid(row=3, column=1, sticky=tk.W, columnspan=3)
-        ttk.Label(content, text="File size: ").grid(row=4, column=0, sticky=tk.E)
-        ttk.Label(content, text=str(file_info['file_metadata']['st_size'])).grid(row=4, column=1, sticky=tk.W, columnspan=3)
+        self.full_path_label._setval(self.which_file.resolve().parent)
+        self.originally_cached_label._setval(utils.time_str_from_timestamp(file_info['file_metadata']['cache_time']))
+        self.cached_info_updated_label._setval(utils.time_str_from_timestamp(file_info['original_mdate']))
+        self.last_modification_label._setval(utils.time_str_from_timestamp(file_info['file_metadata']['st_mtime']))
+        self.file_size_label._setval(f"{file_info['file_metadata']['st_size']} bytes")
+        self.media_playtime_label._setval(file_info['movie_metadata']['length'])
 
-        ttk.Label(content, text="Media playtime: ").grid(row=10, column=0, sticky=tk.E)
-        ttk.Label(content, text=file_info['movie_metadata']['length']).grid(row=10, column=1, sticky=tk.W, columnspan=3)
-        ttk.Label(content, text="Media bitrate: ").grid(row=11, column=0, sticky=tk.E)
-        ttk.Label(content, text=file_info['movie_metadata']['bitrate']).grid(row=11, column=1, sticky=tk.W, columnspan=3)
-        ttk.Label(content, text="Total number of streams: ").grid(row=12, column=0, sticky=tk.E)
-        ttk.Label(content, text=str(len(file_info['movie_metadata']['all_streams']))).grid(row=12, column=1, sticky=tk.W, columnspan=3)
-        ttk.Label(content, text="Number of audio streams: ").grid(row=13, column=0, sticky=tk.E)
-        ttk.Label(content, text=str(file_info['movie_metadata']['audio stream count'])).grid(row=13, column=1, sticky=tk.W, columnspan=3)
-        ttk.Label(content, text="Audio sample rate: ").grid(row=14, column=0, sticky=tk.E)
-        ttk.Label(content, text=str(file_info['movie_metadata']['audio sample rate'])).grid(row=14, column=1, sticky=tk.W, columnspan=3)
-        ttk.Label(content, text="Audio channels: ").grid(row=15, column=0, sticky=tk.E)
-        ttk.Label(content, text=str(file_info['movie_metadata']['audio channels'])).grid(row=15, column=1, sticky=tk.W, columnspan=3)
-        ttk.Label(content, text="Number of video streams: ").grid(row=16, column=0, sticky=tk.E)
-        ttk.Label(content, text=str(file_info['movie_metadata']['video stream count'])).grid(row=16, column=1, sticky=tk.W, columnspan=3)
-        ttk.Label(content, text="Video dimensions: ").grid(row=17, column=0, sticky=tk.E)
-        ttk.Label(content, text=f"{file_info['movie_metadata']['frame width']} x {file_info['movie_metadata']['frame height']}").grid(row=17, column=1, sticky=tk.W, columnspan=3)
+        self.media_bitrate_label._setval(file_info['movie_metadata']['bitrate'])
+        self.total_num_streams._setval(len(file_info['movie_metadata']['all_streams']))
+        self.num_audio_streams._setval(file_info['movie_metadata']['audio stream count'])
+        self.audio_sample_rate_label._setval(file_info['movie_metadata']['audio sample rate'])
+        self.audio_channels_label._setval(file_info['movie_metadata']['audio channels'])
+        self.num_video_streams_label._setval(file_info['movie_metadata']['video stream count'])
+        self.vid_dimensions_label._setval(f"{file_info['movie_metadata']['frame width']} x {file_info['movie_metadata']['frame height']}")
 
-        ttk.Label(content, text="Recompressed: ").grid(row=20, column=0, sticky=tk.E)
-        ttk.Label(content, text=str(file_info['recompressed'] if 'recompressed' in file_info else str(False))).grid(row=20, column=1, sticky=tk.W, columnspan=3)
-        ttk.Label(content, text="Incrementally tagged: ").grid(row=21, column=0, sticky=tk.E)
+        self.recompressed_label._setval(file_info['recompressed'] if 'recompressed' in file_info else False)
         inc_tagged_str = str(file_info['incrementally_tagged'] if 'incrementally_tagged' in file_info['movie_metadata'] else False)
         if ('incremental_temp_skip' in file_info) and (file_info['incremental_temp_skip']):
             inc_tagged_str += " (skipped during this tagging pass)"
-        ttk.Label(content, text=inc_tagged_str).grid(row=21, column=1, sticky=tk.W, columnspan=3)
+        self.incremental_tag_label._setval(inc_tagged_str)
+
+        self.tags_pane.set_tags(self.which_database[self.which_file]['tags'])
+        self.params_pane.set_params(self.which_database[self.which_file]['next_processing'])
+
+    def make_widgets(self) -> None:
+        content = ttk.Frame(self, padding=5)
+
+        ttk.Label(content, text="Full path: ").grid(row=0, column=0, sticky=tk.E)           # FIXME! what if name changes?
+        self.full_path_label = gu.WrappedLabel(content)
+        self.full_path_label.grid(row=0, column=1, sticky=tk.W, columnspan=3)
+
+        ttk.Label(content, text="Originally cached: ").grid(row=1, column=0, sticky=tk.E)
+        self.originally_cached_label = gu.WrappedLabel(content)
+        self.originally_cached_label.grid(row=1, column=1, sticky=tk.W, columnspan=3)
+
+        ttk.Label(content, text="Cached info updated: ").grid(row=2, column=0, sticky=tk.E)
+        self.cached_info_updated_label = gu.WrappedLabel(content)
+        self.cached_info_updated_label.grid(row=2, column=1, sticky=tk.W, columnspan=3)
+
+        ttk.Label(content, text="Last file modification: ").grid(row=3, column=0, sticky=tk.E)
+        self.last_modification_label = gu.WrappedLabel(content)
+        self.last_modification_label.grid(row=3, column=1, sticky=tk.W, columnspan=3)
+
+        ttk.Label(content, text="File size: ").grid(row=4, column=0, sticky=tk.E)
+        self.file_size_label = gu.WrappedLabel(content)
+        self.file_size_label.grid(row=4, column=1, sticky=tk.W, columnspan=3)
+
+        ttk.Label(content, text="Media playtime: ").grid(row=10, column=0, sticky=tk.E)
+        self.media_playtime_label = gu.WrappedLabel(content)
+        self.media_playtime_label.grid(row=10, column=1, sticky=tk.W, columnspan=3)
+
+        ttk.Label(content, text="Media bitrate: ").grid(row=11, column=0, sticky=tk.E)
+        self.media_bitrate_label = gu.WrappedLabel(content)
+        self.media_bitrate_label.grid(row=11, column=1, sticky=tk.W, columnspan=3)
+
+        ttk.Label(content, text="Total number of streams: ").grid(row=12, column=0, sticky=tk.E)
+        self.total_num_streams = gu.WrappedLabel(content)
+        self.total_num_streams.grid(row=12, column=1, sticky=tk.W, columnspan=3)
+
+        ttk.Label(content, text="Number of audio streams: ").grid(row=13, column=0, sticky=tk.E)
+        self.num_audio_streams = gu.WrappedLabel(content)
+        self.num_audio_streams.grid(row=13, column=1, sticky=tk.W, columnspan=3)
+
+        ttk.Label(content, text="Audio sample rate: ").grid(row=14, column=0, sticky=tk.E)
+        self.audio_sample_rate_label = gu.WrappedLabel(content)
+        self.audio_sample_rate_label.grid(row=14, column=1, sticky=tk.W, columnspan=3)
+
+        ttk.Label(content, text="Audio channels: ").grid(row=15, column=0, sticky=tk.E)
+        self.audio_channels_label = gu.WrappedLabel(content)
+        self.audio_channels_label.grid(row=15, column=1, sticky=tk.W, columnspan=3)
+
+        ttk.Label(content, text="Number of video streams: ").grid(row=16, column=0, sticky=tk.E)
+        self.num_video_streams_label = gu.WrappedLabel(content)
+        self.num_video_streams_label.grid(row=16, column=1, sticky=tk.W, columnspan=3)
+
+        ttk.Label(content, text="Video dimensions: ").grid(row=17, column=0, sticky=tk.E)
+        self.vid_dimensions_label = gu.WrappedLabel(content)
+        self.vid_dimensions_label.grid(row=17, column=1, sticky=tk.W, columnspan=3)
+
+        ttk.Label(content, text="Recompressed: ").grid(row=20, column=0, sticky=tk.E)
+        self.recompressed_label = gu.WrappedLabel(content)
+        self.recompressed_label.grid(row=20, column=1, sticky=tk.W, columnspan=3)
+
+        ttk.Label(content, text="Incrementally tagged: ").grid(row=21, column=0, sticky=tk.E)
+        self.incremental_tag_label = gu.WrappedLabel(content)
+        self.incremental_tag_label.grid(row=21, column=1, sticky=tk.W, columnspan=3)
 
         ttk.Label(content, text="Tags: ").grid(row=30, column=0, sticky=(tk.E + tk.N))
         self.tags_pane = gu.FileTaggerPane(content, suppress_label=True)
         self.tags_pane.grid(row=30, column=1, columnspan=3, sticky=(tk.E + tk.W))
-        self.tags_pane.set_tags(self.which_database[self.which_file]['tags'])
 
         self.which_database._ensure_next_processing(self.which_file)
         ttk.Label(content, text="Parameters:").grid(row=40, column=0, sticky=(tk.E + tk.N))
         self.params_pane = gu.ProcessingParameterPane(content, suppress_label=True)
         self.params_pane.grid(row=40, column=1, columnspan=3, sticky=(tk.E + tk.W))
-        self.params_pane.set_params(self.which_database[self.which_file]['next_processing'])
 
         buttons_pane = ttk.Frame(content)
         ttk.Button(buttons_pane, text="OK", command=self.handle_OK).pack(side=tk.RIGHT, expand=tk.NO)
@@ -357,6 +405,8 @@ class FileInfoWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         content.columnconfigure(0, weight=1)
         content.grid(row=0, column=0, sticky=(tk.W, tk.N, tk.E, tk.S))
         self.columnconfigure(1, weight=1)
+
+        self.update_displayed_info()
 
     def close_window(self) -> None:
         """Handles the window-destroying moment. Does not extract and update data. Does not
@@ -394,28 +444,40 @@ class FileInfoWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         self.close_window()
 
     # And now, app event protocol handlers for the BasicWindowMessagingMixIn class.
-    def EVENT_file_deleted(self, which_file: typing.Union[str, Path]) -> None:
-        which_file = Path(utils.relative_to(self.parent_window.displayed_database.file_location, Path(which_file))) / Path(which_file).name
+    def EVENT_file_deleted(self, which_file: Path) -> None:
+        """If the file whose window we're looking at disappears, close the info window.
+        """
+        assert isinstance(which_file, Path)
+
+        which_file = utils.relative_to_with_name(self.parent_window.displayed_database.file_location, which_file)
         if which_file == self.which_file:
             self.close_window()
 
     def EVENT_filename_changed(self, old_name: typing.Union[str, Path],
-                               new_name: typing.Union[str, Path]) -> None:
-        old_name = Path(utils.relative_to(self.parent_window.displayed_database.file_location, Path(old_name))) / Path(old_name).name
-        if old_name == self.which_file:
-            new_name = Path(utils.relative_to(self.parent_window.displayed_database.file_location, Path(new_name))) / Path(new_name).name
-            self.which_file = new_name
-            # FIXME! visual update! this requires refactoring, though.
+                               new_name: Path) -> None:
+        assert isinstance(old_name, Path)
+        assert isinstance(new_name, Path)
 
-    def EVENT_file_tags_change(self, which_file: typing.Union[str, Path]) -> None:
-        which_file = Path(utils.relative_to(self.parent_window.displayed_database.file_location, Path(which_file))) / Path(which_file).name
+        old_name = utils.relative_to_with_name(self.parent_window.displayed_database.file_location, old_name)
+        new_name = utils.relative_to_with_name(self.parent_window.displayed_database.file_location, new_name)
+
+        if old_name == self.which_file:
+            self.which_file = new_name
+            self.update_displayed_info()
+
+    def EVENT_file_tags_change(self, which_file: Path) -> None:
+        assert isinstance(which_file, Path)
+
+        which_file = utils.relative_to_with_name(self.parent_window.displayed_database.file_location, which_file)
         if which_file == self.which_file:
-            pass        # FIXME! check to see if displayed tags need to be updated!
+            self.update_displayed_info()
 
     def EVENT_file_change_on_disk(self, which_file: typing.Union[str, Path]) -> None:
-        which_file = Path(utils.relative_to(self.parent_window.displayed_database.file_location, Path(which_file))) / Path(which_file).name
+        assert isinstance(which_file, Path)
+
+        which_file = utils.relative_to_with_name(self.parent_window.displayed_database.file_location, which_file)
         if which_file == self.which_file:
-            pass        # update displayed information! This requires refactoring, though.
+            self.update_displayed_info()
 
 
 class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
@@ -594,7 +656,7 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         if new_name:
             try:
                 if len(self.files_to_tag) > 0:
-                    new_name = Path(utils.relative_to(self.master.displayed_database.file_location, new_name)) / new_name.name
+                    new_name = utils.relative_to_with_name(self.master.displayed_database.file_location, new_name)
                     if self.files_to_tag[0] == self.current_file:
                         self.files_to_tag[0] = new_name
                 else:
@@ -636,7 +698,7 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
     def wrap_up(self) -> None:
         """Do any finalization that needs to happen, then destroy the window.
         """
-        self.parent_window.rebuild_list()
+        self.parent_window.rebuild_list()           # FIXME! Eventually, we want to avoid having to do this.
         self.parent_window.subwindows['incremental tag'] = None
         self.destroy()
 
@@ -738,12 +800,15 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
             self.parent_window.video_list.scroller.the_list.see(self.current_file)
 
     # Now, the app event handlers that BasicWindowMessagingMixIn requires.
-    def EVENT_file_deleted(self, which_file: typing.Union[str, Path]) -> None:
+    def EVENT_file_deleted(self, which_file: Path) -> None:
         """Handle the 'file deleted' event by checking to see if it's on any of our lists
         and, if so, removing it. Also checks to see if it's the file we're currently
         tagging, and, if so, moves on to the next file waiting to be tagged.
         """
-        which_file = Path(utils.relative_to(self.parent_window.displayed_database.file_location, Path(which_file))) / Path(which_file).name
+        assert isinstance(which_file, Path)
+
+        which_file = utils.relative_to_with_name(self.parent_window.displayed_database.file_location, which_file)
+
         if which_file in self.files_to_skip:
             self.files_to_skip.remove(which_file)
         if which_file in self.files_to_tag:
@@ -752,13 +817,17 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
             self.display_next_file()
         self.update_status_labels()
 
-    def EVENT_filename_changed(self, old_name: typing.Union[str, Path],
-                               new_name: typing.Union[str, Path]) -> None:
+    def EVENT_filename_changed(self, old_name: Path,
+                               new_name: Path) -> None:
         """Handle the 'file renaming' event bY checking to see if (a) the file renamed
         is in our to-tag to to-skip lists, and (b) checking to see if it's the file
         we're currently tagging.
         """
-        new_name = Path(utils.relative_to(self.parent_window.displayed_database.file_location, Path(new_name))) / Path(new_name).name
+        assert isinstance(old_name, Path)
+        assert isinstance(new_name, Path)
+        old_name = utils.relative_to_with_name(self.parent_window.displayed_database.file_location, old_name)
+        new_name = utils.relative_to_with_name(self.parent_window.displayed_database.file_location, new_name)
+
         if old_name in self.files_to_skip:
             self.files_to_skip[self.files_to_skip.index(old_name)] = new_name
         if old_name in self.files_to_tag:
@@ -767,10 +836,10 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
             self.current_file = new_name
         self.update_status_labels()
 
-    def EVENT_file_tags_change(self, which_file: typing.Union[str, Path]) -> None:
-        pass        # FIXME! check to see if WHICH_FILE is the file we're currently tagging
+    def EVENT_file_tags_change(self, which_file: Path) -> None:
+        assert isinstance(which_file, Path)     # FIXME! check to see if WHICH_FILE is the file we're currently tagging
 
-    def EVENT_file_change_on_disk(self, which_file: typing.Union[str, Path]) -> None:
+    def EVENT_file_change_on_disk(self, which_file: Path) -> None:
         """Handle the "file has changed on disk" notification to see whether the file in
         question is the file we're currently examining. If so, and if the prefs say we
         autoplay during tagging, then we restart the movie in question.
@@ -779,7 +848,9 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         manually, we should be tracking whether the "view file" button has been hit
         since we changed which file we're tagging.
         """
-        which_file = Path(utils.relative_to(self.parent_window.displayed_database.file_location, Path(which_file))) / Path(which_file).name
+        assert isinstance(which_file, Path)
+        which_file = utils.relative_to_with_name(self.parent_window.displayed_database.file_location, which_file)
+
         if (which_file == self.current_file) and (self.current_file.exists()):
             if pref('auto-play-when-tagging'):
                 gu.view_media([self.current_file])
@@ -834,7 +905,7 @@ class TagsTreeView(FlexibleTreeview):
         for t in self.selection():
             gu.rename_tag(database=self.master.master.database_to_display, main_window=self._root(),
                           tags_window=self.master.master, tag_to_rename=t)
-            gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_tags_change', which_file=t)
+            gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_tags_change', which_file=Path(t))
 
     def do_delete_tag(self) -> None:
         """Delete the currently selected tag from the database.
@@ -939,23 +1010,35 @@ class TagsInDatabaseWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         self.tags_list.do_delete_tag()
 
     # And now the handlers for app events required by BasicWindowMessagingMixIn
-    def EVENT_file_deleted(self, which_file: typing.Union[str, Path]) -> None:
-        pass        # intentionally ignore this event.
+    def EVENT_file_deleted(self, which_file: Path) -> None:
+        assert isinstance(which_file, Path)         # intentionally ignore this event.
 
-    def EVENT_filename_changed(self, old_name: typing.Union[str, Path],
-                               new_name: typing.Union[str, Path]) -> None:
-        pass        # intentionally ignore this event.
+    def EVENT_filename_changed(self, old_name: Path,
+                               new_name: Path) -> None:
+        assert isinstance(old_name, Path)
+        assert isinstance(new_name, Path)            # intentionally ignore this event.
 
-    def EVENT_file_tags_change(self, which_file: typing.Union[str, Path]) -> None:
-        pass        # intentionally ignore this event.
+    def EVENT_file_tags_change(self, which_file: Path) -> None:
+        assert isinstance(which_file, Path)         # intentionally ignore this event.
 
-    def EVENT_file_change_on_disk(self, which_file: typing.Union[str, Path]) -> None:
-        pass        # intentionally ignore this event
+    def EVENT_file_change_on_disk(self, which_file: Path) -> None:
+        assert isinstance(which_file, Path)         # intentionally ignore this event
 
 
 class MainTreeview(FlexibleTreeview):
     """A FlexibleTreeview customized to be the main display of the video list.
     """
+    @gu.status_bar_announce_bracket('Sorting data ...')
+    def re_sort_list(self, new_sort: typing.Optional[typing.Tuple[str, bool]] = None) -> None:
+        """Override this method to wrap it in statusbar update calls, since sorting a
+        large database can take a while.
+        """
+        FlexibleTreeview.re_sort_list(self, new_sort)
+
+    @gu.status_bar_announce_bracket('Sorting data ...')
+    def sort_by_column(self, col: str, reverse: bool = False) -> None:
+        FlexibleTreeview.sort_by_column(self, col=col, reverse=reverse)
+
     def delete_video(self, which_file: Path,
                      suppress_write: bool = True) -> None:
         """Delete the entry with NODE_ID as its ID from the database, permanently
@@ -1630,6 +1713,19 @@ class VideoScroller(ttk.Frame):
         self.the_list.delete(str(which_file))
 
     def rebuild_list(self) -> None:
+        """There are two similarly-named methods, rebuild_lit() and _rebuild_list().
+        Code that just wants the list rebuilt should call no-underscore rebuild_list().
+        It (and similarly named methods throughout the class hierarchy) route the call
+        up through the Tkinter object hierarchy to a method on the MainWindow class
+        that sets the status of the main window's status bar before calling back to
+        _rebuild_list(), which rebuilds the list.
+
+        On large databases, rebuilding the list can take a while, so it's important that
+        the user have a visual indication of why the application isn't responding.
+        """
+        self._root().rebuild_list()
+
+    def _rebuild_list(self) -> None:
         """Rebuild the list, based on the contents of the root window's displayed_database
         MetadataStore.
 
@@ -1677,7 +1773,7 @@ class VideoList(ttk.Frame):
     def do_view_media(self) -> None:
         """Route a request to view the selected media to the embedded scroller.
         """
-        self.scroller.view_media()
+        self.scroller.view_media(None)
 
     def re_sort_list(self, new_sort=None) -> None:
         """Method that re-sorts the VideoList.
@@ -1697,7 +1793,7 @@ class VideoList(ttk.Frame):
     def rebuild_list(self) -> None:
         """Rebuild the list. Just delegates to the specific widget's function.
         """
-        self.scroller.rebuild_list()
+        self._root().rebuild_list()
 
     def do_delete(self):
         """Pass this on to the embedded widget that handles it.
@@ -1751,6 +1847,26 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         if then_set_default:
             self.set_default_window_status(immediate=False)
 
+    # And now the handlers for app events required by BasicWindowMessagingMixIn
+    def EVENT_file_deleted(self, which_file: typing.Union[str, Path]) -> None:
+        """Remove the deleted file from the file list.
+        """
+        self.video_list.scroller.delete_list_item(str(which_file))
+
+    def EVENT_filename_changed(self, old_name: typing.Union[str, Path],
+                               new_name: typing.Union[str, Path]) -> None:
+        pass  # FIXME! update main window list
+
+    def EVENT_file_tags_change(self, which_file: typing.Union[str, Path]) -> None:
+        """Rebuild the entry list for WHICH_FILE.
+        """
+        self.video_list.scroller.rebuild_single_list_item(which_file, self.displayed_database)
+
+    def EVENT_file_change_on_disk(self, which_file: typing.Union[str, Path]) -> None:
+        """Rebuild the entry list for WHICH_FILE.
+        """
+        self.video_list.scroller.rebuild_single_list_item(which_file, self.displayed_database)
+
     def set_default_window_status(self, immediate=True):
         """Convenience function to set the window's status bar to its default text.
         """
@@ -1792,7 +1908,9 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         function to make this visible from the level of the main application window:
         it delegates to the lower-level underlying list object.
         """
-        self.video_list.rebuild_list()
+        self.set_window_status("Rebuilding media list ...", immediate=True, then_set_default=False)
+        self.video_list.scroller._rebuild_list()
+        self.set_default_window_status(immediate=True)
 
     def set_title(self) -> None:
         """Set the window title based on document title and whether the current data needs
@@ -2675,8 +2793,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
                             continue
                     new_file_path = Path(new_file)
                 new_file_path = shutil.move(src=current_file, dst=new_file_path)        # Move the file, get its new Path.
-                new_file_rel_loc = Path(
-                    utils.relative_to(from_where=self.displayed_database.file_location, to_where=new_file_path))
+                new_file_rel_loc = utils.relative_to(from_where=self.displayed_database.file_location, to_where=new_file_path)
                 new_file_path = new_file_rel_loc / new_file_path.name
                 moved_files.append(new_file_path)
                 self.displayed_database.add_file_to_database(new_file_path)
@@ -2874,26 +2991,6 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
             debugging_menu.add_separator()
             debugging_menu.add_command(label="Current test harness", command=self.do_current_debugging_command)
             top_level_menu.add_cascade(label="Debugging", menu=debugging_menu)
-
-    # And now the handlers for app events required by BasicWindowMessagingMixIn
-    def EVENT_file_deleted(self, which_file: typing.Union[str, Path]) -> None:
-        """Remove the deleted file from the file list.
-        """
-        self.video_list.scroller.delete_list_item(str(which_file))
-
-    def EVENT_filename_changed(self, old_name: typing.Union[str, Path],
-                               new_name: typing.Union[str, Path]) -> None:
-        pass        # FIXME! update main window list
-
-    def EVENT_file_tags_change(self, which_file: typing.Union[str, Path]) -> None:
-        """Rebuild the entry list for WHICH_FILE.
-        """
-        self.video_list.scroller.rebuild_single_list_item(which_file, self.displayed_database)
-
-    def EVENT_file_change_on_disk(self, which_file: typing.Union[str, Path]) -> None:
-        """Rebuild the entry list for WHICH_FILE.
-        """
-        self.video_list.scroller.rebuild_single_list_item(which_file, self.displayed_database)
 
 
 def setup(database_to_display: typing.Optional[Path] = None) -> MainWindow:

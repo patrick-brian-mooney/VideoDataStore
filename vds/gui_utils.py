@@ -94,6 +94,28 @@ def not_under_windows(message: str = 'It is not possible to do that under Micros
     return windoze if utils.running_under_windows() else non_windoze
 
 
+def status_bar_announce_bracket(message: str) -> typing.Callable:
+    """A utility decorator that modifies FUNC so that, when called, it immediately puts
+    MESSAGE in the main window's status bar, then calls the original FUNC, then
+    immediately sets the main window's status bar to the default when FUNC has
+    finished running.
+
+    Only works on methods of objects: requires a SELF instance (any widget) to call
+    Tkinter methods on.
+
+    The only status bar it can set is the status bar on the main application window.
+    """
+    def returner(func: typing.Callable) -> typing.Callable:
+        def wrapper(self, *args, **kwargs) -> typing.Any:
+            self._root().set_window_status(message, immediate=True, then_set_default=False)
+            try:
+                return func(self, *args, **kwargs)
+            finally:
+                self._root().set_default_window_status(immediate=True)
+        return wrapper
+    return returner
+
+
 # small and medium utility functions next
 def error_message_box(explanatory_text: str, system_error: typing.Optional[Exception] = None) -> None:
     """Show an error message box, reporting the system error as well.
@@ -304,7 +326,7 @@ def rename_video(old_name: Path,
                                             initialdir=old_name.resolve().parent, parent=parent_window)
     if new_name:
         which_database.rename_file(Path(old_name), Path(new_name))
-        BasicWindowMessagingMixIn.dispatch('EVENT_filename_changed', old_name=old_name, new_name=new_name,
+        BasicWindowMessagingMixIn.dispatch('EVENT_filename_changed', old_name=old_name, new_name=Path(new_name),
                                            exception_windows=(parent_window,))
         return Path(new_name)
     else:
@@ -327,7 +349,7 @@ def schedule_video_resize(which_database: 'MetadataStore',
                     'kind': int,
                     'validator': positive_integer_validator_func,
                     'initial': which_database[which_file]['movie_metadata']['frame width']
-                }}, window_title=f"New video dimensions for {utils.relative_to(which_database.file_location, which_file)}")
+                }}, window_title=f"New video dimensions for {utils.relative_to_with_name(which_database.file_location, which_file)}")
     if data:
         which_database.schedule_video_resize(which_file, new_height=data['height'], new_width=data['width'], suppress_write=True)
 
@@ -342,7 +364,7 @@ def schedule_audio_downsampling(which_database: 'MetadataStore',
                                                 'validator': acceptable_audio_bitrate_validator_func,
                                                 'initial': which_database[which_file]['movie_metadata']['audio sample rate']}
                                            },
-                              window_title=f'New audio bitrate for {utils.relative_to(which_database.file_location, which_file)}')
+                              window_title=f'New audio bitrate for {utils.relative_to_with_name(which_database.file_location, which_file)}')
     if data:
         which_database.schedule_audio_downsampling(which_file, bitrate=data['bitrate'], suppress_write=suppress_write)
 
@@ -661,17 +683,17 @@ class BasicWindowMessagingMixIn:
         """
         BasicWindowMessagingMixIn._print_warning(self, 'EVENT_filename_changed')
 
-    def EVENT_file_deleted(self, which_file: typing.Union[str, Path]) -> None:
+    def EVENT_file_deleted(self, which_file: Path) -> None:
         """Function called when the program deletes a file.
         """
         BasicWindowMessagingMixIn._print_warning(self, 'EVENT_file_deleted')
 
-    def EVENT_file_change_on_disk(self, which_file: typing.Union[str, Path]) -> None:
+    def EVENT_file_change_on_disk(self, which_file: Path) -> None:
         """Function called when the program changes a file on disk.
         """
         BasicWindowMessagingMixIn._print_warning(self, 'EVENT_file_change_on_disk')
 
-    def EVENT_file_tags_change(self, which_file: typing.Union[str, Path]) -> None:
+    def EVENT_file_tags_change(self, which_file: Path) -> None:
         """Function called when the tags associated with a database item change.
         """
         BasicWindowMessagingMixIn._print_warning(self, 'EVENT_file_tags_change')
@@ -736,7 +758,7 @@ class WrappedEntry(ttk.Entry):
         """
         return self.get()
 
-    def _setval(self, text: typing.Any):
+    def _setval(self, text: typing.Any) -> None:
         """Set the current text displayed in SELF to be the stringified version of TEXT,
         replacing any text that's already in the widget.
         """
@@ -759,6 +781,13 @@ class WrappedText(tk.Text):
         """
         return self.get("1.0", tk.END)
 
+    def _setval(self, text: typing.Any) -> None:
+        """Set the current text displayed in SELF to be the stringified version of TEXT,
+        replacing any text that's already in the widget.
+        """
+        self.delete(0, tk.END)
+        self.insert(0, str(text))
+
 
 class WrappedLabel(ttk.Label):
     """Just a wrapper for a Label widget that presents a consistent interface for use
@@ -771,6 +800,12 @@ class WrappedLabel(ttk.Label):
         something else, and at least one doesn't have a .get() method at all.
         """
         return self.cget('text')
+
+    def _setval(self, text: typing.Any) -> None:
+        """Set the current text displayed in SELF to be the stringified version of TEXT,
+        replacing any text that's already in the widget.
+        """
+        self.config(text=text if isinstance(text, str) else str(text))
 
 
 class WrappedCombobox(ttk.Combobox):
@@ -1825,7 +1860,9 @@ class GraphicDisplayWindow(tk.Toplevel, BasicWindowMessagingMixIn):
     def EVENT_file_deleted(self, which_file: typing.Union[str, Path]) -> None:
         """If the file we're displaying was deleted, destroy the window.
         """
-        which_file = Path(utils.relative_to(self.parent_window.displayed_database.file_location, Path(which_file))) / Path(which_file).name
+        assert isinstance(which_file, Path)
+
+        which_file = utils.relative_to_with_name(self.parent_window.displayed_database.file_location, which_file)
         if which_file == self.image_location:
             self.handle_close()
 
@@ -1839,7 +1876,9 @@ class GraphicDisplayWindow(tk.Toplevel, BasicWindowMessagingMixIn):
     def EVENT_file_change_on_disk(self, which_file: typing.Union[str, Path]) -> None:
         """If the file we're displaying changed on disk, reload it.
         """
-        which_file = Path(utils.relative_to(self.parent_window.displayed_database.file_location, Path(which_file))) / Path(which_file).name
+        assert isinstance(which_file, Path)
+
+        which_file = utils.relative_to_with_name(self.parent_window.displayed_database.file_location, which_file)
         if which_file == self.image_location:
             self.set_image_from_file(image_location=self.image_location)
 
