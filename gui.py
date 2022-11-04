@@ -2150,7 +2150,8 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
             self.rebuild_list()
             self.wm_geometry(old_size)
             self.untarnish()
-            self.set_window_status(f'File opened. {len(self.displayed_database)} media files in this database.', immediate=True, then_set_default=True)
+            self.set_window_status(f'File opened. {len(self.displayed_database)} media files in this database.',
+                                   immediate=True, then_set_default=True)
             self.set_title()
         except (BaseException,) as errrr:
             self.set_window_status('Unable to open file.', True, True)
@@ -2285,9 +2286,9 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
             self.set_window_status_to_canceled(immediate=True, then_set_default=True)
             return
         self.set_window_status('Marking all files as incrementally tagged ...', immediate=True)
-        for i, f in enumerate(self.displayed_database):
-            if (i + 1) % 100 == 0:
-                self.set_window_status(f"Marked {i+1} files incrementally tagged", immediate = True)
+        for i, f in enumerate(self.displayed_database, start=1):
+            if i % 100 == 0:
+                self.set_window_status(f"Marked {i} files incrementally tagged", immediate = True)
             self.displayed_database[f]['incrementally_tagged'] = True
         self.set_window_status("Marked all files as incrementally tagged!", immediate=True)
         self.do_save()
@@ -2299,9 +2300,9 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
             self.set_window_status_to_canceled(immediate=True, then_set_default=True)
             return
         self.set_window_status('Marking all files as not incrementally tagged ...', immediate=True)
-        for i, f in enumerate(self.displayed_database):
-            if (i + 1) % 100 == 0:
-                self.set_window_status(f"Marked {i + 1} files not incrementally tagged", immediate=True)
+        for i, f in enumerate(self.displayed_database, start=1):
+            if i % 100 == 0:
+                self.set_window_status(f"Marked {i} files not incrementally tagged", immediate=True)
             self.displayed_database[f]['incrementally_tagged'] = False
         self.set_window_status("Marked all files as not incrementally tagged!", immediate=True)
         self.do_save()
@@ -2399,6 +2400,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
 
     @gu.only_if_DB_loaded
     @gu.trap_and_report_errors
+    @gu.status_bar_announce_bracket('Gathering files ...')
     def do_selective_copy(self) -> None:
         """Selectively copy files to another location. This collapses any directory
         structure that might exist amongst the relative files. If any files already exist
@@ -2410,40 +2412,39 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         """
         data = self._get_copy_params(True)
         if data:
-            self.set_window_status('Gathering files ...', immediate=True)
             which_files = list(self.displayed_database.complex_video_select_by_tags(data['Only files with these tags'],
                                                                                     data['Skip files with these tags'],
                                                                                     data['Infer tags from file names']))
             self._do_copy_or_whatever(which_files, data['Destination'], action_name="Copying",
                                       copy_func=lambda src, dest: shutil.copy2(str(src), str(dest), follow_symlinks=not data['Copy symlinks as symlinks (not files)']))
         else:
-            self.set_window_status_to_canceled(immediate=True)
+            self.scheduler.queue_task(self.set_window_status_to_canceled, immediate=True)
 
     @gu.only_if_DB_loaded
     @gu.not_under_windows('Microsoft Windows does not support symbolic links.')
     @gu.trap_and_report_errors
+    @gu.status_bar_announce_bracket('Gathering files ...')
     def do_create_selected_symlinks(self) -> None:
         """Create symlinks to selected files in another location.
         """
         data = self._get_copy_params(False)
         if data:
-            self.set_window_status('Gathering files ...', immediate=True)
             which_files = list(self.displayed_database.complex_video_select_by_tags(data['Only files with these tags'],
                                                                                     data['Skip files with these tags'],
                                                                                     data['Infer tags from file names']))
             self._do_copy_or_whatever(which_files, data['Destination'], action_name="Linking",
                                       copy_func=lambda src, dest: dest.symlink_to(src))
         else:
-            self.set_window_status_to_canceled(immediate=True)
+            self.scheduler.queue_task(self.set_window_status_to_canceled, immediate=True)
 
     @gu.only_if_DB_loaded
     @gu.trap_and_report_errors
+    @gu.status_bar_announce_bracket("Gathering files ...")
     def do_create_windows_batch_file(self) -> None:
         """Create a Windows batch script to handle copying selected files under Windows.
         """
         data = self._get_copy_params(False)
         if data:
-            self.set_window_status("Gathering files ...", immediate=True)
             which_files = list(self.displayed_database.complex_video_select_by_tags(data['Only files with these tags'],
                                                                                     data['Skip files with these tags'],
                                                                                     data['Infer tags from file names']))
@@ -2458,12 +2459,14 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
                 batch_file.write('@ECHO OFF\r\n\r\n')
                 batch_file.writelines([f'copy {shlex.quote(str(Path(f).resolve()))} {shlex.quote(destination)}\r\n' for f in which_files])
                 batch_file.write('\r\n\r\nECHO "Copying finished!')
-            self.set_window_status('Windows batch file created!', immediate=True, then_set_default=True)
+            self.scheduler.queue_task(self.set_window_status, 'Windows batch file created!', immediate=True,
+                                      then_set_default=True)
         else:
-            self.set_window_status_to_canceled(immediate=True)
+            self.scheduler.queue_task(self.set_window_status_to_canceled, immediate=True)
 
     @gu.only_if_DB_loaded
     @gu.trap_and_report_errors
+    @gu.status_bar_announce_bracket("Gathering files ...")
     def do_create_sh_script(self) -> None:
         """Get a set of parameters for selective by-tag copying, as in the previous few
         methods, and then, instead of copying, create a .sh script that will do the
@@ -2478,13 +2481,12 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         """
         data = self._get_copy_params(False)
         if data:
-            self.set_window_status("Gathering files ...", immediate=True)
             which_files = list(self.displayed_database.complex_video_select_by_tags(data['Only files with these tags'],
                                                                                     data['Skip files with these tags'],
                                                                                     data['Infer tags from file names']))
             batch_file_name = filedialog.asksaveasfilename(initialfile='script.sh', title="Save copying script as ...", parent=self)
             if not batch_file_name:
-                self.set_window_status_to_canceled(immediate=True, then_set_default=True)
+                self.scheduler.queue_task(self.set_window_status_to_canceled, immediate=True, then_set_default=True)
                 return
             destination = str(data['Destination'].resolve()).strip()
             if not destination.endswith(os.path.sep):
@@ -2494,11 +2496,11 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
                 batch_file.writelines([f'cp {shlex.quote(str(Path(f).resolve()))} {shlex.quote(destination)}\n' for f in which_files])
                 batch_file.write('\n\necho "Copying finished!')
         else:
-            self.set_window_status_to_canceled(immediate=True)
+            self.scheduler.queue_task(self.set_window_status_to_canceled, immediate=True, then_set_default=True)
 
         # Now make it world-executable.
         os.chmod(batch_file_name, os.stat(batch_file_name).st_mode | 0o111)
-        self.set_window_status("Script created!", immediate=True, then_set_default=True)
+        self.scheduler.queue_task(self.set_window_status, "Script created!", immediate=True, then_set_default=True)
 
     @gu.only_if_DB_loaded
     @gu.trap_and_report_errors
@@ -2529,10 +2531,10 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
 
     @gu.only_if_DB_loaded
     @gu.trap_and_report_errors
+    @gu.status_bar_announce_bracket("Processing queued videos ...")
     def do_process_videos(self) -> None:
         """Go ahead and start the video-processing process.
         """
-        self.set_window_status("Processing queued videos ...", True, False)
         old_stdout, old_stderr = sys.stdout, sys.stderr
 
         try:
@@ -2548,7 +2550,6 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         finally:
             sys.stdout, sys.stderr = old_stdout, old_stderr
             self.rebuild_list()
-            self.status_bar.queue_default_text()
 
     @gu.only_if_DB_loaded
     @gu.trap_and_report_errors
@@ -2563,16 +2564,17 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
 
     @gu.only_if_DB_loaded
     @gu.trap_and_report_errors
+    @gu.status_bar_announce_bracket("Pruning missing files from database ...", True, False)
     @gu.TextBoxRedirector
     def do_prune_missing_files(self) -> None:
         """Go ahead and prune files that have disappeared from the database. Also remove
         files in the database that are beneath any ignore directories.
         """
-        self.set_window_status("Pruning missing files from database ...", True, False)
         oldlen = len(self.displayed_database)
         self.displayed_database.prune_missing_files()
         self.rebuild_list()
-        self.set_window_status(f"Pruned {oldlen - len(self.displayed_database)} entries!", True, True)
+        self.scheduler.queue_task(self.set_window_status, f"Pruned {oldlen - len(self.displayed_database)} entries!",
+                                  immediate=True, then_set_default=True)
 
     @gu.only_if_DB_loaded
     @gu.trap_and_report_errors
