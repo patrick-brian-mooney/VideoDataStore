@@ -921,7 +921,8 @@ class MetadataStore(MutableMapping):
         If IGNORE_EXISTING_AND_OVERWRITE is True, a new blank store is created and will
         overwrite the old one when the data is next written out.
         """
-        assert isinstance(file_location, (Path, type(None)))
+        if file_location:
+            assert isinstance(file_location, Path)
 
         self.mapping = {}                                       # The actual underlying file-tracking data
         self.settings = utils.blank_settings_template()         # Settings stored in the VideoDataStore itself

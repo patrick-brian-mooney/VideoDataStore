@@ -13,6 +13,7 @@ try:
 except ImportError:
     pass
 
+import argparse
 import datetime
 import io
 import os
@@ -673,8 +674,10 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         """Delete the file we're currently tagging, then move on to the next file.
         """
         gu.delete_video(self.database_to_modify, self.current_file, suppress_write=suppress_write)
-        # Now move on to the next video that needs to be tagged: no point in tagging a video that doesn't exist any more.
-        gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_deleted', exception_windows=[self], which_file=self.current_file)
+
+        # Now move on to the next video that needs to be tagged: no point tagging a video that doesn't exist any more.
+        gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_deleted', exception_windows=[self,],
+                                              which_file=self.current_file)
         self.skip_this_file()
 
     def update_status_labels(self) -> None:
@@ -784,7 +787,8 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         """Confirm that the user is done tagging, then call the final wrap-up routines.
         """
         if (self._extract_tags()) and (self._extract_tags() != self.database_to_modify[self.current_file]['tags']):
-            if not (gu.ask_yes_or_no(f"Save changes to tags for {Path(self.current_file).name} and stop tagging?", title="Done?", parent=self)):
+            if not (gu.ask_yes_or_no(f"Save changes to tags for {Path(self.current_file).name} and stop tagging?",
+                                     title="Done?", parent=self)):
                 return
             self._approve_current_tags()
         elif not gu.ask_yes_or_no("Stop tagging?", title="Finished?", parent=self):
@@ -1044,8 +1048,8 @@ class MainTreeview(FlexibleTreeview):
         """Delete the entry with NODE_ID as its ID from the database, permanently
         (after confirming, if we are allowed to confirm).
         """
-        gu.delete_video(which_database=self.master.master.master.displayed_database, parent_window=self,
-                        which_file=which_file, suppress_write=suppress_write)
+        gu.delete_video(which_database=self.master.master.master.displayed_database, suppress_write=suppress_write,
+                        parent_window=self.master.master.master, which_file=which_file)
 
     @gu.trap_and_report_errors
     def handle_delete(self, suppress_write: bool = False) -> None:
@@ -1072,13 +1076,10 @@ class MainTreeview(FlexibleTreeview):
         """
         if len(self._root().entire_current_selection()) > pref('max-windows-opened-unwarned'):
             if not gu.confirm_prompt(f"Really open {len(self._root().entire_current_selection())} windows?", parent=self):
+                self._root().set_window_status_to_canceled()
                 return
         for f in self._root().yield_current_selection():
-            if f in self._root().subwindows:
-                self._root().subwindows[f].lift()
-            else:
-                self._root().subwindows[f] = FileInfoWindow(which_file=f, parent_window=self._root(),
-                                                            which_database=self._root().displayed_database)
+            self._root().open_file_info_window(f)
 
     @gu.trap_and_report_errors
     def handle_rename(self) -> None:
@@ -1825,8 +1826,9 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         self.protocol("WM_DELETE_WINDOW", self.quit)
         self.scheduler = gu.TaskScheduler(self)
         self.batch_processing_thread = None
-        if database_to_display:
-            self._load_file(database_to_display)
+        if database_to_display:                     # FIXME! We should be accepting a structured Python object here,
+            self._load_file(database_to_display)    # rather than only now reading in a file! Making the CLI file-
+        # handling more flexible requires moving file-reading logic earlier to typecheck CLI arguments.
 
     def _destroy_subwindows(self) -> None:
         """Destroy any sub-windows for the MainWindow, in preparation for opening a new
@@ -1953,10 +1955,8 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
             filename = self.displayed_database.file_location.name or "{untitled file}"
         except (AttributeError,):
             filename = "{untitled file}"
-        ans = Dialog(self, title="Discard changes?",
+        ans = Dialog(self, title="Discard changes?", bitmap='questhead', default=0,
                      text="Save changes to {} before closing?".format(filename),
-                     bitmap='questhead',
-                     default=0,
                      strings=('Save', 'Discard', 'Cancel'))
         if ans.num == 0:
             self.do_save()
@@ -1993,6 +1993,23 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         """Friendly interface to the Tkinter .quit() method for nomenclatural consistency.
         """
         self.quit(*pargs)
+
+    def open_file_info_window(self, which_file: Path) -> None:
+        """Open a FileInfoWindow displaying information about WHICH_FILE. Unless one
+        already exists, in which case just have the user's window manager lift it up
+        to the top.
+        """
+        assert isinstance(which_file, Path)
+        which_file = utils.relative_to_with_name(self.displayed_database.file_location, which_file)
+
+        if which_file not in self.displayed_database:
+            self.displayed_database.add_file_to_database(which_file)
+
+        if which_file in self._root().subwindows:
+            self._root().subwindows[which_file].lift()
+        else:
+            self.subwindows[which_file] = FileInfoWindow(which_file=which_file, parent_window=self,
+                                                         which_database=self.displayed_database)
 
     def _copy_multi_file_data(self, single_file_data_generator: typing.Callable[[typing.Union[Path, str]], str],
                               multi_file_data_generator: typing.Callable[[typing.Iterable[typing.Union[Path, str]]], str]) -> None:
@@ -2153,7 +2170,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
             self.set_window_status(f'File opened. {len(self.displayed_database)} media files in this database.',
                                    immediate=True, then_set_default=True)
             self.set_title()
-        except (BaseException,) as errrr:
+        except (Exception,) as errrr:
             self.set_window_status('Unable to open file.', True, True)
             gu.error_message_box("Unable to open file!", errrr)
 
@@ -2564,7 +2581,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
 
     @gu.only_if_DB_loaded
     @gu.trap_and_report_errors
-    @gu.status_bar_announce_bracket("Pruning missing files from database ...", True, False)
+    @gu.status_bar_announce_bracket("Pruning missing files from database ...")
     @gu.TextBoxRedirector
     def do_prune_missing_files(self) -> None:
         """Go ahead and prune files that have disappeared from the database. Also remove
@@ -2995,27 +3012,95 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
             top_level_menu.add_cascade(label="Debugging", menu=debugging_menu)
 
 
-def setup(database_to_display: typing.Optional[Path] = None) -> MainWindow:
-    """Do all required setup before the main program runs.
-    """
-    if database_to_display:
-        assert isinstance(database_to_display, Path)
+def setup(main_window_datafile: typing.Optional[Path] = None) -> MainWindow:
+    """Do all required setup before the main program runs. Mostly, this means finding
+    and opening the relevant database, possibly one specified on the command line,
+    and, if the command-line file(s) aren't a database, travels upwards from the
+    first specified file to try to find a database that can contain information for
+    the files on the command line. If it doesn't, it quits with an error; if it
+    does, it pops up a FileInfoWindow for each CLI-specified file, adding it to the
+    database if necessary.
 
-    ret = MainWindow(database_to_display)
+    #FIXME: future plans: should we be more careful about whether the relevant files
+    come from different folders? Should we offer to create a database for them if we
+    can't find one?
+    """
+    if main_window_datafile:
+        assert isinstance(main_window_datafile, Path)
+
+    ret = MainWindow(database_to_display=main_window_datafile)
     # any other setup goes here!
     return ret
 
 
+def parse_args(args: typing.Iterable) -> MainWindow:
+    """Parse the command-line arguments, creating the main window if a database can be
+    found, and searching upward in the tree for databases if the command-line
+    arguments don't immediately specify the database. If a database is specified or
+    found, it is opened in the main window; if any non-database files are specfied
+    and a database is found, FileInfoWindows are opened for each, adding them to the
+    found database as necessary. If files are specified and a database is not, and a
+    database cannot be found, quits with an error.
+
+    Only one database can be specified in a single invocation. Attempting to specify
+    a second database from the command line after already specifying one will cause
+    the program to quit with an error. All other files specified will have an info
+    window opened for them, adding them to the single specified database if necessary.
+    """
+    parser = argparse.ArgumentParser(description='GUI for VideoDataStore, a utility program to manage a collection of videos.')
+    parser.add_argument('file', nargs='+', metavar='FILE', type=Path,
+                        help='files to open; at most one can be a database, and it has to come first')
+    args = parser.parse_args(args)
+    params = list(args.file)
+    if not params:
+        return setup()
+
+    first = params.pop(0)       # If a database is specified, it must be the first item.
+
+    try:
+        _ = mh._unpack_database(first)
+        del _               # Could be a big chunk of memory, might was well free it as rapidly as possible.
+        db, guessed = first, False
+    except (Exception,):
+        db, guessed = mh.find_metadata_file(first), True
+        # And now put the argument back into the PARAMS list: we need to pop up a window for it!
+        params = [first] + params
+
+    files = list()
+    while params:
+        current = params.pop(0)
+        try:
+            if mh._unpack_database(current):        # FIXME! This is a shabby proxy: uses "Can de-jsonify (or maybe unpickle) a bzipped data file" to determine if something is a VDS database!
+                print(f"ERROR! Only one database can be specified on the command line.\n{current} is the second database specified.")
+                if guessed:
+                    print(f"    (Note: the first database was {db}, which was inferred automatically from your first command-line argument, {first}.")
+                    print(f"    (If this is incorrect, try specifying the database explicitly as the first parameter.)")
+                sys.exit(3)
+        except (Exception,):        # mh._unpack_database can raise several errors if the file is not a database.
+            pass                    # All of which we ignore, because we only accept non-database files at this point.
+        files.append(current)
+
+    # we held off from opening the window earlier so we can open zero windows if we're going to call sys.exit(3).
+    ret = setup(main_window_datafile=db)
+    while files:
+        f = files.pop(0)
+        assert isinstance(f, Path)
+        ret.scheduler.queue_task(ret.open_file_info_window, which_file=f)
+
+    return ret
+
+
 if __name__ == "__main__":
-    force_test = False
-    if force_test:
+    if False:           # Former test harness
         print(gu.get_data_from_user({'name': {'kind': str, 'validator': None}, 'age': {'kind': int, 'validator': None}, 'is awesome?': {'kind': bool, 'validator': None}}))
         sys.exit(0)
 
-    if len(sys.argv) == 1:      # Just the program name specified on the command line, no database to open.
-        setup().mainloop()
-    elif len(sys.argv) == 2:    # Open database specified on command line.
-        setup(Path(sys.argv[1])).mainloop()
+    force_test = False
+    if force_test:
+        parse_args([  # '/home/patrick/Photos/.metadata.dat',
+            '/home/patrick/Photos/2019-04-16/Failure - "Counterfeit Sky".MP4',
+            '/home/patrick/Photos/2022-08-27/20220827_213524.mp4',
+            '/home/patrick/Photos/2022-08-27/20220827_210541.mp4',
+        ]).mainloop()
     else:
-        print("Only one database can be opened from the command line!")
-        sys.exit(3)
+        parse_args(sys.argv[1:]).mainloop()                 # parse_args will call & return the result of setup()

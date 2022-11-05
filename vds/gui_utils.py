@@ -311,7 +311,7 @@ def delete_video(which_database: 'MetadataStore',
             return
         which_file.unlink()
         BasicWindowMessagingMixIn.dispatch('EVENT_file_deleted', which_file=which_file,
-                                           exception_windows=[parent_window] if parent_window else ())
+                                           exception_windows=[parent_window,] if parent_window else ())
     finally:
         if not suppress_write:
             which_database.write_data()
@@ -560,7 +560,7 @@ def rename_tag(database: 'MetadataStore',
                 database[f]['tags'] = list(collections.OrderedDict.fromkeys(database[f]['tags']).keys())      # eliminate duplicates
                 main_window.video_list.scroller.rebuild_single_list_item(which_file=f, which_database=database)
                 changed += 1
-                BasicWindowMessagingMixIn.dispatch('EVENT_file_tags_change', which_file=f)
+                BasicWindowMessagingMixIn.dispatch('EVENT_file_tags_change', which_file=Path(f))
         if changed:
             main_window.set_window_status(f"Changed tag {to_rename} to {rename_to} in {changed} files", True)
             if tags_window:
