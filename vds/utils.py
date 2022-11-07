@@ -375,7 +375,10 @@ def relative_to_with_name(from_where: Path,
     assert isinstance(from_where, Path)
     assert isinstance(to_where, Path)
 
-    return Path(relative_to(from_where, to_where)) / to_where.name
+    ret = Path(relative_to(from_where, to_where))
+    if ret.name != to_where.name:
+        ret = ret / to_where.name
+    return ret
 
 
 class PrefsTracker(collections.abc.MutableMapping):

@@ -667,9 +667,10 @@ class BasicWindowMessagingMixIn:
         for wind in BasicWindowMessagingMixIn.instances:
             if wind not in exception_windows:
                 if not any([(type(t) == type(type)) and (isinstance(wind, t)) for t in exception_windows]):
-                    meth = getattr(wind, message, None)
-                    if meth:
-                        meth(*args, **kwargs)
+                    if wind.winfo_exists():     # weakrefs aren't always cleaned up immediately. Check.
+                        meth = getattr(wind, message, None)
+                        if meth:
+                            meth(*args, **kwargs)
 
     def _print_warning(self, func_name: str) -> None:
         print(f"WARNING! Class {self.__class__.__name__} inherits method {func_name} from BasicWindowMessagingMixIn!")

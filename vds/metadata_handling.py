@@ -893,6 +893,7 @@ class MetadataWriter(threading.Thread):
 #                               timestamp saying when it was extracted.
 #   'next_processing'       : list of strings: parameters to be passed to ffmpeg next time a movie re-processing run
 #                               happens.
+#   'next_processing_params':
 #   'file_metadata'         : dict: cached metadata from the filesystem.
 #   'original_mdate'        : Unix timestamp for when the file was first indexed.
 #   'incrementally_tagged'  : boolean: has video been tagged incrementally through the incremental tagging process?
@@ -2289,6 +2290,8 @@ class MetadataStore(MutableMapping):
             return
         for v in self:
             self[v]['next_processing'] = list()
+            if 'next_processing_params' in self[v]:
+                del self[v]['next_processing_params']
         if not suppress_write:
             self.write_data()
 

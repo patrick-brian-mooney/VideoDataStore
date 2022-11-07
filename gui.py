@@ -34,6 +34,7 @@ import tkinter.simpledialog as simpledialog
 from tkinter import messagebox as tk_msgbox
 from tkinter.dialog import Dialog
 
+import vds.ffmpeg_utils as fu
 import vds.gui_utils as gu
 import vds.metadata_handling as mh
 
@@ -104,6 +105,11 @@ class FlexibleTreeview(ttk.Treeview):
                 self.filtered.append(i)
 
         self.re_sort_list()
+
+    def empty_list(self) -> None:
+        """Empty the list by deleting all the children.
+        """
+        self.delete(*self.get_children())
 
     def re_sort_list(self, new_sort: typing.Optional[typing.Tuple[str, bool]] = None) -> None:
         """Method that re-sorts the TreeView. If NEW_SORT is None, the previous default
@@ -673,11 +679,9 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
     def do_delete(self, suppress_write: bool = False) -> None:
         """Delete the file we're currently tagging, then move on to the next file.
         """
-        gu.delete_video(self.database_to_modify, self.current_file, suppress_write=suppress_write)
+        gu.delete_video(self.database_to_modify, self.current_file, parent_window=self, suppress_write=suppress_write)
 
         # Now move on to the next video that needs to be tagged: no point tagging a video that doesn't exist any more.
-        gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_deleted', exception_windows=[self,],
-                                              which_file=self.current_file)
         self.skip_this_file()
 
     def update_status_labels(self) -> None:
@@ -860,6 +864,32 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
                 gu.view_media([self.current_file])
 
 
+class ProcessingTreeView(FlexibleTreeview):
+    """A Treeview scroller used to display the list of files waiting to be processed in
+    the next batch-processing run.
+    """
+    def __init__(self, *pargs, **kwargs):
+        FlexibleTreeview.__init__(self, *pargs, **kwargs)
+        self['show'] = 'headings'
+        columns = ('file', 'parameters')
+        self['columns'] = columns
+        self['displaycolumns'] = columns
+        self.configure(columns=columns)
+        self.column('file', anchor='w', stretch=True)
+        self.column('parameters', anchor='e', stretch=True)
+        self.heading('file', text='file', command=lambda: self.sort_by_column('file'))
+        self.heading('parameters', text='parameters', command=lambda: self.sort_by_column('parameters'))
+
+    def rebuild_list(self) -> None:
+        """Rebuild the list, based on files scheduled for processing in the currently
+        displayed database.
+        """
+        self.empty_list()
+        for f in [i for i in self.master.master.database_to_display if self.master.master.database_to_display[i]['next_processing']]:
+            self.insert('', 'end', iid=f, text=f,
+                        values=(f, str(self.master.master.database_to_display[f]['next_processing'])))
+
+
 class TagsTreeView(FlexibleTreeview):
     """A TreeView scroller used to display the list of all tags in the database.
     """
@@ -890,11 +920,6 @@ class TagsTreeView(FlexibleTreeview):
             self.move(k, '', index)
 
         self.heading(col, command=lambda *args: self.sort_by_column(col, not reverse))  # next time, reverse sort
-
-    def empty_list(self) -> None:
-        """Empty the list by deleting all of the children.
-        """
-        self.delete(*self.get_children())
 
     def rebuild_list(self) -> None:
         """Rebuild the list, based on the tags in the currently displayed database.
@@ -953,6 +978,116 @@ class TagsTreeView(FlexibleTreeview):
         else:
             self.column_body_popup.post(event.x_root, event.y_root)
             self.column_body_popup.focus_set()
+
+
+class ProcessingQueueWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
+    """A window that displays the current list of files waiting to be processed, along
+    with their processing parameters.
+    """
+    def __init__(self, database_to_display: mh.MetadataStore,
+                 parent_window: typing.Union[tk.Tk, tk.Toplevel], *pargs, **kwargs):
+        tk.Toplevel.__init__(self, *pargs, **kwargs)
+        self.parent_window = parent_window
+        self.database_to_display = database_to_display
+        self.title(f"Files to process in {database_to_display.file_location.name}")
+        self.protocol('WM_DELETE_WINDOW', self.do_close)
+        self.make_widgets()
+
+    def make_widgets(self) -> None:
+        content = ttk.Frame(self, padding=5)
+        button_frame = ttk.Frame(content)
+        self.refresh_button = ttk.Button(button_frame, text="Refresh", command=self.rebuild_processing_list)
+        self.refresh_button.pack(side=tk.RIGHT)
+        self.process_button = ttk.Button(button_frame, text="Process files ...", command=self.do_batch_process)
+        self.process_button.pack(side=tk.RIGHT)
+        self.clear_queue_button = tk.Button(button_frame, text="Clear queue", command=self.do_clear_queue)
+        self.clear_queue_button.pack(side=tk.RIGHT)
+        self.edit_button = ttk.Button(button_frame, text="Edit", command=self.do_edit)
+        self.edit_button.pack(side=tk.LEFT)
+        self.delete_button = ttk.Button(button_frame, text="Delete", command=self.delete_item)
+        self.delete_button.pack(side=tk.LEFT)
+        button_frame.pack(side=tk.BOTTOM, expand=tk.NO, fill=tk.X)
+        self.vscrollbar = ttk.Scrollbar(content)
+        self.vscrollbar.pack(side=tk.RIGHT, expand=tk.NO, fill=tk.Y)
+        self.processing_list = ProcessingTreeView(content, yscrollcommand=self.vscrollbar.set)
+        self.processing_list.pack(side=tk.TOP, expand=tk.YES, fill=tk.BOTH)
+        self.vscrollbar.config(command=self.processing_list.yview)
+        content.pack(side=tk.TOP, expand=tk.YES, fill=tk.BOTH)
+        self.rebuild_processing_list()
+
+    def rebuild_processing_list(self) -> None:
+        self.processing_list.rebuild_list()
+
+    def delete_item(self) -> None:
+        cur_sel = self.processing_list.selection()
+        if not gu.confirm('Clear all processing plans for ' + f'{cur_sel[0]}' if (len(cur_sel) == 1) else f'these {len(cur_sel)} files' + '?',
+                          parent=self):
+            self.parent_window.set_window_status_to_canceled(True, True)
+            return
+        else:
+            for f in cur_sel:
+                self.parent_window.database_to_display[f]['next_processing'] = list()
+                if 'next_processing_params' in self.parent_window.database_to_display[f]:
+                    del self.parent_window.database_to_display[f]['next_processing_params']
+
+    def do_edit(self) -> None:
+        """Edit the processing parameters for the selected file(s).
+        """
+        cur_sel = self.processing_list.selection()
+        self.parent_window.set_window_status(f'Changing processing parameters for {len(cur_sel)} files ...')
+
+        for i, f in enumerate(cur_sel, start=1):
+            data = gu.get_data_from_user(data_needed={
+                'parameters': {
+                    'kind': gu.ProcessingParameterPane,
+                    'validator': None,
+                    'initial': self.parent_window.database_to_display[f]['next_processing']
+                }}, window_title=f"Processing parameters for {f}:")
+            if not data:
+                if (i == len(cur_sel)) or gu.ask_yes_or_no(title="Cancel parameter change?",
+                        message="Do you want to abandon adusting parameters for other files you haven't seen yet?"):
+                    self.parent_window.set_window_status_to_canceled(True, True)
+                    return
+                else:
+                    continue
+            else:
+                self.parent_window.database_to_display[f]['next_processing'] = data['parameters']
+
+    def do_batch_process(self) -> None:
+        num = self.parent_window.database_to_display._num_files_to_process
+        if gu.confirm_prompt(f"Begin processing {num} file" + 's' if (num > 1) else '' + '?', parent_window=self):
+            self.parent_window.do_process_videos()
+
+    def do_clear_queue(self) -> None:
+        """Entirely clear the processing queue.
+        """
+        self.parent_window.do_clear_processing_queue()
+
+    def do_close(self) -> None:
+        """Handle cleanup and destroy the window. Most notably, mark the 'tags in database'
+        window as None for the parent window.
+        """
+        self.parent_window.subwindows['files to process'] = None
+        self.destroy()
+
+    # And now the handlers for app events required by BasicWindowMessagingMixIn
+    def EVENT_file_deleted(self, which_file: Path) -> None:
+        assert isinstance(which_file, Path)
+        #FIXME!
+
+    def EVENT_filename_changed(self, old_name: Path,
+                               new_name: Path) -> None:
+        assert isinstance(old_name, Path)
+        assert isinstance(new_name, Path)
+        #FIXME!
+
+    def EVENT_file_tags_change(self, which_file: Path) -> None:
+        assert isinstance(which_file, Path)
+        #FIXME!
+
+    def EVENT_file_change_on_disk(self, which_file: Path) -> None:
+        assert isinstance(which_file, Path)         # intentionally ignore this event
+        #FIXME!
 
 
 class TagsInDatabaseWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
@@ -1815,7 +1950,8 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         self.wm_geometry(pref('window-geometry'))
         self.displayed_database = None  # Or a references to a MetadataStore.
         self.dirty = False              # True if unsaved changes have been made.
-        self.subwindows = {'incremental tag': None, 'tags in database': None, 'database info': None}
+        self.subwindows = {'incremental tag': None, 'tags in database': None, 'database info': None,
+                           'files to process': None,}
         self.set_title()
         self.make_top_level_menu()
         self.status_bar = gu.StatusBar(self)
@@ -2548,6 +2684,16 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
 
     @gu.only_if_DB_loaded
     @gu.trap_and_report_errors
+    @gu.status_bar_announce_bracket('Analyzing database ...')
+    def show_processing_queue(self) -> None:
+        if self.subwindows['files to process']:
+            self.subwindows['files to process'].lift()
+        else:
+            self.subwindows['files to process'] = ProcessingQueueWindow(database_to_display=self.displayed_database,
+                                                                        parent_window=self)
+
+    @gu.only_if_DB_loaded
+    @gu.trap_and_report_errors
     @gu.status_bar_announce_bracket("Processing queued videos ...")
     def do_process_videos(self) -> None:
         """Go ahead and start the video-processing process.
@@ -2819,7 +2965,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         finally:
             if moved_files and data['Incrementally tag files after moving']:
                 if self.subwindows['incremental tag']:
-                    if not gu.confirm_prompt("Tagging the imported files will cancel the incremental tagging operation already in progress. Do you want to do that?", parent=self):
+                    if not gu.confirm_prompt("Tagging the imported files will end the incremental tagging operation already in progress. Do you want to do that?", parent=self):
                         return
                     self.subwindows['incremental tag'].done_tagging()
                 self.subwindows['incremental tag'] = MultiFileTaggingWindow(files_to_tag=moved_files,
@@ -2956,8 +3102,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
 
         tracked_dirs_menu = tk.Menu(top_level_menu, tearoff=pref('allow-tearoffs'))
         tracked_dirs_menu.add_command(label="Process scheduled files", command=self.do_process_videos)
-        tracked_dirs_menu.add_command(label="Show processing queue ...", command=gu.not_implemented_GUI)
-        tracked_dirs_menu.add_command(label="Clear processing queue...", command=self.do_clear_processing_queue)
+        tracked_dirs_menu.add_command(label="Show processing queue ...", command=self.show_processing_queue)
         tracked_dirs_menu.add_separator()
         tracked_dirs_menu.add_command(label="Re-containerize deprecated formats ...", command=self.do_recontainerize_deprecated)
         tracked_dirs_menu.add_command(label="Schedule large-video downsizing ...", command=self.do_schedule_large_downsizing)
@@ -3102,5 +3247,7 @@ if __name__ == "__main__":
             '/home/patrick/Photos/2022-08-27/20220827_213524.mp4',
             '/home/patrick/Photos/2022-08-27/20220827_210541.mp4',
         ]).mainloop()
+    if len(sys.argv) == 1:                                  # no file specified
+        setup().mainloop()
     else:
         parse_args(sys.argv[1:]).mainloop()                 # parse_args will call & return the result of setup()
