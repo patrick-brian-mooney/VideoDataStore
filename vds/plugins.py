@@ -87,7 +87,7 @@ class BasePlugin(object, metaclass=abc.ABCMeta):
         pass
 
     @abc.abstractmethod
-    def do_processing(self, database: mh.MetadataStore) -> typing.Iterable[typing.Tuple[str, tk.Toplevel]]:
+    def do_processing(self, database: mh.MetadataStore) -> typing.Iterable[typing.Tuple[str, typing.Type[tk.Toplevel]]]:
         """Do the actual processing needed. DATABASE is (by default) a (deep) *copy* of
         the database being operated on. If the plug-in needs to be able to alter the
         database, and therefore needs a reference to the database itself instead of to a
@@ -98,7 +98,7 @@ class BasePlugin(object, metaclass=abc.ABCMeta):
         What the function returns must be a (possibly empty) list of 2-tuples
         representing the unclosed windows that the plugin leaves open when this method
         has finished running: each must be of the form (str, Window), where the first
-        9string) element is an identifier that the plugin should assign and must try
+        (string) element is an identifier that the plugin should assign and must try
         hard to make as unique as possible amongst all identifiers used by all windows
         in the application; the second element is a reference to a window that the
         plugin created and has not closed. Every window created but not closed must be
@@ -206,7 +206,7 @@ def call_plugin(main_window: 'MainWindow',
         main_window.do_save()
 
     if window_data:
-        register_windows(main_window, [window_data])
+        register_windows(main_window, [plugin_name, window_data])
 
 
 def init_plugins(main_window: 'MainWindow',

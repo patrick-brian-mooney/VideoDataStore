@@ -90,6 +90,19 @@ def set_argument_parameter(arguments: typing.List[str],
     return arguments
 
 
+def set_crop(arguments: typing.Iterable[str],
+             crop_dimensions: utils.Rect) -> typing.List[str]:
+    """Modify ARGUMENTS, an iterable of strings, representing the parameters to be
+    passed to ffmpeg on the next processing run, so that the CROP option in the -vf
+    filterchain represents the dimensions of CROP_DIMENSIONS.
+
+    Returns a new list of arguments.
+    """
+    filters = FilterChain(arguments)
+    filters.set_key_value_pair('crop', crop_dimensions.as_colon_delim())
+    return filters.as_param_list()
+
+
 def _extract_vf_option(arguments: typing.List[str],
                        which_option: str) -> typing.Union[str, None]:
     """Extracts a single filterchain option from the -vf parameters.
@@ -134,6 +147,21 @@ def specified_video_codec(arguments: typing.List[str]) -> typing.Union[str, None
     return get_argument_parameter(arguments, '-vcodec')
 
 
+def specified_crop_size(arguments: typing.List[str]) -> typing.Union[utils.Rect, None]:
+    """Returns the current cropping rectangle for the CROP parameter in ARGUMENTS, if
+    cropping is scheduled, or None, otherwise
+    """
+    rect = _extract_vf_option(arguments, 'crop')
+    if rect:
+        try:
+            top, left, bottom, right = [int(i.strip()) for i in rect.split(':')]
+        except (ValueError,):
+            print(f"Warning! Unable to understand the crop dimensions {rect}!")
+            return None
+        return utils.Rect.from_tlbr(top, left, bottom, right)
+    return None
+
+
 def validate_codec_specs(opts: typing.List[str]) -> typing.List[str]:
     """Validate that OPTS contains a list of command-line switches that respect the
     basic assumptions that the rest of the code makes about the -acodec and -vcodec
@@ -167,7 +195,7 @@ def validate_codec_specs(opts: typing.List[str]) -> typing.List[str]:
                 index = opts.index(singleton)
                 opts.pop(index)                         # remove the SINGLETON switch
                 filterchain_str = opts.pop(index)       # get its parameters
-            opts.extend([singleton,filterchain_str])
+            opts.extend([singleton, filterchain_str])
     return opts
 
 
@@ -194,7 +222,7 @@ def is_only_copying(arguments: typing.List[str]) -> bool:
 
 class FilterChain(collections.abc.MutableMapping):
     """A FilterChain object represents an ffmpeg filterchain in an abstract way that is
-    programmatically easy to deal with. A "filterchain" is a kind of parameter to an
+    programmatically easy to work with. A "filterchain" is a kind of parameter to an
     ffmpeg option in which a series of options specifies a series of operations to
     be carried out on a specified file during processing.
 
@@ -247,9 +275,11 @@ class FilterChain(collections.abc.MutableMapping):
         Modifies the filterchain in place; returns None.
         """
         pass    # FIXME! Currently, we need to:
-                    # ensure 'crop' comes before 'scale'
+                # ensure 'crop' comes before 'scale'
 
     def as_str(self) -> str:
+        """Produce an as-string filterchain representation.
+        """
         self.clean_filterchain()
         ret = ""
         for item in self.filterchain:
@@ -259,6 +289,13 @@ class FilterChain(collections.abc.MutableMapping):
             else:
                 ret += f",{item[0]}"
         return ret.strip().strip(',').strip()
+
+    def as_param_list(self) -> typing.List[str]:
+        """Produce an as-list-of-string-parameters representation of SELF. This is both
+        the format needed by the 'next_processing' key in the database and the format
+        consumed by the class's __init__().
+        """
+        return self.as_str().split(',')
 
     def __str__(self) -> str:
         return self.as_str()
@@ -297,11 +334,11 @@ class FilterChain(collections.abc.MutableMapping):
         confuse flags with key-value pairs in the first place. The FilterChain object
         does not attempt to save you from making that mistake.
 
-        This function never returns False, though it does sometimes return None.
+        This method never returns False, though it does sometimes return None.
         """
         try:
             if not self.filterchain:        # Underlying representation is Falsey? FilterChain does not contain KEY.
-                raise KeyError(f"FilterChain {self} does not contain key {key.strip().upper()}")
+                raise KeyError(f"FilterChain {self} does not contain key: {key.strip()}")
             assert isinstance(self.filterchain, list), f"FilterChain {self} has corrupt non-list underlying representation {self.filterchain}!"
 
             ret = list()
@@ -355,11 +392,11 @@ class FilterChain(collections.abc.MutableMapping):
                     value: typing.Union[str, typing.Tuple] = (),
                     allow_repeated: bool = False,
                     before: typing.Optional[typing.Iterable[str]] = ()) -> None:
-        """Sets KEY to VALUE in SELF's underlying filtergraph to VALUE. If VALUE is an
-        empty tuple (the default), it encodes a flag-type (present/not present, no
-        arguments) entry in the filterchain. If it consists of a value, then it sets a
-        key-value pair in the filterchain. KEY must be a string; if VALUE is not an
-        empty tuple, it must also be a string.
+        """Sets KEY in SELF's underlying filtergraph to VALUE. If VALUE is an empty tuple
+        (the default), it encodes a flag-type (present/not present, no arguments) entry
+        in the filterchain. If it consists of a value, then it sets a key-value pair in
+        the filterchain. KEY must be a string; if VALUE is not an empty tuple, it must
+        also be a string.
 
         If ALLOW_REPEATED is False (the default), then the first instance of KEY, if
         already present in the filtergraph, is overwritten with the new VALUE, and any
@@ -466,11 +503,12 @@ class FilterChain(collections.abc.MutableMapping):
 
     def set_key_value_pair(self, key: str,
                            value: str,
-                           allow_repeated: bool = False) -> None:
+                           allow_repeated: bool = False,
+                           before: typing.Optional[typing.Iterable[str]] = ()) -> None:
         """Set a key-value pair in the filterchain. Basically just a friendly interface
         to __setitem__().
         """
-        self.__setitem__(key=key, value=value, allow_repeated=allow_repeated)
+        self.__setitem__(key=key, value=value, allow_repeated=allow_repeated, before=before)
 
     def __delitem__(self, key: str,
                     only_first: bool = False) -> None:
@@ -478,7 +516,6 @@ class FilterChain(collections.abc.MutableMapping):
         If ONLY_FIRST is True, deletes only the first instance of KEY; otherwise,
         deletes every instance.
         """
-
         assert isinstance(key, str), "Attempt to delete non-string key from a FilterChain!"
         if key.strip() not in [i[0].strip() for i in self.filterchain]:
             raise KeyError(key)
@@ -537,7 +574,6 @@ class FilterChain(collections.abc.MutableMapping):
             return [i for i, k in enumerate(keys) if k == what]
         else:
             return keys.index(what)
-
 
     def __iter__(self):
         return iter(self.filterchain)
@@ -623,7 +659,7 @@ def get_codec_list() -> typing.Tuple[typing.Set[str], typing.Set[str], typing.Se
     info output (which is not defined); I just group these under "misc" and do
     nothing, not even return the set, because I never need it.
 
-    Parses FFmpeg output directly and is therefore rather fragile.
+    Parses FFmpeg output directly and is therefore rather fragile. #FIXME
     """
     audio, video, subtitle, misc = set(), set(), set(), set()
     data = utils.run_process(['ffmpeg', '-codecs'], print_output=False)

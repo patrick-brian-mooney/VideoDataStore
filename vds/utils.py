@@ -14,7 +14,9 @@ import datetime
 import functools
 import json
 import locale
+import numbers
 import os
+import tkinter as tk
 
 from pathlib import Path
 
@@ -293,7 +295,8 @@ def unicode_of(what: typing.Union[str, bytes]) -> str:
 def case_insensitive_tag_comparator(s: str) -> str:
     """Convenience function to produce and cache tag comparisons.
     """
-    return str.casefold(s.strip())
+    assert isinstance(s, str)
+    return s.strip().casefold()
 
 
 @functools.lru_cache(maxsize=None)
@@ -655,3 +658,100 @@ def run_process(arguments: typing.List[str], *args,
         if print_output:
             print(ret.stderr)
     return ret
+
+
+# Some utilities to help deal with abstracting geometry. Primarily used in relation to cropping.
+class Point(object):
+    def __init__(self, x: int, y: int):
+        assert isinstance(x, int)
+        assert isinstance(y, int)
+
+        self.x = x
+        self.y = y
+
+    def __repr__(self) -> str:
+        return f"< {self.__class__.__name__}: ({self.x}, {self.y}) >"
+
+
+class Rect(object):
+    def __init__(self, e1: typing.Union[tk.Event, Point],
+                 e2: typing.Union[tk.Event, Point]):
+        left, right, top, bottom = e1.x, e2.x, e1.y, e2.y
+
+        assert isinstance(left, int)
+        assert isinstance(top, int)
+        assert isinstance(right, int)
+        assert isinstance(bottom, int)
+
+        if left > right:
+            left, right = right, left
+        if top > bottom:
+            top, bottom = bottom, top
+        self.top, self.left, self.bottom, self.right = top, left, bottom, right
+
+    def __repr__(self) -> str:
+        return f"< {self.__class__.__name__}: ({self.left}, {self.top}, {self.right}, {self.bottom}) >"
+
+    def __eq__(self, other: 'Rect') -> bool:
+        if not isinstance(other, Rect):
+            return False
+        return all([self.top == other.top, self.left == other.left,
+                    self.bottom == other.bottom, self.right == other.right])
+
+    @property
+    def width(self) -> int:
+        return self.right - self.left
+
+    @property
+    def height(self) -> int:
+        return self.bottom - self.top
+
+    @staticmethod
+    def from_tlbr(top: int,
+                  left: int,
+                  bottom: int,
+                  right: int) -> 'Rect':
+        """Convenience function: creates an instance representing the specified
+        coordinates.
+        """
+        return Rect(Point(left, top), Point(right, bottom))
+
+    def as_tlbr(self) -> typing.Tuple[numbers.Number, numbers.Number, numbers.Number, numbers.Number]:
+        """Convenience function: decompose an instance into a (top, left, bottom, right)
+        tuple.
+        """
+        return self.top, self.left, self.bottom, self.right
+
+    @staticmethod
+    def from_colon_delim(dimensions: str) -> 'Rect':
+        """Convenience function: create an instance from the given ffmpeg-like colon-
+        delimited string representation.
+        """
+        assert isinstance(dimensions, str)
+        assert dimensions.count(':') == 3
+
+        width, height, left, top = (int(i.strip()) for i in dimensions.split(':'))
+        return Rect(Point(left, top), Point(left+width, top+height))
+
+    def as_colon_delim(self) -> str:
+        """Generate a colon-separated width:height:x:y string, for using as a paramter
+        string to ffmpeg -vf crop.
+        """
+        return f"{self.width}:{self.height}:{self.left}:{self.top}"
+
+    def copy(self) -> 'Rect':
+        """Return a new Rect with the same coordinates as the old one.
+        """
+        return Rect.from_tlbr(self.top, self.left, self.bottom, self.right)
+
+    def constrain(self, bounds: 'Rect') -> None:
+        """Check whether SELF falls entirely on or within the boundaries BOUNDS. If not,
+        alters SELF in-place so that all of it falls within BOUNDS.
+
+        SELF should already (largely) be within BOUNDS, because all this function does
+        is limit SELF to the overlap of (pre-modification) SELF and BOUNDS.
+        """
+        if self.top < bounds.top: self.top = bounds.top
+        if self.left < bounds.left: self.left = bounds.left
+        if self.bottom > bounds.bottom: self.bottom = bounds.bottom
+        if self.right > bounds.right: self.right = bounds.right

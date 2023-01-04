@@ -69,11 +69,11 @@ class FlexibleTreeview(ttk.Treeview):
         the children of an individual item.
         """
         assert item is None
-        return list(ttk.Treeview.get_children(self, item)) + self.filtered      # FIXME: annotate return type
+        return list(ttk.Treeview.get_children(self, item)) + self.filtered      # FIXME: annotate types
 
     def filter(self, filter_proc: typing.Optional[typing.Callable] = None) -> None:
         """Filter this Treeview using FILTER_PROC, a function which takes the ID of a
-        fow in the TreeView and returns False if the line should appear in the
+        row in the Treeview and returns False if the line should appear in the
         Treeview's visible list (i.e., if if should not be filtered out), or True if
         the Node should not appear (i.e, if it should be filtered out). Lines that are
         filtered out are detached from the tree and saved in the FlexibleTreeView's
@@ -299,10 +299,9 @@ class FileInfoWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         self.which_file = which_file
         self.which_database = which_database
         self.parent_window = parent_window
-        self.initial_tags = set(which_database[which_file]['tags'] if 'tags' in which_database[which_file] else [])
+        self.initial_tags = set(which_database.get_tags(which_file))
         self.initial_processing = which_database[which_file]['next_processing'] if 'next_processing' in which_database[which_file] else [][:]
         self.protocol("WM_DELETE_WINDOW", self.handle_cancel)
-        self.title(f"Details: {which_file.name}")
         self.make_widgets()
 
     def update_displayed_info(self) -> None:
@@ -329,13 +328,15 @@ class FileInfoWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
             inc_tagged_str += " (skipped during this tagging pass)"
         self.incremental_tag_label._setval(inc_tagged_str)
 
-        self.tags_pane.set_tags(self.which_database[self.which_file]['tags'])
+        self.tags_pane.set_tags(self.which_database.get_tags(self.which_file))
         self.params_pane.set_params(self.which_database[self.which_file]['next_processing'])
+
+        self.title(f"Details: {self.which_file.name}")
 
     def make_widgets(self) -> None:
         content = ttk.Frame(self, padding=5)
 
-        ttk.Label(content, text="Full path: ").grid(row=0, column=0, sticky=tk.E)           # FIXME! what if name changes?
+        ttk.Label(content, text="Full path: ").grid(row=0, column=0, sticky=tk.E)
         self.full_path_label = gu.WrappedLabel(content)
         self.full_path_label.grid(row=0, column=1, sticky=tk.W, columnspan=3)
 
@@ -431,7 +432,7 @@ class FileInfoWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         tags = self.tags_pane.extract_tags()
         params = self.params_pane.extract_params()
 
-        self.which_database[self.which_file]['tags'] = tags
+        self.which_database.set_tags(self.which_file, tags)
         self.which_database[self.which_file]['next_processing'] = params
         self.close_window()
 
@@ -462,6 +463,10 @@ class FileInfoWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
 
     def EVENT_filename_changed(self, old_name: typing.Union[str, Path],
                                new_name: Path) -> None:
+        """If the name for the file we're currently displaying has changed, then update
+        the displayed info. This includes updating the window title and its index in the
+        main window's subwindow list.
+        """
         assert isinstance(old_name, Path)
         assert isinstance(new_name, Path)
 
@@ -471,8 +476,14 @@ class FileInfoWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         if old_name == self.which_file:
             self.which_file = new_name
             self.update_displayed_info()
+            self.parent_window.subwindows[new_name] = self.parent_window.subwindows[old_name]
+            del self.parent_window.subwindows[old_name]
 
     def EVENT_file_tags_change(self, which_file: Path) -> None:
+        """If the file's tags have changed, we need to update the tags displayed.
+
+        This currently overwrites any changes made by the user in this window.
+        """
         assert isinstance(which_file, Path)
 
         which_file = utils.relative_to_with_name(self.parent_window.displayed_database.file_location, which_file)
@@ -480,11 +491,18 @@ class FileInfoWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
             self.update_displayed_info()
 
     def EVENT_file_change_on_disk(self, which_file: typing.Union[str, Path]) -> None:
+        """If the file has changed on disk, we need to update the info we're displaying.
+        """
         assert isinstance(which_file, Path)
 
         which_file = utils.relative_to_with_name(self.parent_window.displayed_database.file_location, which_file)
         if which_file == self.which_file:
             self.update_displayed_info()
+
+    def EVENT_file_processing_parameters_change(self, which_file: Path) -> None:
+        """If the file has changed on disk, we need to update the info we're displaying.
+        """
+        pass        # FIXME! Update displayed values!
 
 
 class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
@@ -599,6 +617,8 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         """Clear out any processing plans for the currently displayed file.
         """
         self.database_to_modify.clear_next_processing(self.current_file)
+        gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_processing_parameters_change', which_file=self.current_file,
+                                              exception_windows=(self,))
 
     @gu.trap_and_report_errors
     def schedule_audio_removal(self) -> None:
@@ -611,19 +631,26 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         """Wrapper for friendly interface to audio-downsampling code above.
         """
         gu.schedule_audio_downsampling(self.database_to_modify, self.current_file, suppress_write=False)
+        gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_processing_parameters_change', self.current_file,
+                                              exception_windows=(self,))
 
     @gu.trap_and_report_errors
     def schedule_video_rotation(self, how_much: int) -> None:
         """Wrapper for friendly interface to video-rotation code above.
         """
         self.database_to_modify.schedule_video_rotation(self.current_file, how_much=how_much, suppress_write=False)
+        gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_processing_parameters_change', self.current_file,
+                                              exception_windows=(self,))
 
     @gu.trap_and_report_errors
     def schedule_video_flip(self, horizontal: bool = False,
                             vertical: bool = False) -> None:
         """Wrapper for friendly interface to video-flipping code above.
         """
-        self.database_to_modify.schedule_video_flip(self.current_file, horizontal=horizontal, vertical=vertical, suppress_write=False)
+        self.database_to_modify.schedule_video_flip(self.current_file, horizontal=horizontal, vertical=vertical,
+                                                    suppress_write=False)
+        gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_processing_parameters_change', self.current_file,
+                                              exception_windows=(self,))
 
     @gu.trap_and_report_errors
     def schedule_raw_ffmpeg_params(self) -> None:
@@ -721,9 +748,9 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         longer exists, just silently do nothing.
         """
         if (self.current_file) and (self.current_file.exists()):            # If we've deleted the current file, just move along.
-            if (self._extract_tags()) and (self.database_to_modify[self.current_file]['tags'] != self._extract_tags()):
+            if (self._extract_tags()) and (self.database_to_modify.get_tags(self.current_file) != self._extract_tags()):
                 # Only treat this file as tagged if we've actually tagged it.
-                self.database_to_modify[self.current_file]['tags'] = self._extract_tags()
+                self.database_to_modify.set_tags(self.current_file, self._extract_tags())
                 if self.current_file in self.files_to_tag:
                     self.files_to_tag.remove(self.current_file)
                 self.database_to_modify[self.current_file]['incrementally_tagged'] = datetime.datetime.now().isoformat(' ')
@@ -758,7 +785,7 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
             while (len(self.files_to_tag) > 0) and (not self.files_to_tag[0].exists()):
                 self.files_to_tag.pop(0)    # Underlying db may have changed; make sure the file we're switching to still exists. Keep trying until it does or until we run out of files to try.
             self.current_file = self.files_to_tag[0]
-            self._populate_tags(self.database_to_modify[self.current_file]['tags'])
+            self._populate_tags(self.database_to_modify.get_tags(self.current_file))
             self.update_status_labels()
             if self.parent_window.video_list.scroller.the_list.exists(self.current_file):
                 self.parent_window.video_list.scroller.the_list.selection_set(self.current_file)
@@ -775,7 +802,7 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         """
         if self.current_file in self.database_to_modify:
             # Theoretically, the file could have disappeared (been deleted, etc.) If so, nothing to do but move on.
-            if (self._extract_tags() != self.database_to_modify[self.current_file]['tags']):
+            if (self._extract_tags() != self.database_to_modify.get_tags(self.current_file)):
                 if not gu.ask_yes_or_no("Really abandon existing tags?", title="Really?", parent=self):
                     return
             skipped_file = self.current_file
@@ -790,7 +817,7 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
     def done_tagging(self) -> None:
         """Confirm that the user is done tagging, then call the final wrap-up routines.
         """
-        if (self._extract_tags()) and (self._extract_tags() != self.database_to_modify[self.current_file]['tags']):
+        if (self._extract_tags()) and (self._extract_tags() != self.database_to_modify.get_tags(self.current_file)):
             if not (gu.ask_yes_or_no(f"Save changes to tags for {Path(self.current_file).name} and stop tagging?",
                                      title="Done?", parent=self)):
                 return
@@ -845,7 +872,9 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         self.update_status_labels()
 
     def EVENT_file_tags_change(self, which_file: Path) -> None:
-        assert isinstance(which_file, Path)     # FIXME! check to see if WHICH_FILE is the file we're currently tagging
+        assert isinstance(which_file, Path)
+        if self.current_file and which_file.samefile(self.current_file):
+            self._populate_tags(self.database_to_modify.get_tags(which_file))
 
     def EVENT_file_change_on_disk(self, which_file: Path) -> None:
         """Handle the "file has changed on disk" notification to see whether the file in
@@ -862,6 +891,9 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         if (which_file == self.current_file) and (self.current_file.exists()):
             if pref('auto-play-when-tagging'):
                 gu.view_media([self.current_file])
+
+    def EVENT_file_processing_parameters_change(self, which_file: Path) -> None:
+        pass        # intentionally ignore this event.
 
 
 class ProcessingTreeView(FlexibleTreeview):
@@ -884,10 +916,10 @@ class ProcessingTreeView(FlexibleTreeview):
         """Rebuild the list, based on files scheduled for processing in the currently
         displayed database.
         """
+        db = self.master.master.displayed_database
         self.empty_list()
-        for f in [i for i in self.master.master.database_to_display if self.master.master.database_to_display[i]['next_processing']]:
-            self.insert('', 'end', iid=f, text=f,
-                        values=(f, str(self.master.master.database_to_display[f]['next_processing'])))
+        for f in [i for i in db if db[i]['next_processing']]:
+            self.insert('', 'end', iid=f, text=f, values=(f, shlex.join(db[f]['next_processing'])))
 
 
 class TagsTreeView(FlexibleTreeview):
@@ -925,16 +957,15 @@ class TagsTreeView(FlexibleTreeview):
         """Rebuild the list, based on the tags in the currently displayed database.
         """
         self.empty_list()
-        for t, count in self.master.master.database_to_display.all_tags_with_counts(sorted_order=True).items():
+        for t, count in self.master.master.displayed_database.all_tags_with_counts(sorted_order=True).items():
             self.insert('', 'end', iid=t, text=t, values=(t, str(count)))
 
     def do_rename_tag(self) -> None:
         """Rename the currently selected tag.
         """
         for t in self.selection():
-            gu.rename_tag(database=self.master.master.database_to_display, main_window=self._root(),
+            gu.rename_tag(database=self.master.master.displayed_database, main_window=self._root(),
                           tags_window=self.master.master, tag_to_rename=t)
-            gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_tags_change', which_file=Path(t))
 
     def do_delete_tag(self) -> None:
         """Delete the currently selected tag from the database.
@@ -949,8 +980,8 @@ class TagsTreeView(FlexibleTreeview):
         """
         tags, new_sel_files = self.selection(), set()
         for t in tags:
-            for entry in (f for f in self.master.master.database_to_display if f not in new_sel_files):
-                if t in self.master.master.database_to_display[entry]['tags']:
+            for entry in (f for f in self._root().displayed_database if f not in new_sel_files):
+                if t in self._root().displayed_database.get_tags(Path(entry)):
                     new_sel_files.add(entry)
         if new_sel_files:
             self._root().video_list.scroller.the_list.selection_set(*new_sel_files)
@@ -988,7 +1019,7 @@ class ProcessingQueueWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
                  parent_window: typing.Union[tk.Tk, tk.Toplevel], *pargs, **kwargs):
         tk.Toplevel.__init__(self, *pargs, **kwargs)
         self.parent_window = parent_window
-        self.database_to_display = database_to_display
+        self.displayed_database = database_to_display
         self.title(f"Files to process in {database_to_display.file_location.name}")
         self.protocol('WM_DELETE_WINDOW', self.do_close)
         self.make_widgets()
@@ -1004,6 +1035,8 @@ class ProcessingQueueWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         self.clear_queue_button.pack(side=tk.RIGHT)
         self.edit_button = ttk.Button(button_frame, text="Edit", command=self.do_edit)
         self.edit_button.pack(side=tk.LEFT)
+        self.view_button = ttk.Button(button_frame, text="View", command=self.do_view)
+        self.view_button.pack(side=tk.LEFT)
         self.delete_button = ttk.Button(button_frame, text="Delete", command=self.delete_item)
         self.delete_button.pack(side=tk.LEFT)
         button_frame.pack(side=tk.BOTTOM, expand=tk.NO, fill=tk.X)
@@ -1020,15 +1053,20 @@ class ProcessingQueueWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
 
     def delete_item(self) -> None:
         cur_sel = self.processing_list.selection()
-        if not gu.confirm('Clear all processing plans for ' + f'{cur_sel[0]}' if (len(cur_sel) == 1) else f'these {len(cur_sel)} files' + '?',
-                          parent=self):
+        if not gu.confirm_prompt('Clear all processing plans for ' + (f'{cur_sel[0]}' if (len(cur_sel) == 1) else f'these {len(cur_sel)} files') + '?',
+                                 parent=self):
             self.parent_window.set_window_status_to_canceled(True, True)
             return
         else:
             for f in cur_sel:
-                self.parent_window.database_to_display[f]['next_processing'] = list()
-                if 'next_processing_params' in self.parent_window.database_to_display[f]:
-                    del self.parent_window.database_to_display[f]['next_processing_params']
+                self.parent_window.displayed_database[f]['next_processing'] = list()
+                if 'next_processing_params' in self.parent_window.displayed_database[f]:
+                    del self.parent_window.displayed_database[f]['next_processing_params']
+
+    def do_view(self) -> None:
+        """Open the currently selected video(s) in the default media viewer.
+        """
+        gu.view_media(self.processing_list.selection())
 
     def do_edit(self) -> None:
         """Edit the processing parameters for the selected file(s).
@@ -1041,7 +1079,7 @@ class ProcessingQueueWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
                 'parameters': {
                     'kind': gu.ProcessingParameterPane,
                     'validator': None,
-                    'initial': self.parent_window.database_to_display[f]['next_processing']
+                    'initial': self.parent_window.displayed_database[f]['next_processing']
                 }}, window_title=f"Processing parameters for {f}:")
             if not data:
                 if (i == len(cur_sel)) or gu.ask_yes_or_no(title="Cancel parameter change?",
@@ -1051,11 +1089,11 @@ class ProcessingQueueWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
                 else:
                     continue
             else:
-                self.parent_window.database_to_display[f]['next_processing'] = data['parameters']
+                self.parent_window.displayed_database[f]['next_processing'] = data['parameters']
 
     def do_batch_process(self) -> None:
-        num = self.parent_window.database_to_display._num_files_to_process
-        if gu.confirm_prompt(f"Begin processing {num} file" + 's' if (num > 1) else '' + '?', parent_window=self):
+        num = self.parent_window.displayed_database._num_videos_to_process
+        if gu.confirm_prompt(f"Begin processing {num} file" + ('s' if (num > 1) else '') + '?', parent=self):
             self.parent_window.do_process_videos()
 
     def do_clear_queue(self) -> None:
@@ -1073,21 +1111,27 @@ class ProcessingQueueWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
     # And now the handlers for app events required by BasicWindowMessagingMixIn
     def EVENT_file_deleted(self, which_file: Path) -> None:
         assert isinstance(which_file, Path)
-        #FIXME!
+        self.rebuild_processing_list()
 
     def EVENT_filename_changed(self, old_name: Path,
                                new_name: Path) -> None:
         assert isinstance(old_name, Path)
         assert isinstance(new_name, Path)
-        #FIXME!
+        self.rebuild_processing_list()
 
     def EVENT_file_tags_change(self, which_file: Path) -> None:
-        assert isinstance(which_file, Path)
-        #FIXME!
+        """Nothing to do here, we don't deal with tags.
+        """
+        assert isinstance(which_file, Path)         # intentionally ignore this event
 
     def EVENT_file_change_on_disk(self, which_file: Path) -> None:
+        """We're not really concerned with file contents.
+        """
         assert isinstance(which_file, Path)         # intentionally ignore this event
-        #FIXME!
+
+    def EVENT_file_processing_parameters_change(self, which_file: Path) -> None:
+        assert isinstance(which_file, Path)
+        self.rebuild_processing_list()
 
 
 class TagsInDatabaseWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
@@ -1098,7 +1142,7 @@ class TagsInDatabaseWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         tk.Toplevel.__init__(self, *pargs, **kwargs)
         self.parent_window = parent_window
         self.title(f"Tags in {database_to_display.file_location.name}")
-        self.database_to_display = database_to_display
+        self.displayed_database = database_to_display
         self.protocol("WM_DELETE_WINDOW", self.do_close)
         self.make_widgets()
 
@@ -1158,10 +1202,14 @@ class TagsInDatabaseWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         assert isinstance(new_name, Path)            # intentionally ignore this event.
 
     def EVENT_file_tags_change(self, which_file: Path) -> None:
-        assert isinstance(which_file, Path)         # intentionally ignore this event.
+        assert isinstance(which_file, Path)
+        self.rebuild_tags_list()
 
     def EVENT_file_change_on_disk(self, which_file: Path) -> None:
         assert isinstance(which_file, Path)         # intentionally ignore this event
+
+    def EVENT_file_processing_parameters_change(self, which_file: Path) -> None:
+        pass                                        # intentionally ignore this event.
 
 
 class MainTreeview(FlexibleTreeview):
@@ -1294,11 +1342,9 @@ class MainTreeview(FlexibleTreeview):
         tags = gu.do_tag_files(sel, db)
         if tags:
             for f in sel:
-                for tag in [t.strip() for t in tags]:
-                    if tag not in db[f]['tags']:
-                        db[f]['tags'].append(tag)
-                        self.master.rebuild_single_list_item(f, db)
-                gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_tags_change', which_file=f, exception_windows=(self,))
+                db.add_tags(f, tags)
+                self.master.rebuild_single_list_item(f, db)
+                gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_tags_change', which_file=f, exception_windows=(self.master,))
             self.master.master.master.displayed_database.write_data()
 
     @gu.trap_and_report_errors
@@ -1309,10 +1355,9 @@ class MainTreeview(FlexibleTreeview):
         db = self.master.master.master.displayed_database
         if gu.confirm_prompt(f"Really clear tags from {len(sel)} file(s)?", title="Clear tags?", parent=self):
             for p in sel:
-                db[p]['tags'] = list()
-                db[p]['incrementally_tagged'] = False
+                db.clear_tags(p)
                 self.master.rebuild_single_list_item(p, db)
-                gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_tags_change', which_file=p, exception_windows=[self])
+                gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_tags_change', which_file=p, exception_windows=[self.master])
 
     @gu.trap_and_report_errors
     def schedule_audio_removal(self) -> None:
@@ -1329,6 +1374,8 @@ class MainTreeview(FlexibleTreeview):
         """
         for f in self.master.master.master.yield_current_selection():
             gu.schedule_audio_downsampling(self._root().displayed_database, f, suppress_write=True)
+            gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_processing_parameters_change', f,
+                                                  exception_windows=(self.master,))
         self._root().displayed_database.write_data()
 
     @gu.trap_and_report_errors
@@ -1340,7 +1387,7 @@ class MainTreeview(FlexibleTreeview):
         database = self._root().displayed_database
 
         try:
-            for f in self.master.master.master.yield_current_selection():
+            for f in self._root().yield_current_selection():
                 movie_metadata = database[f]['movie_metadata']
                 ini_width, ini_height = movie_metadata['frame width'], movie_metadata['frame height']
                 data = gu.get_data_from_user({
@@ -1350,9 +1397,11 @@ class MainTreeview(FlexibleTreeview):
                 if data:
                     changed = True
                     database.schedule_video_resize(which_file=f, new_width=data['new width'], new_height=data['new height'], suppress_write=True)
+                    gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_processing_parameters_change', f,
+                                                          exception_windows=(self._root(),))
         finally:
             if changed:
-                self.master.master.master.displayed_database.write_data()
+                self._root().displayed_database.write_data()
 
     def schedule_aspect_ratio_change(self) -> None:
         """A convenience wrapper for the friendly version near the top of this module.
@@ -1381,6 +1430,8 @@ class MainTreeview(FlexibleTreeview):
         """
         for f in self._root().yield_current_selection():
             self._root().displayed_database.schedule_video_rotation(f, how_much=how_much, suppress_write=True)
+            gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_processing_parameters_change', self.current_file,
+                                                  exception_windows=(self,))
         self._root().displayed_database.write_data()
 
     @gu.trap_and_report_errors
@@ -1389,9 +1440,11 @@ class MainTreeview(FlexibleTreeview):
         """Schedule a horizontal and/or vertical flip of the video(s) selected for the
         next processing run.
         """
-        for f in self.master.master.master.yield_current_selection():
-            self.master.master.master.displayed_database.schedule_video_flip(f, horizontal=horizontal,
-                                                                             vertical=vertical, suppress_write=True)
+        for f in self._root().yield_current_selection():
+            self._root().displayed_database.schedule_video_flip(f, horizontal=horizontal, vertical=vertical,
+                                                                suppress_write=True)
+            gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_processing_parameters_change', f,
+                                                  exception_windows=(self.parent,))
         self.master.master.master.displayed_database.write_data()
 
     @gu.trap_and_report_errors
@@ -1567,11 +1620,11 @@ class VideoFilter(ttk.Frame):
         This is perhaps counterintuitive: it is the boolean inverse of the question
         "should this item be in the list?"
         """
-        assert id in self.master.master.displayed_database
+        assert id in self._root().displayed_database
         comparator = utils.default_sort(match_text).strip()
         if comparator in id:
             return False
-        for t in self.master.master.displayed_database[id]['tags']:
+        for t in self._root().displayed_database.get_tags(Path(id)):
             if comparator in utils.default_sort(t).strip():
                 return False
         return True
@@ -1584,15 +1637,15 @@ class VideoFilter(ttk.Frame):
 
         The return value has the same meaning as in the other filterbar filter
         functions: True means it SHOULD BE FILTERED (i.e., not appear on the list), and
-        False means it SHOULD NOT BE FILTERED (i.e., should not appear on the list).
+        False means it SHOULD NOT BE FILTERED (i.e., should appear on the list).
         """
-        assert id in self.master.master.displayed_database
+        assert id in self._root().displayed_database
         comparator = set([utils.default_sort(i).strip() for i in utils.default_sort(match_text).strip().split()])
         title = Path(id)
         title_comparator = set([title.parent] + [utils.default_sort(i).strip() for i in utils.default_sort(title.name).strip().split()])
         if comparator.intersection(title_comparator):
             return False
-        if comparator.intersection(set([utils.default_sort(i).strip() for i in self.master.master.displayed_database[id]['tags']])):
+        if comparator.intersection(set([utils.default_sort(i).strip() for i in self._root().displayed_database.get_tags(Path(id))])):
             return False
         return True
 
@@ -1607,9 +1660,9 @@ class VideoFilter(ttk.Frame):
         functions: True means it SHOULD BE FILTERED (i.e., not appear on the list), and
         False means it SHOULD NOT BE FILTERED (i.e., should not appear on the list).
         """
-        assert id in self.master.master.displayed_database
+        assert id in self._root().displayed_database
         id_comparator = utils.default_sort(id).strip()
-        tags_comparator = [utils.default_sort(i).strip() for i in self.master.master.displayed_database[id]['tags']]
+        tags_comparator = [utils.default_sort(i).strip() for i in self._root().displayed_database.get_tags(Path(id))]
         for w in [utils.default_sort(i).strip() for i in utils.default_sort(match_text).strip().split()]:
             if w in id_comparator:
                 continue
@@ -1631,11 +1684,11 @@ class VideoFilter(ttk.Frame):
         functions: True means it SHOULD BE FILTERED (i.e., not appear on the list), and
         False means it SHOULD NOT BE FILTERED (i.e., should not appear on the list).
         """
-        assert id in self.master.master.displayed_database
+        assert id in self._root().displayed_database
         regex = utils.regex_compile(match_text)
         if re.match(regex, Path(id).name):
             return False
-        for t in self.master.master.displayed_database[id]['tags']:
+        for t in self._root().displayed_database.get_tags(Path(id)):
             if re.match(regex, t):
                 return False
         return True
@@ -1678,7 +1731,7 @@ class VideoFilter(ttk.Frame):
             new_sel = tuple(set(old_sel).intersection(set(scroller.get_children())))
             if new_sel:
                 scroller.selection_set(new_sel)
-                scroller.see(new_sel)
+                scroller.see(scroller.selection())
 
     def _apply_immediately(self) -> None:
         """Forces the current filter to definitely be re-applied to the list of displayed
@@ -1704,8 +1757,7 @@ class VideoFilter(ttk.Frame):
 
     def change_match_mode(self, *event) -> None:
         self.match_mode.selection_clear()
-        self.last_keystroke = 0                 # Trick the "has it been long enough since we typed?" check.
-        self.handle_entry_change()
+        self._apply_immediately()
 
     def make_widgets(self):
         ttk.Label(self, text="Quick filter: ").pack(side=tk.LEFT, expand=tk.NO)
@@ -1819,18 +1871,19 @@ class VideoScroller(ttk.Frame):
             ret.append('')
         except(Exception,) as errrr:
             pass
-        if 'tags' in file_data:
-            ret.append(', '.join(file_data['tags']))
-        else:
-            ret.append('')
+
+        ret.append(', '.join(which_database.get_tags(Path(which_file))))
+
         try:  # file last modified time
             ret.append(str(datetime.datetime.fromtimestamp(file_data['file_metadata']['st_mtime'])))
         except Exception as errrr:
             ret.append('')
+
         try:  # file size
             ret.append(str(file_data['file_metadata']['cache_size']))
         except Exception as errrr:
             ret.append('')
+
         ret.append(str(Path(which_file).parent) + os.path.sep)  # Add the file location.
 
         return ret
@@ -1986,24 +2039,34 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
             self.set_default_window_status(immediate=False)
 
     # And now the handlers for app events required by BasicWindowMessagingMixIn
-    def EVENT_file_deleted(self, which_file: typing.Union[str, Path]) -> None:
+    def EVENT_file_deleted(self, which_file: Path) -> None:
         """Remove the deleted file from the file list.
         """
+        assert isinstance(which_file, Path)
         self.video_list.scroller.delete_list_item(str(which_file))
 
-    def EVENT_filename_changed(self, old_name: typing.Union[str, Path],
-                               new_name: typing.Union[str, Path]) -> None:
-        pass  # FIXME! update main window list
+    def EVENT_filename_changed(self, old_name: Path,
+                               new_name: Path) -> None:
+        assert isinstance(old_name, Path)
+        assert isinstance(new_name, Path)
+        pass    # FIXME! update main window list
 
-    def EVENT_file_tags_change(self, which_file: typing.Union[str, Path]) -> None:
+    def EVENT_file_tags_change(self, which_file: Path) -> None:
         """Rebuild the entry list for WHICH_FILE.
         """
+        assert isinstance(which_file, Path)
         self.video_list.scroller.rebuild_single_list_item(which_file, self.displayed_database)
 
-    def EVENT_file_change_on_disk(self, which_file: typing.Union[str, Path]) -> None:
+    def EVENT_file_change_on_disk(self, which_file: Path) -> None:
         """Rebuild the entry list for WHICH_FILE.
         """
+        assert isinstance(which_file, Path)
         self.video_list.scroller.rebuild_single_list_item(which_file, self.displayed_database)
+
+    def EVENT_file_processing_parameters_change(self, which_file: Path) -> None:
+        """Currently, we don't deal with processing parameters in any way.
+        """
+        pass        # intentionally ignore this event.
 
     def set_default_window_status(self, immediate=True):
         """Convenience function to set the window's status bar to its default text.
@@ -2194,8 +2257,8 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         files are selected, what is copied is a JSON-encoded dictionary mapping
         filenames to shell-quoted strings representing the tags for those files.
         """
-        self._copy_multi_file_data(lambda d: shlex.join(self.displayed_database[d]['tags']),
-                                   lambda d: utils.jsonify({str(f): shlex.join(self.displayed_database[f]['tags']) for f in d}))
+        self._copy_multi_file_data(lambda d: shlex.join(self.displayed_database.get_tags(d)),
+                                   lambda d: utils.jsonify({str(f): shlex.join(self.displayed_database.get_tags(f)) for f in d}))
 
     def do_copy_JSON_data(self) -> None:
         """Copy the full data stored about any selected files in the database to the
@@ -2340,7 +2403,8 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         if data:
             self.set_window_status("Scheduling re-containerization of videos in deprecated formats ...", True, False)
             gu.redirect_prints_to_status_bar(self.status_bar, True, mh.schedule_deprecated_recontainerizing,
-                                             self.displayed_database, data['Re-containerize even if size increases'])
+                                             self.displayed_database, data['Re-containerize even if size increases'],
+                                             add_callback=lambda f: gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_processing_parameters_change', f))
             self.set_default_window_status(False)
         else:
             self.set_window_status_to_canceled(True)
@@ -2370,7 +2434,9 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         })
         if data:
             mh.schedule_large_downsizing(which_store=self.displayed_database, max_width=data['maximum width'],
-                                         max_height=data['maximum height'], even_if_size_increase=data['even if size goes up'])
+                                         max_height=data['maximum height'],
+                                         even_if_size_increase=data['even if size goes up'],
+                                         add_callback=lambda p: gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_processing_parameters_change', p))
         else:
             self.set_window_status_to_canceled(True)
 
@@ -2383,7 +2449,9 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         """
         data = gu.get_data_from_user({"even if size goes up": {'kind': bool, 'validator': None, 'initial': False}})
         if data:
-            mh.schedule_hi_bitrate_downsizing(self.displayed_database, data['even if size goes up'])
+            mh.schedule_hi_bitrate_downsizing(self.displayed_database, data['even if size goes up'],
+                                              add_callback=lambda p: gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_processing_parameters_change', p,
+                                                                                                             exception_windows=(self,)))
         else:
             self.set_window_status_to_canceled(True)
 
@@ -2470,7 +2538,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         self.set_window_status("Marking all files with tags as incrementally tagged", immediate=True)
         previously_marked = len([f for f in self.displayed_database if (('incrementally_tagged' in self.displayed_database[f]) and self.displayed_database[f]['incrementally_tagged'])])
         for f in self.displayed_database:
-            if 'tags' in self.displayed_database[f] and self.displayed_database[f]['tags']:
+            if self.displayed_database.get_tags(f):
                 self.displayed_database[f]['incrementally_tagged'] = True
         now_marked = len([f for f in self.displayed_database if (('incrementally_tagged' in self.displayed_database[f]) and self.displayed_database[f]['incrementally_tagged'])])
         self.set_window_status(f'Marked {now_marked - previously_marked} as incrementally tagged.', immediate=True)
@@ -2489,7 +2557,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         self.set_window_status("Marking all files without tags as not incrementally tagged ...", immediate=True)
         previously_marked = len([f for f in self.displayed_database if (('incrementally_tagged' in self.displayed_database[f]) and self.displayed_database[f]['incrementally_tagged'])])
         for f in self.displayed_database:
-            if ('tags' not in self.displayed_database[f]) or (not self.displayed_database[f]['tags']):
+            if not self.displayed_database.get_tags(f):
                 self.displayed_database[f]['incrementally_tagged'] = False
         now_marked = len([f for f in self.displayed_database if (('incrementally_tagged' in self.displayed_database[f]) and self.displayed_database[f]['incrementally_tagged'])])
         self.set_window_status(f'Marked {previously_marked - now_marked} as not incrementally tagged.', immediate=True)
@@ -2661,9 +2729,13 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         """Clear the processing queue, so that we no longer have any plans to process any
         videos.
         """
+        previously_scheduled_to_process = self.displayed_database._videos_to_process()
         if gu.confirm_prompt("Are you sure you want to empty the processing queue and forget all plans to reprocess videos?", "Really Empty Queue?", parent=self):
             self.displayed_database.empty_processing_queue(confirm=True)
             self.set_window_status("Processing queue emptied.", True, True)
+        for f in previously_scheduled_to_process:
+            gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_processing_parameters_change', f,
+                                                  exception_windows=(self,))
 
     def _video_processing_update(self, num_items: int,
                                  which_file: typing.Union[str, Path]) -> None:
@@ -2679,7 +2751,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         """
         # Intentionally refrain from excluding SELF from the message broadcast: we want to trigger that processing.
         gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_change_on_disk', which_file=which_file)
-        # FIXME: eventually, we'll want to update a status bar here, no?
+        # FIXME: eventually, we'll want to update a progress bar here, no?
         self.update_idletasks()
 
     @gu.only_if_DB_loaded
@@ -2713,6 +2785,8 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         finally:
             sys.stdout, sys.stderr = old_stdout, old_stderr
             self.rebuild_list()
+            if ('files to process' in self.subwindows) and (self.subwindows['files to process']):
+                self.subwindows['files to process'].rebuild_processing_list()
 
     @gu.only_if_DB_loaded
     @gu.trap_and_report_errors
@@ -3237,7 +3311,9 @@ def parse_args(args: typing.Iterable) -> MainWindow:
 
 if __name__ == "__main__":
     if False:           # Former test harness
-        print(gu.get_data_from_user({'name': {'kind': str, 'validator': None}, 'age': {'kind': int, 'validator': None}, 'is awesome?': {'kind': bool, 'validator': None}}))
+        print(gu.get_data_from_user({'name': {'kind': str, 'validator': None},
+                                     'age': {'kind': int, 'validator': None},
+                                     'is awesome?': {'kind': bool, 'validator': None}}))
         sys.exit(0)
 
     force_test = False
@@ -3247,7 +3323,7 @@ if __name__ == "__main__":
             '/home/patrick/Photos/2022-08-27/20220827_213524.mp4',
             '/home/patrick/Photos/2022-08-27/20220827_210541.mp4',
         ]).mainloop()
-    if len(sys.argv) == 1:                                  # no file specified
+    elif len(sys.argv) == 1:                                  # no file specified
         setup().mainloop()
     else:
         parse_args(sys.argv[1:]).mainloop()                 # parse_args will call & return the result of setup()

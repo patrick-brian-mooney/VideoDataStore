@@ -51,6 +51,7 @@ ERR_NONSTANDARD_MUXING = re.compile("muxing (.*) at (\d*)hz is not standard" )  
 ERR_BAD_HEIGHT = 'height not divisible by'
 ERR_CANNOT_FILTER_WHEN_COPYING = "filtering and streamcopy cannot be used together"
 ERR_NO_OUTPUT_FORMAT_FOUND = "unable to find a suitable output format"
+ERR_BAD_WIDTH_OR_HEIGHT = re.compile("invalid too big or non positive size for width '(\d*)' or height '(\d*)'")
 
 
 # And also specify which codecs apply to which stream.
@@ -67,6 +68,8 @@ def _needs_codec_change(ffmpeg_output: str) -> typing.Tuple[bool, bool]:
     bad_codecs = set()
     for res in ERR_EXPERIMENTAL_CODEC_USAGE.findall(ffmpeg_output):
         codec, container = res
+        if ']' in codec:
+            codec = codec[1 + codec.rfind(']'):].strip()
         bad_codecs.add(codec)
     for codec in ERR_TAG_NOT_FOUND.findall(ffmpeg_output):
         bad_codecs.add(codec)
@@ -152,8 +155,13 @@ def _handle_processing_error(which_db: 'MetadataStore',
         # If we haven't found another strategy for dealing with this problem yet, give up on processing this file.
         if not handled:
             print("   ... abandoning attempt to process file!")
-            which_db[which_file]['next_processing'] = list()
+            params = list()
             handled = True
+
+    if re.search(ERR_BAD_WIDTH_OR_HEIGHT, low_output):
+        print("   ... validating crop rectangle ...")
+        params = which_db.validate_crop_dimensions(which_file)       # FIXME! If we managed to change the crop, print something!
+        handled = True
 
     if handled:
         which_db[which_file]['next_processing'] = params
@@ -272,7 +280,6 @@ def _two_pass_video_process(which_db: 'MetadataStore',
     assert outfile.suffix.lower().strip() == pref('proc_file_ext')  # Currently, this assumption is baked in below. #FIXME
 
     try:
-        movie_metadata = which_db[which_file]['movie_metadata']
         width, height = fu.get_video_dim_after_processing(which_db, which_file)
         bitrate = utils.kush_gauge(width, height)
 
@@ -377,7 +384,8 @@ def process_video(which_db: 'MetadataStore',
             initial_arguments = [pref('nice_loc'), '-n', str(pref('nice_value'))]
         else:
             initial_arguments = list()
-        initial_arguments.extend([pref('ffmpeg_loc'), '-y', '-threads', str(pref('num_ffmpeg_threads')), "-i", str(which_file)] + which_db[which_file]['next_processing'])
+        initial_arguments.extend([pref('ffmpeg_loc'), '-y', '-threads', str(pref('num_ffmpeg_threads')),
+                                  "-i", str(which_file)] + which_db[which_file]['next_processing'])
 
         # Code that's about to be called makes a lot of assumptions that -acodec and -vcodec are only specified
         # once. First, check to make sure that's true, then check to make sure they're specified at all.
@@ -893,11 +901,12 @@ class MetadataWriter(threading.Thread):
 #                               timestamp saying when it was extracted.
 #   'next_processing'       : list of strings: parameters to be passed to ffmpeg next time a movie re-processing run
 #                               happens.
-#   'next_processing_params':
+#   'next_processing_params': dict: indicates constraints on the file's process. These are not command-line parameters,
+#                               but rather notes on goals that processing will try to achieve.
 #   'file_metadata'         : dict: cached metadata from the filesystem.
 #   'original_mdate'        : Unix timestamp for when the file was first indexed.
-#   'incrementally_tagged'  : boolean: has video been tagged incrementally through the incremental tagging process?
-#   'incremental_temp_skip' : boolean: file has been temporarily skipped in the incremental tagging process.
+#   'incrementally_tagged'  : datetime: when video was tagged incrementally through the incremental tagging process.
+#   'incremental_temp_skip' : datetime: when file was temporarily skipped in the incremental tagging process.
 
 
 class MetadataStore(MutableMapping):
@@ -1585,11 +1594,45 @@ class MetadataStore(MutableMapping):
         """
         assert isinstance(which_file, Path)
         which_file = which_file.resolve()
+
         if 'tags' in self[which_file]:
             if tag not in self[which_file]['tags']:
                 self[which_file]['tags'] += [tag]
         else:
             self[which_file]['tags'] = [tag]
+
+        if not suppress_write:
+            self.write_data()
+
+    def add_tags(self, which_file: Path,
+                 tags: typing.Iterable[str],
+                 suppress_write: bool = False) -> None:
+        """Adds all tags in TAGS to the database entry for WHICH_FILE.
+
+        Writes the database to disk, unless SUPPRESS_WRITE is False.
+        """
+        assert isinstance(which_file, Path)
+        which_file = which_file.resolve()
+
+        for t in tags:
+            self.add_tag(which_file, t, suppress_write=True)
+        if not suppress_write:
+            self.write_data()
+
+    def set_tags(self, which_file: Path,
+                 tags: typing.Iterable[str],
+                 suppress_write: bool = False) -> None:
+        """Sets the known tags for WHICH_FILE to be exactly and precisely TAGS, erasing
+        everything else.
+        """
+        assert isinstance(which_file, Path)
+        assert isinstance(tags, typing.Iterable)
+        for t in tags:
+            assert isinstance(t, str)
+
+        self[which_file]['tags'] = list()
+        for t in tags:
+            self.add_tags(which_file, tags, suppress_write=True)
         if not suppress_write:
             self.write_data()
 
@@ -1598,9 +1641,17 @@ class MetadataStore(MutableMapping):
         """
         assert isinstance(which_file, Path)
         which_file = which_file.resolve()
+
         if 'tags' not in self[which_file]:
             self[which_file]['tags'] = list()
+
         return self[which_file]['tags']
+
+    def delete_tags(self, which_file: Path) -> None:
+        """Delete all tags from WHICH_FILE.
+        """
+        assert isinstance(which_file, Path)
+        self[which_file]['tags'] = list()
 
     def get_tags_starting_with(self, prefix: str) -> typing.List[str]:
         """Get a list of all tags known by this object that begin with the string
@@ -1627,16 +1678,27 @@ class MetadataStore(MutableMapping):
                         self.add_tag(f, tag_name, suppress_write=True)
         self.write_data()
 
-    def get_files_with_tag(self, which_tag: str) -> typing.List[Path]:
+    def get_files_with_tag(self, which_tag: str,
+                           cmp_func: typing.Optional[typing.Callable] = None) -> typing.List[Path]:
         """Given a tag, return a list of all files known by the MetadataStore that have that
-        tag associated with them. Comparisons on tags, as always, are performed
-        without regard to case.
+        tag associated with them. Comparisons on tags are performed without regard to
+        case, unless a different CMP_FUNC is specified, in which case it does the string
+        normalization
         """
+        def default_cmp_func(what: str) -> str:
+            """Default function to find the "comparison form" of a string. This is the default
+            function used for finding this information if none is supplied in the CMP_FUNC
+            parameter.
+            """
+            return what.strip().lower()
+
+        cmp_func = cmp_func or default_cmp_func
+
         ret = list()
         which_tag = which_tag.strip().lower()
         for f in self:
             if 'tags' in self[f]:
-                if which_tag in [t.strip().lower() for t in self[f]['tags']]:
+                if which_tag in [cmp_func(t) for t in self[f]['tags']]:
                     ret.append(Path(f))
         return ret
 
@@ -1657,13 +1719,29 @@ class MetadataStore(MutableMapping):
         except (KeyError,):
             return 0
 
-    def get_video_frame_size(self, which_file: typing.Union[str, Path]) -> int:
+    def get_video_frame_size(self, which_file: Path) -> int:
         """Get the cached area (in pixels) for WHICH_FILE, assuming it is cached in SELF.
         """
+        assert isinstance(which_file, Path)
+
         try:
             return int(self[which_file]["movie_metadata"]["frame height"]) * int(self[which_file]["movie_metadata"]["frame width"])
         except (KeyError, ValueError, TypeError):
             return 0
+
+    def get_video_frame_dimensions(self, which_file: Path) -> typing.Union[typing.Tuple[int, int], None]:
+        """Return a (width, height) tuple representing the width and height of
+        WHICH_FILE, as those stats are represented in SELF.
+
+        If the data isn't cached or can't be interpreted, return None.
+        """
+        assert isinstance(which_file, Path)
+
+        try:
+            metadata = self[which_file]['movie_metadata']
+            return int(metadata['frame height']), int(metadata['frame width'])
+        except (KeyError, ValueError, TypeError):
+            return None
 
     def _ensure_next_processing(self, which_file: Path) -> None:
         """Makes ABSOLUTELY SURE that self[which_file] has a 'next_processing' list and a
@@ -1684,7 +1762,9 @@ class MetadataStore(MutableMapping):
         required than simply clearing the list of ffmpeg parameters to be used on the
         next run. When that happens, functions that call this method will be compliant,
         while functions that simply set 'next_processing' to an empty list will be
-        introducing subtle probelsm to databases.
+        introducing subtle problems to databases.
+
+        GUI code calling this should dispatch EVENT_file_processing_parameters_change.
         """
         self[which_file]['next_processing'] = list()
 
@@ -1700,6 +1780,8 @@ class MetadataStore(MutableMapping):
         Unless suppress_write is True (the default), writes the database to disk after
         the change is made. Because this is a small operation and the method is often
         called quite often, the default for SUPPRESS_WRITE, unusually, is True.
+
+        GUI code calling this should dispatch EVENT_file_processing_parameters_change.
         """
         assert isinstance(which_file, Path)
         if only_if_absent and (argument in self[which_file]['next_processing']):
@@ -1764,7 +1846,7 @@ class MetadataStore(MutableMapping):
         self._ensure_next_processing(which_file)
 
         f = fu.get_video_filterchain(self[which_file]['next_processing'])
-        f.set_key_value_pair(key=vf_key, value=vf_value, allow_repeated=allow_repeated)
+        f.set_key_value_pair(key=vf_key, value=vf_value, allow_repeated=allow_repeated, before=before)
         self[which_file]['next_processing'] = fu.set_argument_parameter(self[which_file]['next_processing'],
                                                                         '-vf', f.as_str())
 
@@ -1883,6 +1965,40 @@ class MetadataStore(MutableMapping):
             return fu.specified_video_codec(self[which_file]['next_processing'])
         except (KeyError,):
             return None
+
+    def _get_planned_crop(self, which_file: Path) -> typing.Union[utils.Rect, None]:
+        """Query the plans for cropping, if there are any, and return them. If there is
+        no plan to crop, return None.
+        """
+        assert isinstance(which_file, Path)
+        self._ensure_next_processing(which_file)
+        return fu.specified_crop_size(self[which_file]['next_processing'])
+
+    def _set_planned_crop(self, which_file: Path,
+                          new_crop: utils.Rect) -> None:
+        """Schedule the file to be cropped to NEW_CROP on the next processing run. If there
+        are already existing plans to crop, they are silently overwritten.
+        """
+        assert isinstance(which_file, Path)
+        self._ensure_next_processing(which_file)
+        self[which_file]['next_processing'] = fu.set_crop(self[which_file]['next_processing'], new_crop)
+
+    def validate_crop_dimensions(self, which_file: Path) -> typing.List[str]:
+        """Check the planned crop rectangle for WHICH_FILE, if we have cropping scheduled
+        for WHICH_FILE, and ensure that it's a valid cropping rectangle.
+
+        Returns the entire set of "next_processing" params after validating the cropping
+        rectangle is valid. Does no other validation of any kind.
+        """
+        assert isinstance(which_file, Path)
+
+        old_crop = self._get_planned_crop(which_file)
+        if old_crop:                                    # no crop planned? Nothing to do!
+            new_crop = old_crop.copy()
+            new_crop.constrain(utils.Rect(utils.Point(0, 0), utils.Point(*self.get_video_frame_dimensions(which_file))))
+            if new_crop != old_crop:
+                self._set_planned_crop(which_file, new_crop)
+        return self[which_file]["next_processing"]
 
     def validate_codec_specs(self, which_file: Path) -> None:
         """Makes sure that the codec options specified in the 'next_processing' list for
@@ -2297,11 +2413,23 @@ class MetadataStore(MutableMapping):
 
 
 # Utility functions for scheduling work to be done on files.
+def sample_add_callback_func(which_file: Path) -> None:
+    """This is how to declare an appropriate callback function for the ADD_CALLBACK
+    parameter to various functions below.
+    """
+    assert isinstance(which_file, Path)  # etc.
+
+
 def schedule_deprecated_recontainerizing(which_store: MetadataStore,
-                                         even_if_size_increase: bool = False) -> None:
+                                         even_if_size_increase: bool = False,
+                                         add_callback: typing.Optional[typing.Callable] = None) -> None:
     """Take any Flash videos with the .flv extension and transfer their data to an
     .mp4 container. Also do the same for containers in other deprecated formats, as
-    defined in the 'deprecated_containers' prefs key.
+    defined in the 'deprecated_containers' prefs key. If EVEN_IF_SIZE_INCREASE is
+    True, notes that for processing. If ADD_CALLBACK is specified, it should be a
+    function that takes a single parameter, a Path to the file that's been added or
+    modified for the next processing run. It will be called for every file added to the
+    processing queue or whose parameters have been modified.
 
     On the first pass, we just try copying the internal codec data, though of course
     if that doesn't work a second pass with re-encoding will be scheduled.
@@ -2329,6 +2457,8 @@ def schedule_deprecated_recontainerizing(which_store: MetadataStore,
             # processing step has already turned it on.
             which_store[p]['next_processing_params']['allow_size_increase'] = even_if_size_increase or which_store[p]['next_processing_params']['allow_size_increase']
             total += 1
+            if add_callback:
+                add_callback(p)
     if total:
         print("Scheduled %d videos in deprecated formats for recontainerization!" % total)
 
@@ -2337,7 +2467,8 @@ def schedule_large_downsizing(which_store: MetadataStore,
                               max_width: int = None,
                               max_height: int = None,
                               even_if_size_increase: bool = False,
-                              even_if_recompressed: bool = False) -> None:
+                              even_if_recompressed: bool = False,
+                              add_callback: typing.Optional[typing.Callable] = None) -> None:
     """Convenience function: Go through videos with cached metadata and schedule those
     that are large for downsampling on the next processing run.
 
@@ -2346,6 +2477,10 @@ def schedule_large_downsizing(which_store: MetadataStore,
     Already-recompressed videos are excluded unless EVEN_IF_RECOMPRESSED is True.
     Video recompression that increases the size of the file will be abandoned unless
     EVEN_IF_SIZE_INCREASE is True.
+
+    If ADD_CALLBACK is specified, it must be a function that takes a single
+    parameter -- the path to a file -- and which will be calld with the path to
+    every file added to the to-process list.
     """
     if not max_width:
         max_width = pref('max_video_width')
@@ -2362,6 +2497,8 @@ def schedule_large_downsizing(which_store: MetadataStore,
         # On this next setting: if the answer is "No," we don't want to turn it off for this file if another
         # processing step has already turned it on.
         which_store[f]['next_processing_params']['allow_size_increase'] = even_if_size_increase or which_store[f]['next_processing_params']['allow_size_increase']
+        if add_callback:
+            add_callback(f)
 
         if ((i + 1) % 100 == 0) or ((i + 1) >= len(large_videos) - 3):
             print("Scheduled %d of %d videos for downsampling!" % (i + 1, len(large_videos)))
@@ -2369,16 +2506,21 @@ def schedule_large_downsizing(which_store: MetadataStore,
 
 
 def schedule_hi_bitrate_downsizing(which_store: MetadataStore,
-                                   even_if_size_increase: bool = False) -> None:
+                                   even_if_size_increase: bool = False,
+                                   add_callback: typing.Optional[typing.Callable] = None) -> None:
     """Convenience function: Go through videos with cached metadata and schedule those
     that use a high bitrate for downsampling on the next processing run.
+
+    If ADD_CALLBACK is specified, it must be a function that takes a single
+    parameter -- the path to a file -- and which will be calld with the path to
+    every file added to the to-process list.
     """
     def find_hi_bitrate(p: Path, rec: dict) -> bool:
         """Evaluates whether a given video, based on its metadata, is exceeding its target
         bitrate by a large enough amount to be worth re-encoding for space savings.
 
         Sanity checks: if we don't know the height or width, or can't make integers of
-        them, we shouldn't touch  the video. This is obviously not nearly enough error-
+        them, we shouldn't touch the video. This is obviously not nearly enough error-
         checking, and yet it's all we're currently doing.
         """
         if ('frame height' not in rec) or ('frame width' not in rec) or ('bitrate' not in rec):
@@ -2398,6 +2540,8 @@ def schedule_hi_bitrate_downsizing(which_store: MetadataStore,
         which_store.schedule_video_resize(f, suppress_write=True)  # 'resize' works as well as if it were 'recompress' here.
         if even_if_size_increase:
             which_store[f]['next_processing_params']['allow_size_increase'] = True
+        if add_callback:
+            add_callback(f)
         if ((i + 1) % 100 == 0) or ((i + 1) >= len(hi_bitrate_videos) - 3):
             if i > 0:
                 which_store.write_data()
@@ -2461,7 +2605,7 @@ def schedule_spurious_stream_elimination(which_store: MetadataStore,
         return False  # If none of the criteria above are met, the video file is not polyploid.
 
     polyploid_videos = which_store.select_videos_from_movie_metadata(find_polyploid_videos, exclude_recompressed_files=False)
-    polyploid_videos = [v for v in polyploid_videos if '-map' not in which_store[v]['next_processing']]     #FIXME! Don't just check for -map, abstract the detection!
+    polyploid_videos = [v for v in polyploid_videos if '-map' not in which_store[v]['next_processing']]     # FIXME! Don't just check for -map, abstract the detection!
     for i, f in enumerate(sorted(polyploid_videos)):
         which_store._ensure_next_processing(f)
         keepers = stream_chooser(f"Spurious streams: {f} ({i} of {len(polyploid_videos)})",
@@ -2480,6 +2624,7 @@ def schedule_audio_recompression(which_store: MetadataStore) -> None:
     FIXME: BROKEN: this sometimes results in re-encoded audio being silent!
     """
     print("WARNING! This scheduler is broken: it damages audio streams!")
+
     def find_wasteful_audio(p: Path, rec: dict) -> bool:
         if ('audio stream count' in rec) and (isinstance(rec['audio stream count'], int)) and (rec['audio stream count'] > 1):
             print("WARNING: %s has multiple audio streams, not touching audio ..." % p)

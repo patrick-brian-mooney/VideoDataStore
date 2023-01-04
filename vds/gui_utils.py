@@ -287,15 +287,13 @@ def text_to_clipboard(source_widget,                    # Any widget or window o
 
 def delete_video(which_database: 'MetadataStore',
                  which_file: Path,
-                 parent_window: typing.Optional[typing.Union[typing.Type[tk.Tk], typing.Type[tk.Toplevel]]] = None,
+                 parent_window: typing.Union[typing.Type[tk.Tk], typing.Type[tk.Toplevel]],
                  suppress_write: bool = False) -> None:
     """Delete the entry for WHICH_FILE from the WHICH_DATABASE, permanently (after
     confirming, if we are allowed to confirm).
 
     Sends out a 'file deleted' notification to all windows that are subclasses of
     BasicWindowMessagingMixIn except for PARENT_WINDOW.
-
-    # FIXME: check that functions that call this supply a PARENT_WINDOW!
     """
     assert isinstance(which_file, Path)
     try:
@@ -403,6 +401,7 @@ def schedule_aspect_ratio_change(database: 'MetadataStore',
                 new_width = round(new_height * new_aspect_ratio)
                 database.schedule_aspect_ratio_change(which_file=f, new_height=new_height, new_width=new_width,
                                                       fully_reencode=data['re-encode video'])
+                BasicWindowMessagingMixIn.dispatch('EVENT_file_processing_parameters_change', f)
     finally:
         if changed:
             database.write_data()
@@ -447,7 +446,9 @@ def _schedule_cut(database: 'MetadataStore',
         new_params = old_params[:]
         if already_reencoding:
             if selected_vcodec not in (None, "copy"):       #FIXME! This should be an info box, not an error.
-                error_message_box("You chose not to re-encode the video, but processing options requiring re-encoding have already been specified as part of another processing operation for this file. The video will be re-encoded.")
+                error_message_box("You chose not to re-encode the video, but processing options requiring re-encoding "
+                                  "have already been specified as part of another processing operation for this file. "
+                                  "The video will be re-encoded.")
         else:
             if data['re-encode']:
                 new_params = fu.set_argument_parameter(new_params, '-vcodec', pref('default_video_codec'))
@@ -499,10 +500,8 @@ def schedule_frame_trim(parent_window: typing.Union[typing.Type[tk.Tk], typing.T
         for f in which_files:
             new_dim = get_video_trim_size(parent_window, f)
             if new_dim:
-                assert len(new_dim) == 4, f"ERROR! get_video_trim_size() returned dimensions with {len(new_dim)} numbers instead of 4!"
-                top, left, bottom, right = new_dim
-                argument_param = f'{right-left}:{bottom-top}:{left}:{top}'
-                database.set_vf_option(f, 'crop', argument_param, before=('scale',), suppress_write=True)       # FIXME! Check whether this is reliably placed before a 'scale' argument!
+                database.set_vf_option(f, 'crop', new_dim.as_colon_delim(), before=('scale',), suppress_write=True)       # FIXME! Check whether this is reliably placed before a 'scale' argument!
+                database.validate_crop_dimensions(f)
                 changed = True
     finally:
         if changed:
@@ -552,12 +551,12 @@ def rename_tag(database: 'MetadataStore',
         cmp_func = utils.case_insensitive_tag_comparator if (data['case-insensitive match']) else utils.case_sensitive_tag_comparator
         to_rename, rename_to = data['tag to rename'], data['rename to']
 
-        for f in database:
-            cmp_tags = [cmp_func(s) for s in database[f]['tags']]
+        for f in database.get_files_with_tag(to_rename):
+            cmp_tags = [cmp_func(s) for s in database.get_tags(f)]
             if cmp_func(to_rename) in cmp_tags:
-                where = cmp_tags.index(cmp_func(to_rename))                             # preserve relative location of tag
+                where = cmp_tags.index(cmp_func(to_rename))                     # preserve relative location of tag
                 database[f]['tags'][where] = rename_to
-                database[f]['tags'] = list(collections.OrderedDict.fromkeys(database[f]['tags']).keys())      # eliminate duplicates
+                database.set_tags(f, collections.OrderedDict.fromkeys(database[f]['tags']).keys())  # eliminate duplicates
                 main_window.video_list.scroller.rebuild_single_list_item(which_file=f, which_database=database)
                 changed += 1
                 BasicWindowMessagingMixIn.dispatch('EVENT_file_tags_change', which_file=Path(f))
@@ -608,7 +607,7 @@ def delete_tag(database: 'MetadataStore',
 
 
 # Mix-in class for application windows that allows them to respond to events, such as file-renaming, in other windows.
-class BasicWindowMessagingMixIn:
+class BasicWindowMessagingMixIn(abc.ABC):
     """Mix this class in to declare that an application window supports messaging about
     events that occur in other windows. This class provides default methods that do
     nothing and need to be overridden in subclasses. It also provides a useful message-
@@ -664,13 +663,24 @@ class BasicWindowMessagingMixIn:
         assert callable(getattr(cls, message)), "ERROR! the MESSAGE passed to BasicWindowMessagingMixIn.dispatch() must represent a callable method!"
         assert isinstance(exception_windows, typing.Iterable)
 
+        found_dead = False
         for wind in BasicWindowMessagingMixIn.instances:
             if wind not in exception_windows:
                 if not any([(type(t) == type(type)) and (isinstance(wind, t)) for t in exception_windows]):
-                    if wind.winfo_exists():     # weakrefs aren't always cleaned up immediately. Check.
+                    if not wind.winfo_exists():     # weakrefs aren't always cleaned up immediately. Check.
+                        found_dead = True
+                    else:
                         meth = getattr(wind, message, None)
                         if meth:
                             meth(*args, **kwargs)
+        if found_dead:
+            # Not all Pythons support GC, and those that do support it in different ways. GC-handling code is
+            # wrapped in this try/except block to let alternate Pythons ignore this particular optimization.
+            try:
+                import gc
+                gc.collect()
+            except (Exception,) as err:
+                pass
 
     def _print_warning(self, func_name: str) -> None:
         print(f"WARNING! Class {self.__class__.__name__} inherits method {func_name} from BasicWindowMessagingMixIn!")
@@ -678,26 +688,37 @@ class BasicWindowMessagingMixIn:
         print("Crashing now ...\n")
         raise NotImplementedError
 
+    @abc.abstractmethod
     def EVENT_filename_changed(self, old_name: typing.Union[str, Path],
                                new_name: typing.Union[str, Path]) -> None:
         """Function called when a file is renamed by the program.
         """
         BasicWindowMessagingMixIn._print_warning(self, 'EVENT_filename_changed')
 
+    @abc.abstractmethod
     def EVENT_file_deleted(self, which_file: Path) -> None:
         """Function called when the program deletes a file.
         """
         BasicWindowMessagingMixIn._print_warning(self, 'EVENT_file_deleted')
 
+    @abc.abstractmethod
     def EVENT_file_change_on_disk(self, which_file: Path) -> None:
         """Function called when the program changes a file on disk.
         """
         BasicWindowMessagingMixIn._print_warning(self, 'EVENT_file_change_on_disk')
 
+    @abc.abstractmethod
     def EVENT_file_tags_change(self, which_file: Path) -> None:
         """Function called when the tags associated with a database item change.
         """
         BasicWindowMessagingMixIn._print_warning(self, 'EVENT_file_tags_change')
+
+    @abc.abstractmethod
+    def EVENT_file_processing_parameters_change(self, which_file: Path) -> None:
+        """Function called when the processing parameters to be used on the next processing
+        run are changed.
+        """
+        BasicWindowMessagingMixIn._print_warning(self, 'EVENT_file_processing_parameters_change')
 
 
 # Wrapper classes to make Tkinter controls have a consistent interface so they can be called abstractly.
@@ -833,19 +854,19 @@ class WrappedCombobox(ttk.Combobox):
         self.underlying_variable.set(value if isinstance(value, str) else str(value))
 
 
-# This selection_rect stores and dispatches snippets of code. It's used by MainWindow to queue GUI-updating code that needs
+# This scheduler stores and dispatches snippets of code. It's used by MainWindow to queue GUI-updating code that needs
 # to be executed from the main execution thread but needs to be queued from another thread.
 class TaskScheduler(object):
     """An object that schedules tasks in a queue and periodically executes them. It
     executes the tasks from whichever thread launches it, of course, and its primary
     purpose is to be started from the main Tkinter thread and allow non-time-
-    critical tasks to be scheduled for execution from the main TKinter thread. That
-    is, this object allows Tkinter actions to be scheduled from outside of the main
+    critical tasks to be scheduled for execution from the main Tkinter thread. That
+    is, this object allows Tkinter actions to be scheduled from outside the main
     thread.
 
     It uses the Tkinter .after() method to execute at most a few actions per second,
     and only during idle time, so it's not suitable for actions that need to happen
-    very soon. Still, actions that it executes should be quick.
+    very soon. Still, actions that it executes should generally be quick.
     """
     def __init__(self, parent: 'MainWindow'):
         self.parent_window = parent
@@ -865,15 +886,15 @@ class TaskScheduler(object):
             self.to_execute.append({'task': task, 'pargs': pargs, 'kwargs': kwargs})
 
     def execute_one(self) -> None:
-        """Pops a task off of the queue and executes it, if there the queue holds a
-        waiting task. Executes only one task from the queue, no matter how many are
-        waiting to be executed. Schedules itself to run again in a few hundred
-        milliseconds.
+        """Pops a task off of the queue and executes it, if the queue holds a waiting
+        task. Executes only one task from the queue, no matter how many are waiting to be
+        executed. Schedules itself to run again in a few hundred milliseconds.
         """
-        if len(self.to_execute) == 0:
-            self.parent_window.after(200, self.execute_one)
-            return
         with self.mutex:
+            if len(self.to_execute) == 0:
+                self.parent_window.after(200, self.execute_one)
+                return
+
             data = self.to_execute.popleft()
             data['task'](*data['pargs'], **data['kwargs'])
             self.parent_window.after(100, self.execute_one)
@@ -1163,8 +1184,10 @@ class ShellQuotedParametersPane(ttk.Frame):
 
     def _extract_quoted_params(self) -> typing.List[str]:
         """Extract the text from the tags field of SELF and turn it into a list of tags.
+
+        shlex.split() may cause errors for any number of reasons, and code that calls
+        this should trap at least ValueError.
         """
-        # FIXME! We need to do some error handling here!
         return shlex.split(self.params_field.get())
 
     def _set_params(self, params: typing.List[str]) -> None:
@@ -1256,10 +1279,10 @@ class DataGetter(ttk.Frame):
         canvas = tk.Canvas(self)        # Put it on a Canvas, in case we need to scroll it. Christ, we CAN'T scroll a FRAME! What monster would want to do that?
         scroll = ttk.Scrollbar(self, orient=tk.VERTICAL, command=canvas.yview)
         scroll.pack(side=tk.RIGHT, fill=tk.Y)
-        canvas.pack(side=tk.LEFT, fill=tk.BOTH)
+        canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=tk.YES)
         canvas['yscrollcommand'] = scroll.set
         grid = ttk.Frame(canvas)
-        grid.pack(side=tk.LEFT, fill=tk.BOTH)
+        grid.pack(side=tk.LEFT, fill=tk.BOTH, expand=tk.YES)
         focus_given = False
         for row_num, (name, constraints) in enumerate(self.data_needed.items()):
             left_label = ttk.Label(grid, text=(name.strip() + ": " if name.strip() else name.strip()))
@@ -1534,7 +1557,7 @@ def get_incremental_tag_mode(which_store: 'MetadataStore') -> typing.Iterable[ty
     })
     if not options:
         return list()
-    if options['Video order'] == 'By file date':        #FIXME: spin this off to a method in metadata_handling that checks for whether the data exists/is stale.
+    if options['Video order'] == 'By file date':
         ret = sorted([i for i in which_store], key=lambda item: which_store[item]['file_metadata']['st_mtime'])
     elif options['Video order'] == "Alphabetic":
         ret = sorted([i for i in which_store], key=lambda item: Path(item).resolve().name)
@@ -1547,10 +1570,10 @@ def get_incremental_tag_mode(which_store: 'MetadataStore') -> typing.Iterable[ty
     elif options['Video order'] == 'By video play time':
         ret = [i for i in which_store]
         ret.sort(key=which_store.get_video_play_time)
-    elif options['Video order'] == 'By file size':          #FIXME: spin this off to a method in metadata_handling that checks for whether the data exists/is stale.
+    elif options['Video order'] == 'By file size':
         ret = [i for i in which_store]
         ret.sort(key=which_store.get_video_file_size)
-    elif options['Video order'] == 'By video frame size':   #FIXME: spin this off to a method in metadata_handling that checks for whether the data exists/is stale.
+    elif options['Video order'] == 'By video frame size':
         ret = [i for i in which_store]
         ret.sort(key=which_store.get_video_frame_size)
     else:
@@ -1707,7 +1730,8 @@ class GraphicDisplayWindow(tk.Toplevel, BasicWindowMessagingMixIn):
         """Set the image in this window to be the image specified by IMAGE_LOCATION.
         Then draw the image.
         """
-        self.image_location = image_location if (isinstance(image_location, Path)) else Path(image_location)
+        assert isinstance(image_location, Path)
+        self.image_location = image_location
         self.original_image = Image.open(self.image_location)  # the original, never-touched copy of the image.
         self.working_image_copy = Image.open(self.image_location)  # The working copy of the image.
         self.drawImage(forcesize)
@@ -1854,11 +1878,14 @@ class GraphicDisplayWindow(tk.Toplevel, BasicWindowMessagingMixIn):
         self.make_view_menu(top_level_menu)
 
     def handle_close(self) -> None:
-        # FIXME: handle other cleanup tasks first? Is there a temporary file we should delete?
+        """Handle the window-closing event by destroying the window. Subclasses may need to
+        delete temporary files or remove the window from the MainWindow's subwindows
+        list, or do other clean-up, before inheriting from the superclass.
+        """
         self.destroy()
 
     # Now, the application-events handling mechanism.
-    def EVENT_file_deleted(self, which_file: typing.Union[str, Path]) -> None:
+    def EVENT_file_deleted(self, which_file: Path) -> None:
         """If the file we're displaying was deleted, destroy the window.
         """
         assert isinstance(which_file, Path)
@@ -1867,14 +1894,19 @@ class GraphicDisplayWindow(tk.Toplevel, BasicWindowMessagingMixIn):
         if which_file == self.image_location:
             self.handle_close()
 
-    def EVENT_filename_changed(self, old_name: typing.Union[str, Path],
-                               new_name: typing.Union[str, Path]) -> None:
-        pass        # FIXME! check to see if OLD_NAME is our IMAGE_LOCATION
+    def EVENT_filename_changed(self, old_name: Path,
+                               new_name: Path) -> None:
+        assert isinstance(old_name, Path)
+        assert isinstance(new_name, Path)
+        if old_name.samefile(self.image_location):
+            self.image_location = new_name
 
-    def EVENT_file_tags_change(self, which_file: typing.Union[str, Path]) -> None:
-        pass        # intentionally ignore this event
+    def EVENT_file_tags_change(self, which_file: Path) -> None:
+        """Nothing to do here: we don't deal with file tags in any way.
+        """
+        assert isinstance(which_file, Path)        # intentionally ignore this event
 
-    def EVENT_file_change_on_disk(self, which_file: typing.Union[str, Path]) -> None:
+    def EVENT_file_change_on_disk(self, which_file: Path) -> None:
         """If the file we're displaying changed on disk, reload it.
         """
         assert isinstance(which_file, Path)
@@ -1882,6 +1914,11 @@ class GraphicDisplayWindow(tk.Toplevel, BasicWindowMessagingMixIn):
         which_file = utils.relative_to_with_name(self.parent_window.displayed_database.file_location, which_file)
         if which_file == self.image_location:
             self.set_image_from_file(image_location=self.image_location)
+
+    def EVENT_file_processing_parameters_change(self, which_file: Path) -> None:
+        """Nothing to do here: we don't deal with file processing parameters.
+        """
+        assert isinstance(which_file, Path)        # intentionally ignore this event
 
 
 def get_video_thumbnail(which_video: typing.Union[str, Path],
@@ -1918,36 +1955,22 @@ def get_video_thumbnail(which_video: typing.Union[str, Path],
 
 def get_video_trim_size(parent_window: typing.Union[typing.Type[tk.Tk], typing.Type[tk.Toplevel], typing.Type[ttk.Frame], None],
                         video_location: typing.Union[Path, str]
-                        ) -> typing.Union[None, typing.Tuple[int, int, int, int]]:
+                        ) -> utils.Rect:
     """Display a graphical window with a video thumbnail, allowing the user to click
     and crag to choose a cropping rectangle to apply, on the next processing run, to
-    the video at VIDEO_LOCATION. PARENT_WINODW is the parent window for the window
+    the video at VIDEO_LOCATION. PARENT_WINDOW is the parent window for the window
     to be created.
 
-    IF canceled, returns None; otherwise, returns a (top, left, bottom, right) tuple
-    indicating the crop dimensions relative to the video frame.
+    IF canceled, returns None; otherwise, returns a Rect indicating the crop dimensions
+    relative to the video frame.
 
-    # FIXME: try guessing initial cropping rectangle with ffmpeg -cropdetect! See https://www.bogotobogo.com/FFMpeg/ffmpeg_cropdetect_ffplay.php
+    # FIXME: try guessing initial cropping rectangle with ffmpeg -cropdetect!
+    See https://www.bogotobogo.com/FFMpeg/ffmpeg_cropdetect_ffplay.php
     """
     assert video_location
     ret = None
 
-    class Point(object):
-        def __init__(self, x: int, y: int):
-            self.x = x
-            self.y = y
-
-    class Rect(object):
-        def __init__(self, e1: typing.Union[tk.Event, Point],
-                     e2: typing.Union[tk.Event, Point]):
-            left, right, top, bottom = e1.x, e2.x, e1.y, e2.y
-            if left > right:
-                left, right = right, left
-            if top > bottom:
-                top, bottom = bottom, top
-            self.top, self.left, self.bottom, self.right = top, left, bottom, right
-
-    class TrimVideoSelectionWindow(GraphicDisplayWindow, BasicWindowMessagingMixIn):
+    class TrimVideoSelectionWindow(GraphicDisplayWindow):
         """Display a thumbnail of a particular video and allow the user to drag to select
         a rectangular area that will be used as the boundaries at which the video file
         will be trimmed.
@@ -1969,7 +1992,7 @@ def get_video_trim_size(parent_window: typing.Union[typing.Type[tk.Tk], typing.T
             self.selection_rect = None              # An ID on self.canvas.
             self.selection_rect_begin = None
 
-        def get_coordinates(self) -> typing.Tuple[numbers.Number, numbers.Number, numbers.Number, numbers.Number]:
+        def get_coordinates(self) -> typing.Tuple[int, int, int, int]:
             """Return a (T, L, B, R) tuple of the selection coordinates represented in the
             window.
             """
@@ -1977,7 +2000,7 @@ def get_video_trim_size(parent_window: typing.Union[typing.Type[tk.Tk], typing.T
 
         def handle_OK(self) -> None:
             nonlocal ret
-            ret = self.get_coordinates()
+            ret = utils.Rect.from_tlbr(*self.get_coordinates())
             self.destroy()
 
         def handle_cancel(self) -> None:
@@ -2015,7 +2038,7 @@ def get_video_trim_size(parent_window: typing.Union[typing.Type[tk.Tk], typing.T
                 which_entry._setval(which_entry.prev_value)
                 return
             y1, x1, y2, x2 = self.get_coordinates()
-            self.set_coords_entries(Rect(Point(x1, y1), Point(x2, y2)))
+            self.set_coords_entries(utils.Rect(utils.Point(x1, y1), utils.Point(x2, y2)))
             self.draw_sel_rect_from_coords()
 
         def make_early_widgets(self) -> None:
@@ -2074,7 +2097,7 @@ def get_video_trim_size(parent_window: typing.Union[typing.Type[tk.Tk], typing.T
             if self.selection_rect:
                 self.canvas.itemconfig(self.selection_rect, outline=new_color)
             else:
-                self.set_coords_entries(Rect(Point(0, 0), Point(self.canvas.winfo_width(), self.canvas.winfo_height())))
+                self.set_coords_entries(utils.Rect(utils.Point(0, 0), utils.Point(self.canvas.winfo_width(), self.canvas.winfo_height())))
                 self.draw_sel_rect_from_coords()
 
         def start_dragging(self, event: tk.Event) -> None:
@@ -2091,7 +2114,7 @@ def get_video_trim_size(parent_window: typing.Union[typing.Type[tk.Tk], typing.T
             """
             if self.selection_rect:
                 self.canvas.delete(self.selection_rect)
-            self.set_coords_entries(Rect(self.selection_rect_begin, event))
+            self.set_coords_entries(utils.Rect(self.selection_rect_begin, event))
             self.draw_sel_rect_from_coords()
 
         def draw_sel_rect_from_coords(self) -> None:
@@ -2104,7 +2127,7 @@ def get_video_trim_size(parent_window: typing.Union[typing.Type[tk.Tk], typing.T
             y1, x1, y2, x2 = self.get_coordinates()
             self.selection_rect = self.canvas.create_rectangle(x1, y1, x2, y2, fill=None, width=5, outline=self.current_color)
 
-        def set_coords_entries(self, the_coords: Rect):
+        def set_coords_entries(self, the_coords: utils.Rect):
             """Set the entries in the .coords Entry fields to the coordinates in the
             THE_COORDS Rect.
             """
@@ -2125,25 +2148,42 @@ def get_video_trim_size(parent_window: typing.Union[typing.Type[tk.Tk], typing.T
             pass
 
         # and handlers for the BasicWindowMessagingMixIn
-        def EVENT_file_deleted(self, *args, **kwargs) -> None:
-            """Just being perfectly clear: inheritance is intentional here.
+        def EVENT_file_deleted(self, which_file: Path) -> None:
+            """If the file we're displaying was deleted, destroy the window.
             """
-            return BasicWindowMessagingMixIn.EVENT_file_deleted(self, *args, **kwargs)
+            assert isinstance(which_file, Path)
+            if which_file.samefile(self.which_video):
+                self.handle_cancel()
 
-        def EVENT_filename_changed(self, *args, **kwargs) -> None:
-            """Just being perfectly clear: inheritance is intentional here.
+        def EVENT_filename_changed(self, old_name: Path,
+                                   new_name: Path) -> None:
+            """If the name of the video we're displaying has been updated, or the
+            current image thumbnail, update our references to it.
             """
-            return BasicWindowMessagingMixIn.EVENT_filename_changed(self, *args, **kwargs)
+            assert isinstance(old_name, Path)
+            assert isinstance(new_name, Path)
 
-        def EVENT_file_tags_change(self, *args, **kwargs) -> None:
-            """Just being perfectly clear: inheritance is intentional here.
-            """
-            return BasicWindowMessagingMixIn.EVENTfile_tags_change(self, *args, **kwargs)
+            if old_name.samefile(self.which_video):
+                self.which_video = new_name
+                self.handle_new_thumbnail()
+            if old_name.samefile(self.image_location):
+                self.handle_new_thumbnail()
 
-        def EVENT_file_change_on_disk(self, *args, **kwargs) -> None:
-            """Just being perfectly clear: inheritance is intentional here.
+        def EVENT_file_tags_change(self, which_file: Path) -> None:
+            """Nothing to do here: we don't deal with file tags in any way.
             """
-            return BasicWindowMessagingMixIn.EVENT_file_change_on_disk(self, *args, **kwargs)
+            assert isinstance(which_file, Path)     # intentionally ignore this event
+
+        def EVENT_file_change_on_disk(self, which_file: Path) -> None:
+            """If the file we're displaying changed on disk, reload it.
+            """
+            assert isinstance(which_file, Path)     # probably, we need not do anything here.
+            # If the user needs to, they can force re-creating the thumbnail with a button.
+
+        def EVENT_file_processing_parameters_change(self, which_file: Path) -> None:
+            """Nothing to do here: we don't deal with file processing parameters.
+            """
+            assert isinstance(which_file, Path)     # intentionally ignore this event
 
     box = TrimVideoSelectionWindow(parent=parent_window, video_location=video_location, title=f"Set trim size for {video_location.name}")
     box.lift()
@@ -2159,59 +2199,82 @@ class DatabaseInfoWindow(tk.Toplevel):
     of certain metadata.
     """
     def __init__(self, which_database: 'MetadataStore',
-                 parent_window: typing.Union[tk.Tk, tk.Toplevel, 'MainWindow'], *pargs, **kwargs):
+                 parent_window: typing.Union[tk.Tk, tk.Toplevel, 'MainWindow']):
         tk.Toplevel.__init__(self)
         self.parent_window = parent_window
         self.which_database = which_database
         self.protocol("WM_DELETE_WINDOW", self.do_close)
-        self.make_widgets(*pargs, **kwargs)
+        self.make_widgets()
         self.parent_window.subwindows['database info'] = self
         self.lift()
         parent_window.set_default_window_status(True)
 
-    def make_widgets(self, num_db_items: int,
-                     num_vids_to_process: int,
-                     num_inc_tagged_files: int,
-                     num_inc_skipped_files: int,
-                     num_tags: int) -> None:
+    @status_bar_announce_bracket('Analyzing database ...')
+    def update_displayed_data(self) -> None:
+        """Update the database info we're displaying. Called when the dialog box is set up,
+        and sometimes when data-changed events occur.
+        """
+        self.location_label.config(text=str(self.which_database.file_location.resolve().parent))
+        self.when_created_label.config(text=self.which_database.metadata['database created'])
+        self.num_files_tracked_label.config(text=str(len(self.which_database)))
+        self.num_to_process_label.config(text=str(self.which_database._num_videos_to_process))
+        self.tagged_files_label.config(text=f"{self.which_database._num_incrementally_tagged_files} "
+                                            f"({self.which_database._num_incrementally_skipped_files} "
+                                            f"temporarily skipped)")
+        self.num_tags_label.config(text=str(len(self.which_database.all_tags)))
+        self.tracks_videos_checkbutton._setval(self.which_database.settings['include video'])
+        self.tracks_audio_checkbutton._setval(self.which_database.settings['include audio'])
+        self.tracks_other_checkbutton._setval(self.which_database.settings['include others'])
+
+    def make_widgets(self) -> None:
         """Set up the widgets describing the database and allowing the metadata to be
         edited.
         """
         content = ttk.Frame(self, padding=5)
+
         ttk.Label(content, text="Location: ").grid(row=0, column=0, sticky=tk.E)
-        ttk.Label(content, text=str(self.which_database.file_location.resolve().parent)).grid(row=0, column=1, sticky=tk.W, columnspan=3)
+        self.location_label = ttk.Label(content)
+        self.location_label.grid(row=0, column=1, sticky=tk.W, columnspan=3)
+
         ttk.Label(content, text="Created: ").grid(row=1, column=0, sticky=tk.E)
-        ttk.Label(content, text=self.which_database.metadata['database created']).grid(row=1, column=1, sticky=tk.W, columnspan=3)
+        self.when_created_label = ttk.Label(content)
+        self.when_created_label.grid(row=1, column=1, sticky=tk.W, columnspan=3)
+
         ttk.Label(content, text="Files tracked: ").grid(row=2, column=0, sticky=tk.E)
-        ttk.Label(content, text=str(num_db_items)).grid(row=2, column=1, sticky=tk.W, columnspan=3)
+        self.num_files_tracked_label = ttk.Label(content)
+        self.num_files_tracked_label.grid(row=2, column=1, sticky=tk.W, columnspan=3)
+
         ttk.Label(content, text="Queued for processing: ").grid(row=3, column=0, sticky=tk.E)
-        ttk.Label(content, text=str(num_vids_to_process)).grid(row=3, column=1, sticky=tk.W, columnspan=3)
+        self.num_to_process_label = ttk.Label(content)
+        self.num_to_process_label.grid(row=3, column=1, sticky=tk.W, columnspan=3)
+
         ttk.Label(content, text="Incrementally tagged: ").grid(row=4, column=0, sticky=tk.E)
-        ttk.Label(content, text=f"{num_inc_tagged_files} ({num_inc_skipped_files} temporarily skipped)").grid(row=4, column=1, sticky=tk.W, columnspan=3)
+        self.tagged_files_label = ttk.Label(content)
+        self.tagged_files_label.grid(row=4, column=1, sticky=tk.W, columnspan=3)
 
         ttk.Label(content, text="Unique tags: ").grid(row=6, column=0, sticky=tk.E)
-        ttk.Label(content, text=str(num_tags)).grid(row=6, column=1, sticky=tk.W)
+        self.num_tags_label = ttk.Label(content)
+        self.num_tags_label.grid(row=6, column=1, sticky=tk.W)
+
         self.tracks_videos_checkbutton = WrappedCheckbutton(content, text="Tracks videos")
-        if self.which_database.settings['include video']:
-            self.tracks_videos_checkbutton._setval(True)
         self.tracks_videos_checkbutton.grid(row=7, column=1, sticky=tk.W, columnspan=3)
+
         self.tracks_audio_checkbutton = WrappedCheckbutton(content, text="Tracks audio files")
-        if self.which_database.settings['include audio']:
-            self.tracks_audio_checkbutton._setval(True)
         self.tracks_audio_checkbutton.grid(row=8, column=1, sticky=tk.W, columnspan=3)
+
         self.tracks_other_checkbutton = WrappedCheckbutton(content, text="Tracks other files")
-        if self.which_database.settings['include others']:
-            self.tracks_other_checkbutton._setval(True)
         self.tracks_other_checkbutton.grid(row=9, column=1, sticky=tk.W, columnspan=3)
 
         ttk.Label(content, text="Database title: ").grid(row=10, column=0, sticky=tk.E)
         self.db_title_entry = WrappedEntry(content, width=80)
         self.db_title_entry.insert(0, self.which_database.metadata['database title'])
         self.db_title_entry.grid(row=10, column=1, sticky=(tk.W + tk.E), columnspan=3)
+
         ttk.Label(content, text="Database maintainer: ").grid(row=11, column=0, sticky=tk.E)
         self.db_maintainer_entry = WrappedEntry(content, width=80)
         self.db_maintainer_entry.insert(0, self.which_database.metadata['database maintainer'])
         self.db_maintainer_entry.grid(row=11, column=1, sticky=(tk.W + tk.E), columnspan=3)
+
         ttk.Label(content, text="Database description: ").grid(row=12, column=0, sticky=tk.E)
         self.db_desc_entry = WrappedText(content, width=80, height=10)
         self.db_desc_entry.insert(tk.END, self.which_database.metadata['database description'])
@@ -2222,6 +2285,7 @@ class DatabaseInfoWindow(tk.Toplevel):
 
         content.columnconfigure(1, weight=1)
         content.grid(row=0, column=0, sticky=(tk.W, tk.N, tk.E, tk.S))
+        self.update_displayed_data()
         self.columnconfigure(0, weight=1)
         self.rowconfigure(0, weight=1)
 
@@ -2294,17 +2358,27 @@ class DatabaseInfoWindow(tk.Toplevel):
         self.do_close()
 
     def EVENT_file_deleted(self, which_file: typing.Union[str, Path]) -> None:
-        pass  # FIXME! check to see if we need to update info
+        """If we've deleted a file, we need to recalculate displayed stats.
+        """
+        self.update_displayed_data()
 
     def EVENT_filename_changed(self, old_name: typing.Union[str, Path],
                                new_name: typing.Union[str, Path]) -> None:
+        """No need to worry here, we're not displaying any file names.
+
+        #FIXME: Unless we're moving the database itself!
+        """
         pass  # intentionally ignore this event
 
     def EVENT_file_tags_change(self, which_file: typing.Union[str, Path]) -> None:
-        pass  # FIXME! check to see if we need to update info
+        """If a file's been re-tagged, we need to recalculate displayed stats.
+        """
+        self.update_displayed_data()
 
     def EVENT_file_change_on_disk(self, which_file: typing.Union[str, Path]) -> None:
-        pass  # FIXME! check to see if we need to update info
+        """If a file-s changed on disk, we may need to recalculate displayed data.
+        """
+        self.update_displayed_data()
 
 
 # Other special-purpose window-creation code.
@@ -2355,35 +2429,13 @@ class BatchProcessingProgressWindow(tk.Toplevel):
 
 
 # Miscellaneous window-launching code.
-class OpenBrowserInfoWindowThread(threading.Thread):
-    """Gathering the data displayed here can be slow on large database, so we spin the
-    initial data-gathering off to another thread to keep the GUI responsive. Once
-    necessary info has been gathered, actually building the dialog box is passed
-    back to the main GUI thread through the task scheduler.
-    """
-    def __init__(self, parent: 'MainWindow'):
-        threading.Thread.__init__(self)
-        self.parent = parent
-
-    def run(self) -> None:
-        self.parent.scheduler.queue_task(DatabaseInfoWindow, which_database = self.parent.displayed_database,
-                                         parent_window = self.parent,
-                                         num_db_items = len(self.parent.displayed_database),
-                                         num_vids_to_process = self.parent.displayed_database._num_videos_to_process,
-                                         num_inc_tagged_files = self.parent.displayed_database._num_incrementally_tagged_files,
-                                         num_inc_skipped_files = self.parent.displayed_database._num_incrementally_skipped_files,
-                                         num_tags = len(self.parent.displayed_database.all_tags))
-
-
 @only_if_DB_loaded
 @trap_and_report_errors
-def edit_database_info(main_window, event=None) -> None:
+def edit_database_info(main_window: 'MainWindow', event=None) -> None:
     """Display a "database info" informative box.
     """
     if main_window.subwindows['database info']:
         main_window.subwindows['database info'].lift()
     else:
-        main_window.set_window_status('Analyzing database ...', True, False)
-        builder_thread = OpenBrowserInfoWindowThread(main_window)
-        builder_thread.run()
-
+        main_window.subwindows['database info'] = DatabaseInfoWindow(which_database=main_window.displayed_database,
+                                                                     parent_window=main_window)
