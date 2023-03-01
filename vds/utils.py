@@ -638,9 +638,10 @@ def run_process(arguments: typing.List[str], *args,
     remains usable.
 
     STDERR and STDOUT should be streams or similar appropriate objects; they will be
-    passed unmodified on to subprocess.run(). Other *args and **kwargs can be passed
-    to subprocess.run(), as well. By default, both are captured by the underlying
-    wrapped subprocess.run() call.
+    passed unmodified on to subprocess.run(). By default, both stderr & stdout are
+    captured by the underlying wrapped subprocess.run() call, but specifying
+    alternatives allows this to be changed. Other *args and **kwargs can be passed
+    to subprocess.run(), as well.
 
     If PRINT_OUTPUT is True, stdout and stderr will be echoed to stdout, if they are
     captured, after the subprocess.run() call is returned.

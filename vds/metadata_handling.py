@@ -448,7 +448,10 @@ def process_video(which_db: 'MetadataStore',
 def process_videos(which_db: 'MetadataStore',
                    setup_proc: typing.Optional[typing.Callable[[typing.Callable], typing.Any]] = None,
                    teardown_proc: typing.Optional[typing.Callable] = None,
-                   update_proc: typing.Optional[typing.Callable[[numbers.Number, typing.Union[str, Path]], None]] = None) -> None:
+                   update_proc: typing.Optional[typing.Callable[[numbers.Number, typing.Union[str, Path]], None]] = None,
+                   max_videos_to_process: typing.Union[int, None] = None,
+                   allotted_processing_seconds: typing.Union[numbers.Number, None] = None,
+                   ) -> typing.Tuple[int, int]:
     """Starts a processing run for all videos that need processing. Determines whether
     a video needs processing based on whether there is a non-empty 'next_processing'
     list stored in the video's metadata. For each video that needs processing, this
@@ -469,14 +472,38 @@ def process_videos(which_db: 'MetadataStore',
     the total number of videos processed so far, which is useful if, for isntance,
     updating a status bar.
 
+    If MAX_VIDEOS_TO_PROCESS is not None, it specifies the maximum number of videos
+    to SUCCESSFULLY process; unsuccessful processing does not count toward this
+    number. After successfully processing this many videos, processing will stop
+    even if there are still videos waiting in the processing queue.
+
+    If ALLOTTED_PROCESSING_SECONDS is not None, then a check will be performed after
+    every file is processed, whether that file's processing attempt wsa successful
+    or not. If the total wall time since the processing run started equals or
+    exceeds the specified value, the processing run will end even if there are still
+    videos waiting to be processed. (It is not currently possible to prevent the
+    run from exceeding the specified value, because the processing time for an
+    individual file cannot be accurately predicted.)
+
+    After completing, returns a 2-tuple:
+        (files processed successfully, files whose processing resulted in an error)
+
     #FIXME: this is run in a separate thread, but it updates WHICH_DB. The
     possibility of concurrent updates to the same attributes clobbering data is
     small, but not nonexistent. A future version should be more careful about gating
     attribute changes.
     """
-    consecutive_errors = 0
+    assert isinstance(which_db, MetadataStore)
+    if setup_proc: assert isinstance(setup_proc, typing.Callable)
+    if teardown_proc: assert isinstance(teardown_proc, typing.Callable)
+    if update_proc: assert isinstance(update_proc, typing.Callable)
+    if max_videos_to_process: assert isinstance(max_videos_to_process, int)
+    if allotted_processing_seconds: assert isinstance(allotted_processing_seconds, numbers.Number)
+
+    consecutive_errors, total_successes, total_errors = 0, 0, 0
     cancel = False
     videos_to_process = which_db._videos_to_process
+    processing_start = time.monotonic()
 
     if not videos_to_process:
         print("No videos queued for processing!")
@@ -499,16 +526,24 @@ def process_videos(which_db: 'MetadataStore',
             print("\n\n\nProcessing %d of %d videos." % (i, orig_len))
             if process_video(which_db, which_file, suppress_write=False):
                 consecutive_errors = 0
+                total_successes += 1
             else:
                 consecutive_errors += 1
+                total_errors += 1
                 if pref('max-consecutive-batch-errors'):
                     if consecutive_errors >= pref('max-consecutive-batch-errors'):
                         raise RuntimeError(f"{pref('max-consecutive-batch-errors')} consecutive processing errors!")
             if update_proc:
                 update_proc(i, which_file)
+            if max_videos_to_process and (total_successes >= max_videos_to_process):
+                break
+            if allotted_processing_seconds:
+                if (time.monotonic() - processing_start) >= allotted_processing_seconds:
+                    break
     finally:
         if teardown_proc:
             teardown_proc()
+        return (total_successes, total_errors)
 
 
 class BatchProcessingThread(threading.Thread):

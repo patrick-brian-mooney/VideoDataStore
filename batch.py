@@ -30,17 +30,28 @@ def parse_args(args: typing.List) -> None:
     """Parse command-line arguments and kick off the batch-processing operation.
     """
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--prune-first', '--prune', '-p', action='store_true', help="Prune missing files from the database before processing.")
     parser.add_argument('--version', '--vers', '--ver', action='version', version=f'{utils.__progname__} {utils.__version__}, running under Python {sys.version}', help="Display version information and exit.")
+    parser.add_argument('--status', '--stat', action='store_true', help="Display batch-processing status for the specified database and quit without doing any processing")
+
+    parser.add_argument('--quit-after', '--quit', '-q', action='store', help="Check whether at least this many seconds have passed after each file is processed, and if so, stop processing.", type=int)
+    parser.add_argument('--max-success', '--max', '-m', action='store', help="Stop processing after this many successes.", type=int)
+    parser.add_argument('--prune-first', '--prune', '-p', action='store_true', help="Prune missing files from the database before processing.")
     parser.add_argument('filename', type=Path, help="The database storing information about the files to be processed.")
     args = parser.parse_args(args)
 
     data = mh.MetadataStore(file_location=args.filename)
+    if args.status:
+        print(f"\nDatabase: {data.file_location}")
+        print(f"Real pathway: {data.file_location.resolve()}")
+        print(f"Files tracked: {len(data)}")
+        print(f"Files waiting to be processed: {data._num_videos_to_process}")
+        sys.exit()
+
     if args.prune_first:
         print("Pruning missing files ...")
         data.prune_missing_files()
 
-    mh.process_videos(data)
+    mh.process_videos(data, max_videos_to_process=data.max_success, allotted_processing_seconds=data.quit_after)
     if data.writer:
         print("Waiting for save to finish ...")
         data.writer.join()
@@ -49,7 +60,7 @@ def parse_args(args: typing.List) -> None:
 if __name__ == "__main__":
     force_test = False
     if force_test:
-        parse_args(['--prune', "path to a database to process"])
+        parse_args(['--status', "full path to a database"])
         sys.exit()
 
     parse_args(sys.argv[1:])
