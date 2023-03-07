@@ -152,14 +152,13 @@ def running_under_windows() -> bool:
 
 
 def _flatten_list(l: typing.Iterable[typing.Any]) -> typing.Generator[typing.Any, None, None]:
-    """Regardless of how deep the list L is, return a list that has the non-list atoms
-    that compose the list L and its sublists, if any. If L contains any lists, the
-    returned list will contain the ELEMENTS of those sublists, rather than the
-    sublists themselves. No matter how deeply nested L is, the returned list will
-    not contain any lists, but only the atoms of those lists.
+    """Regardless of how deep the list 9r other iterable) L is, yield the non- list (or
+    other iterable) atoms that compose L (and its sub-iterables, if any, to any
+    depth). No matter how deeply nested L is, the yielded elements list will not
+    contain any lists, tuples, or other iterables, but only the atoms of those lists.
 
-    Treats all iterables (other than string-like iterables) as "lists" for purposes
-    of the description above: it will also flatten tuples, etc.
+    For purposes of the above paragraph, strings (and bytes objects) are considered
+    to be elements, not iterables.
 
     Note that this actually returns a generator expression, not a list; the
     similarly named convenience wrapper flatten_list, below, may be a better choice

@@ -2998,6 +2998,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
             self.set_window_status('Scanning for files of newly specified types.', True, False)
             self.do_scan_for_new_files()
             self.status_bar.queue_default_text()
+
         dir_to_move_files_to = Path(data['Directory to move files to'])
         files_to_move = list()
         for f in Path(self.displayed_database.settings['holding directory']).glob('*'):
@@ -3009,44 +3010,29 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
                 files_to_move.append(f)
         if not files_to_move:
             self.set_window_status('No files to move!', True, True)
-            return
 
-        moved_files = list()
-        try:
-            while files_to_move:
-                current_file = files_to_move.pop(0)
-                new_file_path = utils.clean_name(suggested_name=dir_to_move_files_to / current_file.name,
-                                                 fixes_to_strip=self.displayed_database.settings['strip phrases'] if data['Remove strip phrases from file names'] else None,
-                                                 auto_rename=data['Auto-generate new filename'])
-                if data['Manually approve each file name during move']:
-                    if not current_file.exists():      # File disappeared since we started? Move along.
-                        continue
-                    new_file = filedialog.asksaveasfilename(initialdir=dir_to_move_files_to, parent=self,
-                                                            initialfile=str(new_file_path.name),
-                                                            title=f"Move {current_file.name} to ...")
-                    if not new_file:
-                        self.set_window_status_to_canceled(True, True)
-                        if "yes" == tk_msgbox.askquestion(message="Cancel the entire rest of the file-moving operation? ('No' just skips this single file.)"):
-                            return
-                        else:
-                            continue
-                    new_file_path = Path(new_file)
-                new_file_path = shutil.move(src=current_file, dst=new_file_path)        # Move the file, get its new Path.
-                new_file_rel_loc = utils.relative_to(from_where=self.displayed_database.file_location, to_where=new_file_path)
-                new_file_path = new_file_rel_loc / new_file_path.name
-                moved_files.append(new_file_path)
-                self.displayed_database.add_file_to_database(new_file_path)
-        finally:
-            if moved_files and data['Incrementally tag files after moving']:
-                if self.subwindows['incremental tag']:
-                    if not gu.confirm_prompt("Tagging the imported files will end the incremental tagging operation already in progress. Do you want to do that?", parent=self):
-                        return
-                    self.subwindows['incremental tag'].done_tagging()
-                self.subwindows['incremental tag'] = MultiFileTaggingWindow(files_to_tag=moved_files,
-                                                                            database_to_modify=self.displayed_database,
-                                                                            num_already_tagged_files=0,
-                                                                            parent_window=self)
-            self.rebuild_list()
+        phrases = self.displayed_database.settings['strip phrases'] if data['Remove strip phrases from file names'] else None
+        proc = gu.confirm_each_file_renaming_proc if data['Manually approve each file name during move'] else None
+        moved_files = mh.move_files_from_holding_dir(files_to_move=files_to_move,
+                                                     dir_to_move_files_to=dir_to_move_files_to,
+                                                     which_database=self.displayed_database,
+                                                     strip_phrases=phrases,
+                                                     auto_rename=data['Auto-generate new filename'],
+                                                     renaming_proc=proc,
+                                                     parent_window=self)
+
+        if moved_files and data['Incrementally tag files after moving']:
+            if self.subwindows['incremental tag']:
+                if not gu.confirm_prompt(
+                        "Tagging the imported files will end the incremental tagging operation already in progress. Do you want to do that?",
+                        parent=self):
+                    return
+                self.subwindows['incremental tag'].done_tagging()
+            self.subwindows['incremental tag'] = MultiFileTaggingWindow(files_to_tag=moved_files,
+                                                                        database_to_modify=self.displayed_database,
+                                                                        num_already_tagged_files=0,
+                                                                        parent_window=self)
+        self.rebuild_list()
 
     @gu.only_if_DB_loaded
     @gu.trap_and_report_errors

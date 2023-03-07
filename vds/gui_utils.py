@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-""""Provides utility GUI code VideoDataStore.
+"""Provides utility GUI code VideoDataStore.
 
 This module is part of VideoDataStore, a video database/processing utility.
 VideoDataStore is copyright 2022 by Patrick Mooney. It is free software
@@ -38,6 +38,7 @@ from PIL import ImageTk, Image                  # https://python-pillow.org/
 
 from vds import ffmpeg_utils as fu
 import vds.utils as utils
+import vds.metadata_handling as mh
 from vds.utils import pref
 
 
@@ -260,6 +261,32 @@ def right_click_bind(w: tk.Widget, callback: typing.Callable) -> None:
 
 # Utility functions that provide an abstract interface to database functionality that's still more friendly and
 # GUI-centric than directly calling database functions.
+def confirm_each_file_renaming_proc(dir_to_move_files_to: Path,
+                                    current_file: Path,
+                                    strip_phrases: typing.Iterable[str],
+                                    auto_rename: bool,
+                                    parent_window: 'MainWindow') -> Path:
+    """A renaming procedure to pass to mh.move__files_from_holding_dir that uses the
+    GUI to get the user to validate the name chosen by the cleaning algorithm.
+    """
+    assert parent_window is not None
+
+    new_file_path = mh.just_choose_clean_name_renaming_proc(dir_to_move_files_to, current_file,
+                                                            strip_phrases, auto_rename)
+    if not current_file.exists():  # File disappeared since we started? Move along.
+        raise mh.StopHandlingThisFile
+    new_file = filedialog.asksaveasfilename(initialdir=dir_to_move_files_to, parent=parent_window,
+                                            initialfile=str(new_file_path.name),
+                                            title=f"Move {current_file.name} to ...")
+    if not new_file:
+        parent_window.set_window_status_to_canceled(True, True)
+        if "yes" == tk_msgbox.askquestion(message="Cancel the entire rest of the file-moving operation? ('No' just skips this single file.)"):
+            raise mh.StopHandlingAllFIles
+        else:
+            raise mh.StopHandlingThisFile
+    return Path(new_file)
+
+
 @trap_and_report_errors
 def view_media(which_files: typing.List[typing.Union[str, Path]]) -> None:
     """Open the files in WHICH_FILES using the editor configured in the preferences
@@ -274,7 +301,7 @@ def view_media(which_files: typing.List[typing.Union[str, Path]]) -> None:
     subprocess.Popen([pref('media-viewer')] + files)
 
 
-def text_to_clipboard(source_widget,                    # Any widget or window or other Tkinter selection_rect, since Tkinter calls have to be made on an selection_rect
+def text_to_clipboard(source_widget,                    # Any widget or window or other Tkinter WIDGET, since Tkinter calls have to be made on an widgets
                       the_text: str) -> None:
     """Push THE_TEXT to the system clipboard. Requires that a widget be specified
     because that's how the Tkinter bindings work in Python.
@@ -1029,7 +1056,7 @@ def redirect_prints_to_status_bar(the_status_bar: 'StatusBar',
         the_status_bar.queue_default_text()
 
 
-class StatusBarRedirector():
+class StatusBarRedirector:
     """"A decorator version of redirect_prints_to_status_bar. (Actually, any decorator
     that takes parameters" is in fact a decorator FACTORY; many thanks to the people
     who helped me work this out:)
@@ -1337,6 +1364,9 @@ class DataGetter(ttk.Frame):
                 if not focus_given:
                     right_field.params_field.focus_set()
                     focus_given = True
+            elif constraints['kind'] == DataGetter:
+                raise NotImplementedError("Sub-panes that can be activated and deactivated are not yet implemented!")
+                # FIXME
             else:
                 raise RuntimeError(f"make_widgets() was requested to get data of type {constraints['kind']} for field "
                                    f"{name}; no idea how to comply!")
@@ -1365,10 +1395,10 @@ class DataGetter(ttk.Frame):
         is, returns True. If it isn't, displays a message to the user and returns False.
 
         What "acceptable" means depends on the type of data being validated. At a minimum,
-        it means that the data meets the promises made in the long comment for the
-        get_data_from_user() function, below, about what data types be returned, and
-        that any validator functions originally supplied in the data_needed dictionary
-        pass the data the user has supplied.
+        it means that the data meets the promises made in the long docstring for the
+        get_data_from_user() function, below, about what data types will be
+        returned, and that any validator functions originally supplied in the
+        data_needed dictionary validate the data.
         """
         for name, constraints in self.data_needed.items():
             try:
@@ -1476,6 +1506,12 @@ def get_data_from_user(data_needed: typing.Dict[str, dict],
 
     If 'kind' is the FileTaggerPane or ProcessingParameterPane types, that pane will
     be created and its relevant data will be returned.
+
+    If 'kind' is the DataGetter class, then the "control" created will be another
+    DataGetter pane that is a sub-pane of the top-level pane being created. In that
+    case, the 'initial' value must be a dictionary that is a valid constructor
+    dictionary for the DataGetter class. That is, it must be structured in the way
+    described by this long docstring.   #FIXME! This is not yet implemented.
 
     If the VALIDATOR key is specified, that function will be called to validate the
     user's selection when the user presses OK and passed the value entered by the

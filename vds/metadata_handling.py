@@ -403,6 +403,9 @@ def process_video(which_db: 'MetadataStore',
         if not fu.is_only_copying_video(initial_arguments):
             if '-preset' not in initial_arguments:
                 initial_arguments.extend(["-preset", pref('ffmpeg_preset')])
+
+        print("Initial arguments to ffmpeg: " + shlex.join(initial_arguments))
+
         if _simple_video_process(which_db, which_file, initial_arguments, outfile):
             new_size = os.path.getsize(which_file)      # OUTFILE has already been removed-by-renaming at this point.
             if old_size >= new_size:
@@ -451,6 +454,7 @@ def process_videos(which_db: 'MetadataStore',
                    update_proc: typing.Optional[typing.Callable[[numbers.Number, typing.Union[str, Path]], None]] = None,
                    max_videos_to_process: typing.Union[int, None] = None,
                    allotted_processing_seconds: typing.Union[numbers.Number, None] = None,
+                   sort_proc: typing.Callable = lambda x: str(x).casefold(),
                    ) -> typing.Tuple[int, int]:
     """Starts a processing run for all videos that need processing. Determines whether
     a video needs processing based on whether there is a non-empty 'next_processing'
@@ -485,7 +489,11 @@ def process_videos(which_db: 'MetadataStore',
     run from exceeding the specified value, because the processing time for an
     individual file cannot be accurately predicted.)
 
-    After completing, returns a 2-tuple:
+    If SORT_PROC is specified, it will be used as a key function when sorting the
+    list of files waiting to be processed. If it is not specified, a case-insenstive
+    stringification of the files' path will be used to sort.
+
+    Returns a 2-tuple:
         (files processed successfully, files whose processing resulted in an error)
 
     #FIXME: this is run in a separate thread, but it updates WHICH_DB. The
@@ -494,20 +502,27 @@ def process_videos(which_db: 'MetadataStore',
     attribute changes.
     """
     assert isinstance(which_db, MetadataStore)
+
     if setup_proc: assert isinstance(setup_proc, typing.Callable)
     if teardown_proc: assert isinstance(teardown_proc, typing.Callable)
     if update_proc: assert isinstance(update_proc, typing.Callable)
-    if max_videos_to_process: assert isinstance(max_videos_to_process, int)
-    if allotted_processing_seconds: assert isinstance(allotted_processing_seconds, numbers.Number)
+
+    if max_videos_to_process:
+        assert isinstance(max_videos_to_process, int)
+        assert max_videos_to_process > 0, f"ERROR! Cannot process videos, because MAX_VIDEOS_TO_PROCESS is {max_videos_to_process}, not a positive integer!"
+    if allotted_processing_seconds:
+        assert isinstance(allotted_processing_seconds, numbers.Number)
+        assert allotted_processing_seconds > 0, f"ERROR! Attempt to allot {allotted_processing_seconds} for processing videos, and that is not a positive number!"
 
     consecutive_errors, total_successes, total_errors = 0, 0, 0
     cancel = False
-    videos_to_process = which_db._videos_to_process
+    videos_to_process = sorted(which_db._videos_to_process, key=sort_proc)
     processing_start = time.monotonic()
+    vid_num, orig_len = 0, len(videos_to_process)
 
     if not videos_to_process:
         print("No videos queued for processing!")
-        return
+        return 0, 0
 
     def do_cancel(*e) -> None:
         nonlocal cancel
@@ -517,13 +532,22 @@ def process_videos(which_db: 'MetadataStore',
         setup_proc(do_cancel, len(videos_to_process))
 
     print("Beginning to process video queue at: " + datetime.datetime.now().isoformat())
-    i, orig_len = 0, len(videos_to_process)
+    if max_videos_to_process or allotted_processing_seconds:
+        msg = "Limiting processing to "
+        if max_videos_to_process:
+            msg += f"{max_videos_to_process} successful media files "
+            if allotted_processing_seconds:
+                msg += "and "
+        if allotted_processing_seconds:
+            msg += f"{allotted_processing_seconds} seconds of processing time"
+        msg = msg.strip() + "."
+        print(msg)
 
     try:
         while videos_to_process and not cancel:
-            i += 1
+            vid_num += 1
             which_file = videos_to_process.pop()
-            print("\n\n\nProcessing %d of %d videos." % (i, orig_len))
+            print(f"\n\n\nProcessing {vid_num} of {orig_len} videos: {which_file}.")
             if process_video(which_db, which_file, suppress_write=False):
                 consecutive_errors = 0
                 total_successes += 1
@@ -534,12 +558,22 @@ def process_videos(which_db: 'MetadataStore',
                     if consecutive_errors >= pref('max-consecutive-batch-errors'):
                         raise RuntimeError(f"{pref('max-consecutive-batch-errors')} consecutive processing errors!")
             if update_proc:
-                update_proc(i, which_file)
+                update_proc(vid_num, which_file)
             if max_videos_to_process and (total_successes >= max_videos_to_process):
+                print(f"Successfully processed {total_successes} videos, stopping ...")
                 break
-            if allotted_processing_seconds:
-                if (time.monotonic() - processing_start) >= allotted_processing_seconds:
-                    break
+            elif allotted_processing_seconds and((time.monotonic() - processing_start) >= allotted_processing_seconds):
+                print(f"Allotted processing time of {allotted_processing_seconds} seconds has passed, stopping ...")
+                break
+            elif max_videos_to_process or allotted_processing_seconds:
+                msg = "Not stopping processing yet: quitting after "
+                if max_videos_to_process:
+                    msg += f"{max_videos_to_process - total_successes} more videos successfully processed "
+                if max_videos_to_process and allotted_processing_seconds:
+                    msg += "or "
+                if allotted_processing_seconds:
+                    msg += f"{allotted_processing_seconds - (time.monotonic() - processing_start)} seconds "
+                print(msg.strip() + ".\n")
     finally:
         if teardown_proc:
             teardown_proc()
@@ -588,6 +622,103 @@ def process_videos_in_separate_thread(main_window: 'MainWindow',
     main_window.batch_processing_thread = BatchProcessingThread(main_window, setup_proc=setup_proc,
                                                                 teardown_proc=teardown_proc, update_proc=update_proc)
     main_window.batch_processing_thread.run()
+
+
+# Utilities for batch importing new items into a database
+class StopHandlingThisFile(Exception):
+    """An exception that can be raised during the file-moving process to stop handling
+    the current file and move along to the next file that is waiting to be moved.
+    """
+
+class StopHandlingAllFIles(Exception):
+    """An exception that can be raised to abort the entire fire-importing process.
+    """
+
+
+def just_choose_clean_name_renaming_proc(dir_to_move_files_to: Path,
+                                         current_file: Path,
+                                         strip_phrases: typing.Iterable[str],
+                                         auto_rename: bool,
+                                         parent_window = None) -> Path:
+    """A renaming procedure that ust calls utils.clean_name to pruduce a suggested name
+    to use when renaming files.
+    """
+    return utils.clean_name(suggested_name=dir_to_move_files_to / current_file.name,
+                            fixes_to_strip=strip_phrases,
+                            auto_rename=auto_rename)
+
+
+def move_files_from_holding_dir(files_to_move: typing.Iterable[Path],
+                                dir_to_move_files_to: Path,
+                                which_database: 'MetadataStore',
+                                renaming_proc: typing.Optional[typing.Callable] = None,
+                                strip_phrases: typing.Optional[typing.Iterable[str]] = None,
+                                auto_rename: bool = False,
+                                parent_window: 'MainWindow' = None,
+                                max_files_moved: typing.Optional[int] = None,
+                                sort_func: typing.Callable = lambda x: str(x),
+                                ) -> typing.List[Path]:
+    """A high-level interface to 'move files from holding directory and into the
+    database' functionality.
+
+    FILES_TO_MOVE is an Iterable of Paths for files to be moved into the database.
+
+    DIR_TO_MOVE_FILES_TO is the Path to a directory into which the files will be
+    moved before they are added to the database.
+
+    WHICH_DATABASE is the MetadataStore that will track them after they are moved.
+
+    RENAMING_PROC is the renaming procedure that will be used to rename the files
+    immediately before moving them. If None, just_choose_clean_name_renaming_proc is
+    used.
+
+    STRIP_PHRASES is a list of strings that will be stripped from the beginning or
+    end of the generated names, provided that the RENAMING_PROC supports that
+    operation.
+
+    AUTO_RENAME must currently be set to True. This may change in the future..
+
+    PARENT_WINDOW should be specified if this function is called from a GUI, and
+    should be the top-level window for the application.
+
+    If MAX_FILES_MOVED is specified, the function will stop moving files after that
+    number of files are successfully moved and added to the database, even if there
+    are files in the FILES_TO_MOVE list that have not yet been imported.
+
+    If SORT_FUNC is specified, it must be a key function to be used to sort
+    FILES_TO_MOVE.
+    """
+    for f in files_to_move: assert isinstance(f, Path)
+    assert isinstance(dir_to_move_files_to, Path)
+    assert dir_to_move_files_to.is_dir()
+    assert max_files_moved is None or isinstance(max_files_moved, int)
+    if max_files_moved:
+        assert max_files_moved > 0, f"ERROR! move_files_from_holding_dir() got a max_files_moved parameter of {max_files_moved}, which is not a positive integer!"
+    renaming_proc = renaming_proc or just_choose_clean_name_renaming_proc
+
+    moved_files, num_moved_files = list(), 0
+    files_to_move = sorted(files_to_move, key=sort_func)
+
+    while files_to_move:
+        try:
+            current_file = files_to_move.pop(0)
+            new_file_path = renaming_proc(dir_to_move_files_to, current_file, strip_phrases, auto_rename, parent_window)
+
+            new_file_path = shutil.move(src=current_file, dst=new_file_path)  # Move the file, get its new Path.
+            new_file_rel_loc = utils.relative_to(from_where=which_database.file_location,
+                                                 to_where=new_file_path)
+            new_file_path = new_file_rel_loc / new_file_path.name
+            moved_files.append(new_file_path)
+            which_database.add_file_to_database(new_file_path)
+            num_moved_files += 1
+            if max_files_moved and (num_moved_files >= max_files_moved):
+                break
+        except (StopHandlingThisFile,):
+            continue
+        except (StopHandlingAllFIles,):
+            break
+
+    return moved_files
 
 
 # Some file-handling utilities
@@ -2698,7 +2829,24 @@ def schedule_audio_recompression(which_store: MetadataStore) -> None:
 if __name__ == "__main__":
     force_test = False
     if force_test:
-        import sys; sys.exit()
+        import sys
+        sys.exit()
+    if False:
+        data = MetadataStore(file_location=Path("""a file location"""))
+        move_files_from_holding_dir(files_to_move=list(Path("""directory location""").glob('*.mp4')),
+                                    dir_to_move_files_to=Path("""directory location"""),
+                                    strip_phrases=data.settings['strip phrases'],
+                                    auto_rename=True,
+                                    max_files_moved=1000,
+                                    which_database=data)
+        data.write_data()
+        if data.writer:
+            try:
+                data.writer.join()
+            except AttributeError:
+                pass
+        import sys
+        sys.exit()
     if False:
         import sys
         from pprint import pprint

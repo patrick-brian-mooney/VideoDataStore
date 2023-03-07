@@ -18,6 +18,7 @@ version. See the file LICENSE.md for details.
 
 
 import argparse
+import time
 from pathlib import Path
 import sys
 import typing
@@ -33,13 +34,16 @@ def parse_args(args: typing.List) -> None:
     parser.add_argument('--version', '--vers', '--ver', action='version', version=f'{utils.__progname__} {utils.__version__}, running under Python {sys.version}', help="Display version information and exit.")
     parser.add_argument('--status', '--stat', action='store_true', help="Display batch-processing status for the specified database and quit without doing any processing")
 
-    parser.add_argument('--quit-after', '--quit', '-q', action='store', help="Check whether at least this many seconds have passed after each file is processed, and if so, stop processing.", type=int)
+    parser.add_argument('--quit-after', '--quit', '-q', action='store', help="Check whether at least this many seconds have passed after each file is processed, and if so, stop processing.", type=float)
     parser.add_argument('--max-success', '--max', '-m', action='store', help="Stop processing after this many successes.", type=int)
     parser.add_argument('--prune-first', '--prune', '-p', action='store_true', help="Prune missing files from the database before processing.")
     parser.add_argument('filename', type=Path, help="The database storing information about the files to be processed.")
     args = parser.parse_args(args)
 
+    print(f"\n\nOpening {args.filename} ...")
     data = mh.MetadataStore(file_location=args.filename)
+    print('... opened!\n')
+
     if args.status:
         print(f"\nDatabase: {data.file_location}")
         print(f"Real pathway: {data.file_location.resolve()}")
@@ -51,7 +55,12 @@ def parse_args(args: typing.List) -> None:
         print("Pruning missing files ...")
         data.prune_missing_files()
 
-    mh.process_videos(data, max_videos_to_process=data.max_success, allotted_processing_seconds=data.quit_after)
+    start_time = time.monotonic()
+    success, fail = mh.process_videos(data, max_videos_to_process=args.max_success,
+                                      allotted_processing_seconds=args.quit_after)
+    print(f"\n\n... finished!\n{success} files successfully processed (unable to process {fail} files)")
+    print(f"... processing took {(time.monotonic() - start_time)/60} minutes.\n\n\n")
+
     if data.writer:
         print("Waiting for save to finish ...")
         data.writer.join()
@@ -60,7 +69,8 @@ def parse_args(args: typing.List) -> None:
 if __name__ == "__main__":
     force_test = False
     if force_test:
-        parse_args(['--status', "full path to a database"])
+        parse_args(['--quit', '14400',
+                    "full path to a database location"])
         sys.exit()
 
     parse_args(sys.argv[1:])
