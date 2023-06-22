@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""A sample plugin demonstrating how VideoDataStore plugins must be written.
+"""A plug-in for Patrick Mooney's VideoDataStore program that attempts to
+install any optional modules that other plug-ins require.
+
+This module is part of VideoDataStore, a video database/processing utility.
+VideoDataStore is copyright 2022-23 by Patrick Mooney. It is free software
+released under the GNU GPL, either version 3 or (at your option) any later
+version. See the file LICENSE.md for details.
 """
 
 
@@ -26,7 +32,9 @@ class InstallOptionalModules(plugins.BasePlugin):
     STATEMENT_imp_as = re.compile(r'\bimport\b (.*) as (.*)')
     STATEMENT_imp_simple = re.compile(r'\bimport\b (.*)')
 
-    def do_processing(self, database: mh.MetadataStore) -> typing.Iterable[typing.Tuple[str, tk.Toplevel]]:
+    def do_processing(self, database: mh.MetadataStore,
+                      root_window: typing.Optional[typing.Type[tk.Tk]] = None
+                      ) -> typing.Iterable[typing.Tuple[str, tk.Toplevel]]:
         """Go through each Python file that makes up the program, line by line, and
         find all of the `import` statements. Parse them to see which modules are
         being imported, and try to load those modules. If that's not possible, try
@@ -83,7 +91,7 @@ class InstallOptionalModules(plugins.BasePlugin):
         return list()
 
 
-__PLUGIN_CLASS__ = InstallOptionalModules     # This variable must be defined and must refer to the plugin class.
+__PLUGIN_CLASS__ = InstallOptionalModules
 
 
 if __name__ == "__main__":

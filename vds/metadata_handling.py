@@ -409,7 +409,7 @@ def process_video(which_db: 'MetadataStore',
         if _simple_video_process(which_db, which_file, initial_arguments, outfile):
             new_size = os.path.getsize(which_file)      # OUTFILE has already been removed-by-renaming at this point.
             if old_size >= new_size:
-                print("Re-encoding saved %d bytes, or %.3f%%\n" % ((old_size - new_size), 100 * ((old_size - new_size) / old_size)))
+                print("Re-encoding saved %d bytes, or %.3f%%" % ((old_size - new_size), 100 * ((old_size - new_size) / old_size)))
             else:
                 print("Re-encoding used an additional %d bytes, or %.3f%%\n" % ((new_size - old_size), 100 * ((new_size - old_size) / old_size)))
             success = True
@@ -417,7 +417,7 @@ def process_video(which_db: 'MetadataStore',
         elif _two_pass_video_process(which_db, which_file, initial_arguments, outfile):
             new_size = os.path.getsize(which_file)
             if old_size >= new_size:
-                print("Re-encoding saved %d bytes, or %.3f%%\n" % ((old_size - new_size), 100 * ((old_size - new_size) / old_size)))
+                print("Re-encoding saved %d bytes, or %.3f%%" % ((old_size - new_size), 100 * ((old_size - new_size) / old_size)))
             else:
                 print("Re-encoding used an additional %d bytes, or %.3f%%\n" %((new_size - old_size), 100 * ((new_size - old_size) / old_size)))
             success = True
@@ -454,7 +454,7 @@ def process_videos(which_db: 'MetadataStore',
                    update_proc: typing.Optional[typing.Callable[[numbers.Number, typing.Union[str, Path]], None]] = None,
                    max_videos_to_process: typing.Union[int, None] = None,
                    allotted_processing_seconds: typing.Union[numbers.Number, None] = None,
-                   sort_proc: typing.Callable = lambda x: str(x).casefold(),
+                   sort_proc: typing.Callable = lambda x: str(x).casefold(),    # not just str.casefold, might be a Path
                    ) -> typing.Tuple[int, int]:
     """Starts a processing run for all videos that need processing. Determines whether
     a video needs processing based on whether there is a non-empty 'next_processing'
@@ -546,7 +546,7 @@ def process_videos(which_db: 'MetadataStore',
     try:
         while videos_to_process and not cancel:
             vid_num += 1
-            which_file = videos_to_process.pop()
+            which_file = videos_to_process.pop(0)
             print(f"\n\n\nProcessing {vid_num} of {orig_len} videos: {which_file}.")
             if process_video(which_db, which_file, suppress_write=False):
                 consecutive_errors = 0

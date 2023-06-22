@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """A sample plugin demonstrating how VideoDataStore plugins must be written.
+This plug-in creates a tag cloud representing the used tags in a database.
 
 This module is part of VideoDataStore, a video database/processing utility.
-VideoDataStore is copyright 2022 by Patrick Mooney. It is free software
+VideoDataStore is copyright 2022-23 by Patrick Mooney. It is free software
 released under the GNU GPL, either version 3 or (at your option) any later
 version. See the file LICENSE.md for details.
 """
@@ -34,7 +35,9 @@ class WordCloudVisualizer(plugins.BasePlugin):
             if not plugins.ensure_installed(mod):
                 self.hide = True
 
-    def do_processing(self, database: mh.MetadataStore) -> typing.Iterable[typing.Tuple[str, tk.Toplevel]]:
+    def do_processing(self, database: mh.MetadataStore,
+                      root_window: typing.Optional[typing.Type[tk.Tk]] = None
+                      ) -> typing.Iterable[typing.Tuple[str, tk.Toplevel]]:
         """Get processing parameters,
         """
         import wordcloud
@@ -45,7 +48,7 @@ class WordCloudVisualizer(plugins.BasePlugin):
             'scale': {'kind': float, 'validator': gu.positive_number_validator_func, 'initial': 1.0},
             'save to disk': {'kind': bool, 'validator': None, 'initial': False},
             'display in window': {'kind': bool, 'validator': None, 'initial': True},
-            'maximum words in cloud': {'kind': int, 'validator': gu.positive_integer_validator_func, 'initial': 200}
+            'maximum tags in cloud': {'kind': int, 'validator': gu.positive_integer_validator_func, 'initial': 200}
         })
 
         if not params:
@@ -56,7 +59,8 @@ class WordCloudVisualizer(plugins.BasePlugin):
             return list()
 
         counts = database.all_tags_with_counts()
-        wc = wordcloud.WordCloud(width=params['width'], height=params['height'], scale=params['scale'], max_words=params['maximum words in cloud'])
+        wc = wordcloud.WordCloud(width=params['width'], height=params['height'], scale=params['scale'],
+                                 max_words=params['maximum tags in cloud'])
         wc.generate_from_frequencies({phrase: float(frequency) for phrase, frequency in counts.items()})        # not sure if we NEED to convert int to float here, but the documentation syas "float," so it gets floats
 
         if params['display in window']:
@@ -81,7 +85,7 @@ class WordCloudVisualizer(plugins.BasePlugin):
                     wc.to_file(str(save_name))
 
         if new_window:
-            return (str(rendered_image_path), new_window)
+            return [(str(rendered_image_path), new_window)]
         else:
             return list()
 

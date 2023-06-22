@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """A sample plugin demonstrating how VideoDataStore plugins must be written.
+
+This module is part of VideoDataStore, a video database/processing utility.
+VideoDataStore is copyright 2022-23 by Patrick Mooney. It is free software
+released under the GNU GPL, either version 3 or (at your option) any later
+version. See the file LICENSE.md for details.
 """
 
 
@@ -20,7 +25,9 @@ class SamplePlugin(plugins.BasePlugin):
         """
         pass
 
-    def do_processing(self, database: mh.MetadataStore) -> typing.Iterable[typing.Tuple[str, tk.Toplevel]]:
+    def do_processing(self, database: mh.MetadataStore,
+                      root_window: typing.Optional[typing.Type[tk.Tk]] = None
+                      ) -> typing.Iterable[typing.Tuple[str, tk.Toplevel]]:
         """Do whatever actual processing is needed here. This sample plugin just pops up
         a stupid-looking dialog.
         """

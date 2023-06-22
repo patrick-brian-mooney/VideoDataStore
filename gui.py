@@ -788,8 +788,8 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
             self._populate_tags(self.database_to_modify.get_tags(self.current_file))
             self.update_status_labels()
             if self.parent_window.video_list.scroller.the_list.exists(self.current_file):
-                self.parent_window.video_list.scroller.the_list.selection_set(self.current_file)
-                self.parent_window.video_list.scroller.the_list.see(self.current_file)
+                self.parent_window.video_list.scroller.the_list.selection_set(self.current_file)        #FIXME: should this be the NUMERICAL INDEX of self.current_file?
+                self.parent_window.video_list.scroller.the_list.see(self.current_file)                  #FIXME: should this be the NUMERICAL INDEX of self.current_file?
             if pref('auto-play-when-tagging'):
                 self.view_current_file_button_handler()
         else:
@@ -1271,7 +1271,7 @@ class MainTreeview(FlexibleTreeview):
         """
         db = self._root().displayed_database
         for id in self.master.master.master.entire_current_selection():
-            gu.rename_video(id, db, self)
+            gu.rename_video(id, db, parent_window=self._root())
             # self.master.rebuild_single_list_item(id, db)      # FIXME: this won't work! we're changing the name of the file, which is how it's indexed!
         self.master.master.master.rebuild_list()                # FIXME! Really, we should be deleting and then re-adding rows in the same position each time through the loop!
 
@@ -2481,11 +2481,12 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
             if not pruned_files:
                 gu.error_message_box('There are no files that need to be incrementally tagged in this database!', None)
                 return
-            self.subwindows['incremental tag'] = MultiFileTaggingWindow(files_to_tag=pruned_files,
-                                                                        database_to_modify=self.displayed_database,
-                                                                        num_already_tagged_files=len(files_to_tag) - len(pruned_files),
-                                                                        parent_window=self,
-                                                                        preferred_files=self.entire_current_selection())
+            w = MultiFileTaggingWindow(files_to_tag=pruned_files,
+                                       database_to_modify=self.displayed_database,
+                                       num_already_tagged_files=(len(files_to_tag) - len(pruned_files)),
+                                       parent_window=self,
+                                       preferred_files=self.entire_current_selection())
+            self.subwindows['incremental tag'] = w
 
     @gu.only_if_DB_loaded
     @gu.trap_and_report_errors
@@ -3023,9 +3024,9 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
 
         if moved_files and data['Incrementally tag files after moving']:
             if self.subwindows['incremental tag']:
-                if not gu.confirm_prompt(
-                        "Tagging the imported files will end the incremental tagging operation already in progress. Do you want to do that?",
-                        parent=self):
+                if not gu.confirm_prompt("Tagging the imported files will end the incremental tagging operation "
+                                         "already in progress. Do you want to do that?",
+                                         parent=self):
                     return
                 self.subwindows['incremental tag'].done_tagging()
             self.subwindows['incremental tag'] = MultiFileTaggingWindow(files_to_tag=moved_files,

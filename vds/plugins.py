@@ -87,13 +87,21 @@ class BasePlugin(object, metaclass=abc.ABCMeta):
         pass
 
     @abc.abstractmethod
-    def do_processing(self, database: mh.MetadataStore) -> typing.Iterable[typing.Tuple[str, typing.Type[tk.Toplevel]]]:
+    def do_processing(self, database: mh.MetadataStore,
+                      root_window: typing.Optional[typing.Type[tk.Tk]] = None
+                      ) -> typing.Iterable[typing.Tuple[str, typing.Type[tk.Toplevel]]]:
         """Do the actual processing needed. DATABASE is (by default) a (deep) *copy* of
         the database being operated on. If the plug-in needs to be able to alter the
         database, and therefore needs a reference to the database itself instead of to a
         copy of it, the plugin's class-level NEEDS_WRITE_ACCESS attribute must be True
         (or Truthy), and the user will be prompted to give write access to the database
         before it's passed in.
+
+        ROOT_WINDOW is always None if the plug-in's NEED_WRITE_ACCESS attribute is
+        False; if the plug-in needs access to the root window (which contains a
+        reference to the actual database, and therefore leaks this access), then
+        NEED_WRITE_ACCESS needs to be True, in which case a reference will be
+        provided to the window.
 
         What the function returns must be a (possibly empty) list of 2-tuples
         representing the unclosed windows that the plugin leaves open when this method
@@ -199,14 +207,14 @@ def call_plugin(main_window: 'MainWindow',
         main_window.set_window_status(f"Preparing data for plug-in {plugin_name} ...", immediate=True)
         data = copy.deepcopy(main_window.displayed_database)
     main_window.set_window_status(f"Running plug-in {plugin_name} ...", immediate=True)
-    window_data = plugin.do_processing(data)
-    main_window.set_window_status("Plug-in finished!", immediate=True)
+    window_data = plugin.do_processing(data, main_window if (plugin.needs_write_access) else None)
+    main_window.set_window_status(f"Plug-in {plugin_name} finished!", immediate=True)
     if plugin.needs_write_access:
         main_window.rebuild_list()
         main_window.do_save()
 
     if window_data:
-        register_windows(main_window, [plugin_name, window_data])
+        register_windows(main_window, window_data)
 
 
 def init_plugins(main_window: 'MainWindow',
@@ -240,13 +248,13 @@ def init_plugins(main_window: 'MainWindow',
         ret.add_command(label="About plug-ins ...", command=do_about_plugins_box)
         ret.add_separator()
 
-    for fold in (f for f in current_folder.glob('*') if f.is_dir()):
+    for fold in sorted(f for f in current_folder.glob('*') if f.is_dir()):
         m = init_plugins(main_window=main_window, parent_menu=ret, current_folder=fold, add_about_menu_item=False)
         if m:
             ret.add_cascade(label=fold.name, menu=m)
             added_folders = True
 
-    for plug_file in (f for f in current_folder.glob("*py") if f.is_file()):
+    for plug_file in sorted(f for f in current_folder.glob("*py") if f.is_file()):
         p = get_plugin(plug_file)
         if p and not p.hide:
             if (ret.index(tk.END) is not None) and (added_folders) and (not added_separator):

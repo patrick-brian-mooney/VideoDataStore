@@ -69,8 +69,7 @@ def parse_args(args: typing.List) -> None:
 if __name__ == "__main__":
     force_test = False
     if force_test:
-        parse_args(['--quit', '14400',
-                    "full path to a database location"])
+        parse_args(["full path to a database"])
         sys.exit()
 
     parse_args(sys.argv[1:])
