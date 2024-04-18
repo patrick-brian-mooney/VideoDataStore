@@ -27,7 +27,7 @@ import vds.metadata_handling as mh
 import vds.utils as utils
 
 
-def parse_args(args: typing.List) -> None:
+def parse_args(args: typing.List[str]) -> None:
     """Parse command-line arguments and kick off the batch-processing operation.
     """
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -67,8 +67,7 @@ def parse_args(args: typing.List) -> None:
 
 
 if __name__ == "__main__":
-    force_test = False
-    if force_test:
+    if False:
         parse_args(["full path to a database"])
         sys.exit()
 

@@ -630,7 +630,8 @@ class StopHandlingThisFile(Exception):
     the current file and move along to the next file that is waiting to be moved.
     """
 
-class StopHandlingAllFIles(Exception):
+
+class StopHandlingAllFiles(Exception):
     """An exception that can be raised to abort the entire fire-importing process.
     """
 
@@ -715,7 +716,7 @@ def move_files_from_holding_dir(files_to_move: typing.Iterable[Path],
                 break
         except (StopHandlingThisFile,):
             continue
-        except (StopHandlingAllFIles,):
+        except (StopHandlingAllFiles,):
             break
 
     return moved_files
@@ -965,11 +966,11 @@ class MetadataWriter(threading.Thread):
 
     To use, create a new object, save a reference to it in the parent object, and
     call its run() method. Initializing the object requires a reference to the
-    parent_window MetadataSore, plus the data to be written (a JSON-serialized stream).
+    parent MetadataSore, plus the data to be written (a JSON-serialized stream).
     While the runner is running, data can be appended to its queue from the main
     program thread (or any other thread, really). The thread will keep running until
     the queue is empty, at which time the thread quits, blanking out the reference
-    to it that the parent_window object holds. Creation and running of threads are
+    to it that the parent object holds. Creation and running of threads are
     abstracted away by the MetadataStore's .write_data() method, which handles
     the whole writing kerfuffle.
     """
@@ -1261,6 +1262,8 @@ class MetadataStore(MutableMapping):
         relative to the file location of the data store, then (3) convert it back to
         a string.
         """
+        assert isinstance(key, (Path, str))
+
         if not isinstance(key, Path):
             key = Path(key)
         if key == key.absolute():

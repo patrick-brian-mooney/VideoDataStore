@@ -354,7 +354,7 @@ def relative_to(from_where: Path,
 
     Relies largely on os.path.relpath(), but that's not *quite* what we want here;
     if FROM_WHERE is a file, we don't want the initial '../' that means "move up
-    from that file to its parent_window directory"; users expect '../' to mean "'"move up
+    from that file to its parent directory"; users expect '../' to mean "move up
     from one directory to another," not "take the parent directory of this file,"
     which is a rather pedantic interpretation from a UI perspective even if it's
     perfectly correct from a path-operation perspective.

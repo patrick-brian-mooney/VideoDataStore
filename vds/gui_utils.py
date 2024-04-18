@@ -212,7 +212,7 @@ def do_about_box() -> None:
     ttk.Button(content, text="Got it", command=box.destroy).grid(sticky=tk.E, column=3, columnspan=2)
 
     content.columnconfigure(0, weight=1)
-    content.grid(row=0, column=0, sticky=(tk.W, tk.N, tk.E, tk.S))
+    content.grid(row=0, column=0, sticky=(tk.W + tk.N + tk.E + tk.S))
     box.columnconfigure(0, weight=0)
     box.columnconfigure(1, weight=1)
     box.columnconfigure(2, weight=3)
@@ -281,7 +281,7 @@ def confirm_each_file_renaming_proc(dir_to_move_files_to: Path,
     if not new_file:
         parent_window.set_window_status_to_canceled(True, True)
         if "yes" == tk_msgbox.askquestion(message="Cancel the entire rest of the file-moving operation? ('No' just skips this single file.)"):
-            raise mh.StopHandlingAllFIles
+            raise mh.StopHandlingAllFiles
         else:
             raise mh.StopHandlingThisFile
     return Path(new_file)
@@ -344,7 +344,7 @@ def delete_video(which_database: 'MetadataStore',
 
 def rename_video(old_name: Path,
                  which_database: 'MetadataStore',
-                 parent_window: typing.Union[tk.Tk, tk.Toplevel]) -> typing.Union[Path, bool]:
+                 parent_window: typing.Optional[typing.Union[tk.Tk, tk.Toplevel]] = None) -> typing.Union[Path, bool]:
     """Handle a "rename video" event.
     """
     new_name = filedialog.asksaveasfilename(title=f"Rename {old_name.name} to ...", initialfile=str(old_name.name),
@@ -679,7 +679,7 @@ class BasicWindowMessagingMixIn(abc.ABC):
         be invoked on the relevant window objects; it should be the name of one of the
         abstract procedures below.
 
-        EXCEPTIONS is a list of windows NOT to dispatch MESSAGE to. (This is allows a
+        EXCEPTIONS is a list of windows NOT to dispatch MESSAGE to. (This allows a
         window to avoid sending a message to itself, causing it to check to see if it
         needs to perform the action it performed right before it sent the message.) It
         can contain references to individual windows, and can also contain classes, in
@@ -701,6 +701,9 @@ class BasicWindowMessagingMixIn(abc.ABC):
                         if meth:
                             meth(*args, **kwargs)
         if found_dead:
+            # Force a garbage collection to clean up out-of-date weakrefs. Not necessary, but helpful if we're
+            # dispatching more messages in the near future.
+
             # Not all Pythons support GC, and those that do support it in different ways. GC-handling code is
             # wrapped in this try/except block to let alternate Pythons ignore this particular optimization.
             try:
@@ -1202,7 +1205,7 @@ class ShellQuotedParametersPane(ttk.Frame):
         if not suppress_label:
             ttk.Label(self, text=self.label_text).grid(row=0, column=0, sticky=tk.E)
         self.params_field = WrappedEntry(self, width=80)
-        self.params_field.grid(row=0, column=1, sticky=tk.W + tk.E)
+        self.params_field.grid(row=0, column=1, sticky=(tk.W + tk.E))
         if not suppress_note:
             the_note = ttk.Label(self, text=self.note_text)
             the_note.config(font=pref('small-label-font'))
@@ -1303,12 +1306,7 @@ class DataGetter(ttk.Frame):
         determine a real value, and we need the dialog-box UI to not barf at the data
         when this happens.
         """
-        canvas = tk.Canvas(self)        # Put it on a Canvas, in case we need to scroll it. Christ, we CAN'T scroll a FRAME! What monster would want to do that?
-        scroll = ttk.Scrollbar(self, orient=tk.VERTICAL, command=canvas.yview)
-        scroll.pack(side=tk.RIGHT, fill=tk.Y)
-        canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=tk.YES)
-        canvas['yscrollcommand'] = scroll.set
-        grid = ttk.Frame(canvas)
+        grid = ttk.Frame(self)
         grid.pack(side=tk.LEFT, fill=tk.BOTH, expand=tk.YES)
         focus_given = False
         for row_num, (name, constraints) in enumerate(self.data_needed.items()):
@@ -1343,24 +1341,24 @@ class DataGetter(ttk.Frame):
                 right_field = WrappedEntry(grid, width=40)
                 if constraints['initial']:
                     right_field.insert(0, constraints['initial'])
-                right_field.grid(column=1, row=row_num, sticky=(tk.W, tk.E), columnspan=2)
+                right_field.grid(column=1, row=row_num, sticky=(tk.W + tk.E), columnspan=2)
                 if not focus_given:
                     right_field.focus_set()
                     focus_given = True
             elif constraints['kind'] == bool:
                 right_field = WrappedCheckbutton(grid)
                 right_field.grid(column=1, row=row_num, sticky=tk.W, columnspan=2)
-                if constraints['initial']:
+                if ('initial' in constraints) and (constraints['initial']):
                     right_field._setval(True)
             elif constraints['kind'] == ProcessingParameterPane:
                 right_field = ProcessingParameterPane(grid)
-                right_field.grid(column=1, row=row_num, sticky=(tk.W, tk.E), columnspan=2)
+                right_field.grid(column=1, row=row_num, sticky=(tk.W + tk.E), columnspan=2)
                 if not focus_given:
                     right_field.params_field.focus_set()
                     focus_given = True
             elif constraints['kind'] == FileTaggerPane:
                 right_field = FileTaggerPane(grid, suppress_label=True)
-                right_field.grid(column=1, row=row_num, sticky=(tk.W, tk.E), columnspan=2)
+                right_field.grid(column=1, row=row_num, sticky=(tk.W + tk.E), columnspan=2)
                 if not focus_given:
                     right_field.params_field.focus_set()
                     focus_given = True
@@ -1388,7 +1386,6 @@ class DataGetter(ttk.Frame):
             constraints['widget'] = right_field                # keep a reference to the created widget
             grid.rowconfigure(row_num, weight=1)
         grid.columnconfigure(1, weight=1)
-        canvas.configure(scrollregion=canvas.bbox("all"))
 
     def validate_data(self) -> bool:
         """Validates that the data in the dialog constitutes an acceptable response. If it
@@ -2475,3 +2472,4 @@ def edit_database_info(main_window: 'MainWindow', event=None) -> None:
     else:
         main_window.subwindows['database info'] = DatabaseInfoWindow(which_database=main_window.displayed_database,
                                                                      parent_window=main_window)
+

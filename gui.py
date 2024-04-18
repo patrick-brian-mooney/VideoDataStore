@@ -91,7 +91,10 @@ class FlexibleTreeview(ttk.Treeview):
         of the list, i.e. the list is now entirely unfiltered.
         """
         for i in self.filtered:
-            self.reattach(i, '', -1)
+            try:
+                self.reattach(i, '', -1)
+            except Exception as errrrrrr:
+                print(f"Warning! Could not reattach {i}! The system said: {errrrrrr}")
         self.filtered = list()
 
         if not filter_proc:
@@ -800,9 +803,9 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         Put it at the end of the list of files to be tagged, and move on to the next file,
         setting up the dialog box for that file.
         """
-        if self.current_file in self.database_to_modify:
+        if self.current_file and (self.current_file in self.database_to_modify):
             # Theoretically, the file could have disappeared (been deleted, etc.) If so, nothing to do but move on.
-            if (self._extract_tags() != self.database_to_modify.get_tags(self.current_file)):
+            if self._extract_tags() != self.database_to_modify.get_tags(self.current_file):
                 if not gu.ask_yes_or_no("Really abandon existing tags?", title="Really?", parent=self):
                     return
             skipped_file = self.current_file
@@ -867,13 +870,13 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
             self.files_to_skip[self.files_to_skip.index(old_name)] = new_name
         if old_name in self.files_to_tag:
             self.files_to_tag[self.files_to_tag.index(old_name)] = new_name
-        if self.current_file == old_name:
+        if self.current_file == old_name:       # FIXME! old_name has been modified to be relative to database, and now self.current_file cannot possibly match the modified version!
             self.current_file = new_name
         self.update_status_labels()
 
     def EVENT_file_tags_change(self, which_file: Path) -> None:
         assert isinstance(which_file, Path)
-        if self.current_file and which_file.samefile(self.current_file):
+        if self.current_file and which_file.samefile(self.current_file):        #FIXME! We should be ADDING NEW TAGS TO THE FIELD, not overwriting tags currently in the field!
             self._populate_tags(self.database_to_modify.get_tags(which_file))
 
     def EVENT_file_change_on_disk(self, which_file: Path) -> None:
@@ -941,7 +944,7 @@ class TagsTreeView(FlexibleTreeview):
         self.default_sort = (col, reverse)  # Make this the new default sort for the list.
 
         l = [(self.set(k, col), k) for k in self.get_children()]
-        if not l:  # If we're dealing with an empty database, don't bother trying to sort, which will throw errors anyway.
+        if not l:  # Dealing with an empty database? Don't bother trying to sort, which will throw errors anyway.
             return
         if col == "tag":
             l.sort(key=lambda t: utils.default_sort(t[0]), reverse=reverse)
@@ -1342,7 +1345,8 @@ class MainTreeview(FlexibleTreeview):
         tags = gu.do_tag_files(sel, db)
         if tags:
             for f in sel:
-                db.add_tags(f, tags)
+                db.add_tags(f, tags, suppress_write=True)
+                db.write_data()
                 self.master.rebuild_single_list_item(f, db)
                 gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_tags_change', which_file=f, exception_windows=(self.master,))
             self.master.master.master.displayed_database.write_data()
@@ -2273,7 +2277,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         necessary), emptying the displayed list, and resetting file-based information
         about the current save file.
         """
-        if self.dirty and not self.confirm_close():        # Unsaved data? check with user first to see if we want to proceed!
+        if self.dirty and not self.confirm_close():        # Unsaved data? check with user before proceeding!
             return
         loc = filedialog.askdirectory(title="Directory to save metadata in", parent=self)
         if not loc:
