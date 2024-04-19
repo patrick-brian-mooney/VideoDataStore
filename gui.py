@@ -326,7 +326,7 @@ class FileInfoWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         self.vid_dimensions_label._setval(f"{file_info['movie_metadata']['frame width']} x {file_info['movie_metadata']['frame height']}")
 
         self.recompressed_label._setval(file_info['recompressed'] if 'recompressed' in file_info else False)
-        inc_tagged_str = str(file_info['incrementally_tagged'] if 'incrementally_tagged' in file_info['movie_metadata'] else False)
+        inc_tagged_str = str(file_info['incrementally_tagged'] if 'incrementally_tagged' in file_info else False)
         if ('incremental_temp_skip' in file_info) and (file_info['incremental_temp_skip']):
             inc_tagged_str += " (skipped during this tagging pass)"
         self.incremental_tag_label._setval(inc_tagged_str)
@@ -414,7 +414,7 @@ class FileInfoWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         buttons_pane.grid(row=100, column=2, columnspan=2, sticky=tk.E)
 
         content.columnconfigure(0, weight=1)
-        content.grid(row=0, column=0, sticky=(tk.W, tk.N, tk.E, tk.S))
+        content.grid(row=0, column=0, sticky=(tk.W + tk.N + tk.E + tk.S))
         self.columnconfigure(1, weight=1)
 
         self.update_displayed_info()
@@ -685,6 +685,52 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         gu.schedule_frame_trim(self, self.database_to_modify, [self.current_file])
 
     @gu.trap_and_report_errors
+    def move_files_to_front(self, which_files: typing.Iterable[Path]) -> None:
+        """For each file in WHICH_FILES, move it to the front of the self.files_to_tag
+        list, regardless of whether it is or is not (a) already incrementally tagged, or
+        (b) in the already-incrementally-skipped list. If the file is already in self's
+        files_to_tag or files_to_skip list, it is removed from those lists before being
+        added to the front of the files_to_tag list.
+
+        Any files that do not exist are silently skipped. Similarly, if any of
+        WHICH_FILES are the file currently being tagged, that file is not added back
+        into the files_to_tag list: that would be silly, since self.current_file is,
+        from the user's standpoint "the first item in the list of files to tag." (Also,
+        self.files_to_tag[0] is in fact the file currently being tagged, and other code
+        expects that to be the case.)
+
+        Note that this does NOT make the first (existing) file in WHICH_FILES into the
+        file currently being tagged, largely because having to deal with whether the
+        user wants partially tagged files to be interrupted is a pain.
+        """
+        assert isinstance(which_files, typing.Iterable)
+        for f in which_files:
+            assert isinstance(f, Path), f"ERROR! {self.__class__.__name__}.move_files_to_front was passed {f}, but that is of type {f.__class__.__name__}, not a Path!"
+
+        valid_files = [f for f in which_files if f.exists() and f.is_file() and not f.samefile(self.current_file)]
+        valid_files_absolute = {f.resolve() for f in valid_files}
+
+        if not valid_files:
+            self._root().set_window_status("No existing files to add to front of queue!", immediate=True)
+            return
+
+        self.files_to_skip = [i for i in self.files_to_skip if not i.resolve() in valid_files_absolute]
+
+        # If we currently have a list of files to tag, the first item (idx 0) is the file currently being tagged, and
+        # we want to leave it in place, adding VALID_FILES after it, then any other files that were already in the
+        # list of files to be tagged. If the list of files waiting to be tagged doesn't have anything other than
+        # the current file, then just add VALID_FILES after that. (Building it from scratch helps if the list has
+        # somehow become degenerate by eliminating self.current_file from its position at index zero.)
+        if len(self.files_to_tag) > 2:
+            self.files_to_tag = [self.files_to_tag[0]] + valid_files + \
+                                [i for i in self.files_to_tag[1:] if not i.resolve() in valid_files_absolute]
+        else:
+            self.files_to_tag = [self.current_file] + valid_files
+
+        self._root().set_window_status(f"Added {len(valid_files)} file{'s' if (len(valid_files) > 1) else ''} to front of queue! Not displacing file currently being tagged.", immediate=True)
+
+
+    @gu.trap_and_report_errors
     def do_rename(self) -> None:
         """Rename the file we're currently tagging.
         """
@@ -791,8 +837,10 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
             self._populate_tags(self.database_to_modify.get_tags(self.current_file))
             self.update_status_labels()
             if self.parent_window.video_list.scroller.the_list.exists(self.current_file):
-                self.parent_window.video_list.scroller.the_list.selection_set(self.current_file)        #FIXME: should this be the NUMERICAL INDEX of self.current_file?
-                self.parent_window.video_list.scroller.the_list.see(self.current_file)                  #FIXME: should this be the NUMERICAL INDEX of self.current_file?
+                self.parent_window.scheduler.queue_task(self.parent_window.video_list.scroller.the_list.selection_set, self.current_file)   #FIXME: should this be the NUMERICAL INDEX of self.current_file?
+                self.parent_window.scheduler.queue_task(self.parent_window.video_list.scroller.the_list.see, self.current_file)             #FIXME: should this be the NUMERICAL INDEX of self.current_file?
+                # self.parent_window.video_list.scroller.the_list.selection_set(self.current_file)        #FIXME: should this be the NUMERICAL INDEX of self.current_file?
+                # self.parent_window.video_list.scroller.the_list.see(self.current_file)                  #FIXME: should this be the NUMERICAL INDEX of self.current_file?
             if pref('auto-play-when-tagging'):
                 self.view_current_file_button_handler()
         else:
@@ -812,7 +860,13 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
             if skipped_file in self.files_to_tag:
                 self.files_to_tag.remove(skipped_file)
             self.files_to_skip.append(skipped_file)
-            self.database_to_modify[skipped_file]['incremental_temp_skip'] = datetime.datetime.now().isoformat(' ')
+            if not (('incrementally_tagged' in self.database_to_modify[skipped_file]) and
+                    (self.database_to_modify[skipped_file]['incrementally_tagged'])):
+                # already-incrementally-tagged files can wind up in the to-tag queue if the user explicitly puts them
+                # there from the main window during tagging. If we skip them again, don't bother to mark them as
+                # incrementally skipped; they won't be automatically put back in the queue during the next incremental
+                # tagging session, anyway.
+                self.database_to_modify[skipped_file]['incremental_temp_skip'] = datetime.datetime.now().isoformat(' ')
         self.current_file = None
         self.display_next_file()
 
@@ -1364,6 +1418,17 @@ class MainTreeview(FlexibleTreeview):
                 gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_tags_change', which_file=p, exception_windows=[self.master])
 
     @gu.trap_and_report_errors
+    def tag_this_now(self) -> None:
+        """Handle the 'move to front of incremental tagging queue' command by passing it on
+        to the incremental tagging window, if one exists; if one doesn't exist, simply
+        starting the process will put selected files at the front of the window anyway.
+        """
+        if self._root().subwindows['incremental tag']:
+            self._root().subwindows['incremental tag'].move_files_to_front(self._root().entire_current_selection())
+        else:
+            self._root().do_incremental_tag()
+
+    @gu.trap_and_report_errors
     def schedule_audio_removal(self) -> None:
         """Schedule removal of audio from this video on the next processing run.
         """
@@ -1539,6 +1604,7 @@ class MainTreeview(FlexibleTreeview):
         self.column_body_popup.add_separator()
         self.column_body_popup.add_command(label="Tag video(s) ...", command=self.handle_tag)
         self.column_body_popup.add_command(label="Clear tags ...", command=self.clear_tags)
+        self.column_body_popup.add_command(label="Move to front of incremental tagging queue", command=self.tag_this_now)
         self.column_body_popup.add_separator()
         self.column_body_popup.add_command(label="Create playlist for selected videos ...", command=self.handle_create_playlist)
         self.column_body_popup.add_separator()

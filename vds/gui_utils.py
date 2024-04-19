@@ -889,9 +889,9 @@ class WrappedCombobox(ttk.Combobox):
 class TaskScheduler(object):
     """An object that schedules tasks in a queue and periodically executes them. It
     executes the tasks from whichever thread launches it, of course, and its primary
-    purpose is to be started from the main Tkinter thread and allow non-time-
-    critical tasks to be scheduled for execution from the main Tkinter thread. That
-    is, this object allows Tkinter actions to be scheduled from outside the main
+    purpose is to be started from the main Tkinter thread and allow other threads
+    to schedule non-time-critical tasks for execution in the main Tkinter thread.
+    That is, this object allows Tkinter actions to be scheduled from outside the main
     thread.
 
     It uses the Tkinter .after() method to execute at most a few actions per second,
@@ -1225,7 +1225,9 @@ class ShellQuotedParametersPane(ttk.Frame):
         where "properly expressed" means "quoted as necessary in a shell-like way."
         """
         self.params_field.delete(0, tk.END)
-        self.params_field.insert(0, shlex.join(params))
+        if params:
+            # space at end so thoughtless typing doesn't mutate last item unintentionally
+            self.params_field.insert(0, shlex.join(params).strip() + " ")
 
 
 class FileTaggerPane(ShellQuotedParametersPane):
