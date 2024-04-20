@@ -21,13 +21,14 @@ import argparse
 import time
 from pathlib import Path
 import sys
-import typing
+
+from typing import List
 
 import vds.metadata_handling as mh
 import vds.utils as utils
 
 
-def parse_args(args: typing.List[str]) -> None:
+def parse_args(args: List[str]) -> None:
     """Parse command-line arguments and kick off the batch-processing operation.
     """
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -67,8 +68,8 @@ def parse_args(args: typing.List[str]) -> None:
 
 
 if __name__ == "__main__":
-    if False:
-        parse_args(["full path to a database"])
+    if False:       # quick-and-dirty test harness
+        parse_args(["Path to a metadata store"])
         sys.exit()
 
     parse_args(sys.argv[1:])

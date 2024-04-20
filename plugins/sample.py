@@ -10,7 +10,8 @@ version. See the file LICENSE.md for details.
 
 
 import tkinter as tk
-import typing
+
+from typing import Iterable, Optional, Tuple, Type
 
 from vds import gui_utils as gu
 import vds.metadata_handling as mh
@@ -26,8 +27,8 @@ class SamplePlugin(plugins.BasePlugin):
         pass
 
     def do_processing(self, database: mh.MetadataStore,
-                      root_window: typing.Optional[typing.Type[tk.Tk]] = None
-                      ) -> typing.Iterable[typing.Tuple[str, tk.Toplevel]]:
+                      root_window: Optional[Type[tk.Tk]] = None
+                      ) -> Iterable[Tuple[str, tk.Toplevel]]:
         """Do whatever actual processing is needed here. This sample plugin just pops up
         a stupid-looking dialog.
         """

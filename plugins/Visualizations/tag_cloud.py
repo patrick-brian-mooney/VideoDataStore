@@ -13,7 +13,9 @@ version. See the file LICENSE.md for details.
 import shutil
 from pathlib import Path
 import tempfile
-import typing
+
+from typing import Iterable, Optional, Tuple, Type
+
 import uuid
 
 import tkinter as tk
@@ -36,8 +38,8 @@ class WordCloudVisualizer(plugins.BasePlugin):
                 self.hide = True
 
     def do_processing(self, database: mh.MetadataStore,
-                      root_window: typing.Optional[typing.Type[tk.Tk]] = None
-                      ) -> typing.Iterable[typing.Tuple[str, tk.Toplevel]]:
+                      root_window: Optional[Type[tk.Tk]] = None
+                      ) -> Iterable[Tuple[str, tk.Toplevel]]:
         """Get processing parameters,
         """
         import wordcloud

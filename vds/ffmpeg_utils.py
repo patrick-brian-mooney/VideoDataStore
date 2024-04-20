@@ -10,24 +10,24 @@ version. See the file LICENSE.md for details.
 
 import collections
 import subprocess
-import typing
 
 from pathlib import Path
+from typing import Dict, Iterable, List, Optional, Set, Tuple, Type, Union
 
 
 import vds.utils as utils
 from vds.utils import pref
 
 
-def default_processing_goals(**kwargs) -> typing.Dict[str, typing.Union[bool]]:
+def default_processing_goals(**kwargs) -> Dict[str, Union[bool]]:
     """Get a default "processing goals" dictionary. Fill in the dictionary based on
     keyword arguments that are passed in.
     """
     return dict(collections.ChainMap(kwargs, {'allow_size_increase': False}))
 
 
-def get_argument_parameter(arguments: typing.List[str],
-                           which_argument: str) -> typing.Union[str, None]:
+def get_argument_parameter(arguments: List[str],
+                           which_argument: str) -> Union[str, None]:
     """Given ARGUMENTS, a list of command-line arguments, extract the parameter for
     WHICH_ARGUMENT. The "parameter" for an argument is what is specified as the next
     argument after WHICH_ARGUMENT. For instance, if the argument list includes
@@ -52,9 +52,9 @@ def get_argument_parameter(arguments: typing.List[str],
         return None
 
 
-def set_argument_parameter(arguments: typing.List[str],
+def set_argument_parameter(arguments: List[str],
                            which_argument: str,
-                           argument_value: typing.Union[str, None]) -> typing.List[str]:
+                           argument_value: Union[str, None]) -> List[str]:
     """Given ARGUMENTS, a list of command-line arguments to be passed to ffmpeg,
     sets the "parameter" for the argument in the list. The "parameter" for a
     command-line argument is the argument following it. For instance, in
@@ -90,8 +90,8 @@ def set_argument_parameter(arguments: typing.List[str],
     return arguments
 
 
-def set_crop(arguments: typing.Iterable[str],
-             crop_dimensions: utils.Rect) -> typing.List[str]:
+def set_crop(arguments: Iterable[str],
+             crop_dimensions: utils.Rect) -> List[str]:
     """Modify ARGUMENTS, an iterable of strings, representing the parameters to be
     passed to ffmpeg on the next processing run, so that the CROP option in the -vf
     filterchain represents the dimensions of CROP_DIMENSIONS.
@@ -103,8 +103,8 @@ def set_crop(arguments: typing.Iterable[str],
     return filters.as_param_list()
 
 
-def _extract_vf_option(arguments: typing.List[str],
-                       which_option: str) -> typing.Union[str, None]:
+def _extract_vf_option(arguments: List[str],
+                       which_option: str) -> Union[str, None]:
     """Extracts a single filterchain option from the -vf parameters.
 
     If -vf is not in ARGUMENTS, or if WHICH_OPTION is not specified in its
@@ -116,8 +116,8 @@ def _extract_vf_option(arguments: typing.List[str],
     return None
 
 
-def _extract_af_option(arguments: typing.List[str],
-                       which_option: str) -> typing.Union[str, None]:
+def _extract_af_option(arguments: List[str],
+                       which_option: str) -> Union[str, None]:
     """Extracts a single filterchain option from the -af parameters.
 
     if -af is not in ARGUMENTS, or if WHICH_OPTION is not specified in its
@@ -129,7 +129,7 @@ def _extract_af_option(arguments: typing.List[str],
     return None
 
 
-def specified_audio_codec(arguments: typing.List[str]) -> typing.Union[str, None]:
+def specified_audio_codec(arguments: List[str]) -> Union[str, None]:
     """Gets the audio codec that scheduled to be used when the file is recompressed. If
     there is no audio codec specified in ARGUMENTS, returns None: this utility
     function does not attempt to guess what will be used if no plans have yet been
@@ -138,7 +138,7 @@ def specified_audio_codec(arguments: typing.List[str]) -> typing.Union[str, None
     return get_argument_parameter(arguments, '-acodec')
 
 
-def specified_video_codec(arguments: typing.List[str]) -> typing.Union[str, None]:
+def specified_video_codec(arguments: List[str]) -> Union[str, None]:
     """Gets the video codec that is scheduled to be used when the file is recompressed.
     If there is no video codec specified in ARGUMENTS returns None: this utility
     function does not attempt to guess what will be used if no plans have yet been
@@ -147,7 +147,7 @@ def specified_video_codec(arguments: typing.List[str]) -> typing.Union[str, None
     return get_argument_parameter(arguments, '-vcodec')
 
 
-def specified_crop_size(arguments: typing.List[str]) -> typing.Union[utils.Rect, None]:
+def specified_crop_size(arguments: List[str]) -> Union[utils.Rect, None]:
     """Returns the current cropping rectangle for the CROP parameter in ARGUMENTS, if
     cropping is scheduled, or None, otherwise
     """
@@ -162,7 +162,7 @@ def specified_crop_size(arguments: typing.List[str]) -> typing.Union[utils.Rect,
     return None
 
 
-def validate_codec_specs(opts: typing.List[str]) -> typing.List[str]:
+def validate_codec_specs(opts: List[str]) -> List[str]:
     """Validate that OPTS contains a list of command-line switches that respect the
     basic assumptions that the rest of the code makes about the -acodec and -vcodec
     switches. Mostly, validates that they only occur once; also validates that they
@@ -199,19 +199,19 @@ def validate_codec_specs(opts: typing.List[str]) -> typing.List[str]:
     return opts
 
 
-def is_only_copying_audio(arguments: typing.List[str]) -> bool:
+def is_only_copying_audio(arguments: List[str]) -> bool:
     """Check if audio is being merely copied, rather than recompressed.
     """
     return (specified_audio_codec(arguments) == "copy")
 
 
-def is_only_copying_video(arguments: typing.List[str]) -> bool:
+def is_only_copying_video(arguments: List[str]) -> bool:
     """Check if video is being merely copied, rather than recompressed.
     """
     return (specified_video_codec(arguments) == 'copy')
 
 
-def is_only_copying(arguments: typing.List[str]) -> bool:
+def is_only_copying(arguments: List[str]) -> bool:
     """Return True if -acodec is 'copy' and -vcodec is "copy" and both -acodec and
     -vcodec are specified. First, validates the codec specs to make sure each is
     specified at most once.
@@ -245,7 +245,7 @@ class FilterChain(collections.abc.MutableMapping):
     writing (23 Dec 2021), VideoDataStore has no representation of ffmpeg
     FilterGraphs.
     """
-    def __init__(self, params: typing.Optional[typing.Union[str, typing.List[str]]] = None):
+    def __init__(self, params: Optional[Union[str, List[str]]] = None):
         """The initialization routine takes an optional PARAMS argument, parsing it (if
         present) into the necessary underlying internal representation. For the sake of
         convenience, it accepts either a string that's a comma-separated list (which is
@@ -290,7 +290,7 @@ class FilterChain(collections.abc.MutableMapping):
                 ret += f",{item[0]}"
         return ret.strip().strip(',').strip()
 
-    def as_param_list(self) -> typing.List[str]:
+    def as_param_list(self) -> List[str]:
         """Produce an as-list-of-string-parameters representation of SELF. This is both
         the format needed by the 'next_processing' key in the database and the format
         consumed by the class's __init__().
@@ -305,7 +305,7 @@ class FilterChain(collections.abc.MutableMapping):
 
     def __getitem__(self, key: str,
                     only_first: bool = True,
-                    forgive_missing: bool = False) -> typing.Union[str, typing.List[str], bool, typing.List[bool], None]:
+                    forgive_missing: bool = False) -> Union[str, List[str], bool, List[bool], None]:
         """Goes through the items in the FilterChain's underlying representation,
         looking for KEY. If KEY is not in the underlying FilterChain, raises KeyError
         if FORGIVE_MISSING is False (the default). Indexing a missing key returns None
@@ -369,14 +369,14 @@ class FilterChain(collections.abc.MutableMapping):
                 return None
             raise
 
-    def get_first(self, key: str) -> typing.Union[str, bool, None]:
+    def get_first(self, key: str) -> Union[str, bool, None]:
         """Get only the first result when indexing SELF for KEY. Returns a string value if
         KEY indexes a key-value pair, or True if KEY appears and is only a flag, or None
         if KEY does not appear; but never returns a list, and never returns False.
         """
         return self.__getitem__(key, only_first=True)
 
-    def get_all(self, key: str) -> typing.List[typing.Union[str, bool]]:
+    def get_all(self, key: str) -> List[Union[str, bool]]:
         """Returns all instances of what KEY indexes in SELF. The return value is always a
         list. If KEY does not appear at all, returns an empty list. If it appears once,
         returns a list of one item.
@@ -389,9 +389,9 @@ class FilterChain(collections.abc.MutableMapping):
         return ret
 
     def __setitem__(self, key: str,
-                    value: typing.Union[str, typing.Tuple] = (),
+                    value: Union[str, Tuple] = (),
                     allow_repeated: bool = False,
-                    before: typing.Optional[typing.Iterable[str]] = ()) -> None:
+                    before: Optional[Iterable[str]] = ()) -> None:
         """Sets KEY in SELF's underlying filtergraph to VALUE. If VALUE is an empty tuple
         (the default), it encodes a flag-type (present/not present, no arguments) entry
         in the filterchain. If it consists of a value, then it sets a key-value pair in
@@ -504,7 +504,7 @@ class FilterChain(collections.abc.MutableMapping):
     def set_key_value_pair(self, key: str,
                            value: str,
                            allow_repeated: bool = False,
-                           before: typing.Optional[typing.Iterable[str]] = ()) -> None:
+                           before: Optional[Iterable[str]] = ()) -> None:
         """Set a key-value pair in the filterchain. Basically just a friendly interface
         to __setitem__().
         """
@@ -547,7 +547,7 @@ class FilterChain(collections.abc.MutableMapping):
 
     def index(self, what: str,
               all_occurrences: bool = False,
-              error_if_not_found: bool = True) -> typing.Union[int, typing.List[int], None]:
+              error_if_not_found: bool = True) -> Union[int, List[int], None]:
         """Returns the (zero-based) index where the key WHAT occurs in the SELF
         filterchain, if it does occur.
 
@@ -582,7 +582,7 @@ class FilterChain(collections.abc.MutableMapping):
         return len(self.filterchain)
 
 
-def get_video_filterchain(arguments: typing.List[str]) -> FilterChain:
+def get_video_filterchain(arguments: List[str]) -> FilterChain:
     """Splits the filterchain specified as the parameter for -vf into a dictionary-
     like structure. If -vf is not specified in ARGUMENTS, returns an empty
     FilterChain.
@@ -590,7 +590,7 @@ def get_video_filterchain(arguments: typing.List[str]) -> FilterChain:
     return FilterChain(get_argument_parameter(arguments, '-vf'))
 
 
-def get_audio_filterchain(arguments: typing.List[str]) -> FilterChain:
+def get_audio_filterchain(arguments: List[str]) -> FilterChain:
     """Splits the filterchain specified as the parameter for -af into a dictionary-
     like structure. If -af is not specified in ARGUMENTS, returns an empty
     FilterChain.
@@ -620,7 +620,7 @@ def frame_size_is_changing(which_db: 'MetadataStore',
 
 
 def get_video_dim_after_processing(which_db: 'MetadataStore',
-                                   which_file: Path) -> typing.Tuple[int, int]:
+                                   which_file: Path) -> Tuple[int, int]:
     """Returns a (width, height) tuple indicating the size that the video will be after
     processing occurs. Takes resizing into account.
 
@@ -635,7 +635,7 @@ def get_video_dim_after_processing(which_db: 'MetadataStore',
     return (movie_metadata['frame width'], movie_metadata['frame height'])
 
 
-def video_duration_from_ffprobe(which_video: typing.Union[Path, str]) -> typing.Union[float, typing.Type[BaseException]]:
+def video_duration_from_ffprobe(which_video: Union[Path, str]) -> Union[float, Type[BaseException]]:
     """Use ffprobe to get the duration of the movie in seconds.
     """
     assert which_video
@@ -651,7 +651,7 @@ def video_duration_from_ffprobe(which_video: typing.Union[Path, str]) -> typing.
         return errrr
 
 
-def get_codec_list() -> typing.Tuple[typing.Set[str], typing.Set[str], typing.Set[str]]:
+def get_codec_list() -> Tuple[Set[str], Set[str], Set[str]]:
     """Calls FFmpeg and determines what codecs the current build supports. Returns
     three lists, each containing the internal codec names of different types of
     codecs. In order, the lists returned represent audio, video, and subtitles

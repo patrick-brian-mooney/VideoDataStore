@@ -17,7 +17,9 @@ import json
 from pathlib import Path
 
 import tkinter as tk
-import typing
+
+from typing import Iterable, Optional, Tuple, Type
+
 
 from vds import gui_utils as gu
 from vds import utils
@@ -50,15 +52,15 @@ class ValidateFileNamesPlugin(plugins.BasePlugin):
             return False
 
     @staticmethod
-    def _print_invalid_filenames(which_files: typing.Iterable[Path]) -> None:
+    def _print_invalid_filenames(which_files: Iterable[Path]) -> None:
         print("The following files have metadata that cannot be serialized as Unicode:\n\n")
         for f in which_files:
             print(f"  {f}")
         print("\n\n\n")
 
     def do_processing(self, database: mh.MetadataStore,
-                      root_window: typing.Optional[typing.Type[tk.Tk]] = None
-                      ) -> typing.Iterable[typing.Tuple[str, tk.Toplevel]]:
+                      root_window: Optional[Type[tk.Tk]] = None
+                      ) -> Iterable[Tuple[str, tk.Toplevel]]:
         """Try encoding file metadata as JSON. Keep a list of files where this can't
         be done. If there is a ROOT_WINDOW supplied, and if there are few of these or
         if the user approves opening many, open a file-info-editing window for each.

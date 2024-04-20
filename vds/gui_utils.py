@@ -13,9 +13,6 @@ import abc
 import collections
 import numbers
 import os
-
-from pathlib import Path
-
 import platform
 import random
 import shlex
@@ -23,10 +20,12 @@ import subprocess
 import sys
 import tempfile
 import threading
-import typing
 import uuid
 import weakref
 import webbrowser
+
+from pathlib import Path
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Type, Union
 
 import tkinter as tk
 from tkinter import ttk
@@ -43,7 +42,7 @@ from vds.utils import pref
 
 
 # Utility decorators
-def only_if_DB_loaded(func: typing.Callable) -> typing.Callable:
+def only_if_DB_loaded(func: Callable) -> Callable:
     """A decorator for methods of the MainWindow class. It checks to see whether the
     MainWindow has a video database associated with it; if not, it prints a warning
     to stdout and returns without doing anything visible other than printing that
@@ -53,7 +52,7 @@ def only_if_DB_loaded(func: typing.Callable) -> typing.Callable:
     eventually, menu items will be auto-enabled and -disabled when decorated with
     this decorator. #FIXME: make that happen.
     """
-    def on_call(inst: 'MainWindow', *args, **kwargs) -> typing.Any:
+    def on_call(inst: 'MainWindow', *args, **kwargs) -> Any:
         if inst.displayed_database is not None:
             return func(inst, *args, **kwargs)
         else:
@@ -61,14 +60,14 @@ def only_if_DB_loaded(func: typing.Callable) -> typing.Callable:
     return on_call
 
 
-def trap_and_report_errors(func: typing.Callable) -> typing.Callable:
+def trap_and_report_errors(func: Callable) -> Callable:
     """A decorator for methods (primarily of the MainWindow class, but should be useful
     for other classes as well). It runs the FUNC method call, trapping any uncaught
     errors and reporting them by popping up a dialog box.
 
     This is a rough way to report errors, but it's better than nothing.
     """
-    def on_call(*args, **kwargs) -> typing.Any:
+    def on_call(*args, **kwargs) -> Any:
         try:
             return func(*args, **kwargs)
         except Exception as errrr:
@@ -76,26 +75,26 @@ def trap_and_report_errors(func: typing.Callable) -> typing.Callable:
     return on_call
 
 
-def not_under_windows(message: str = 'It is not possible to do that under Microsoft Windows.') -> typing.Callable:
+def not_under_windows(message: str = 'It is not possible to do that under Microsoft Windows.') -> Callable:
     """A decorator for methods that are not worth bothering to try to run under Windows.
     Under windows, simply displays an error message.
 
     Based partly on https://www.geeksforgeeks.org/decorators-with-parameters-in-python/
     """
-    def windoze(func) -> typing.Callable:
+    def windoze(func) -> Callable:
         def wrapper(*args, **kwargs) -> None:
             error_message_box(message)
         return wrapper
 
-    def non_windoze(func) -> typing.Callable:
-        def wrapper(*args, **kwargs) -> typing.Any:
+    def non_windoze(func) -> Callable:
+        def wrapper(*args, **kwargs) -> Any:
             return func(*args, **kwargs)
         return wrapper
 
     return windoze if utils.running_under_windows() else non_windoze
 
 
-def status_bar_announce_bracket(message: str) -> typing.Callable:
+def status_bar_announce_bracket(message: str) -> Callable:
     """A utility decorator that modifies FUNC so that, when called, it immediately puts
     MESSAGE in the main window's status bar, then calls the original FUNC, then
     immediately sets the main window's status bar to the default when FUNC has
@@ -106,8 +105,8 @@ def status_bar_announce_bracket(message: str) -> typing.Callable:
 
     The only status bar it can set is the status bar on the main application window.
     """
-    def returner(func: typing.Callable) -> typing.Callable:
-        def wrapper(self, *args, **kwargs) -> typing.Any:
+    def returner(func: Callable) -> Callable:
+        def wrapper(self, *args, **kwargs) -> Any:
             self._root().set_window_status(message, immediate=True, then_set_default=False)
             try:
                 return func(self, *args, **kwargs)
@@ -118,7 +117,7 @@ def status_bar_announce_bracket(message: str) -> typing.Callable:
 
 
 # small and medium utility functions next
-def error_message_box(explanatory_text: str, system_error: typing.Optional[Exception] = None) -> None:
+def error_message_box(explanatory_text: str, system_error: Optional[Exception] = None) -> None:
     """Show an error message box, reporting the system error as well.
     #FIXME: ugly dialog box.
     """
@@ -130,7 +129,7 @@ def error_message_box(explanatory_text: str, system_error: typing.Optional[Excep
 
 def confirm_prompt(message: str,
                    title: str = "Confirm",
-                   parent: typing.Optional[typing.Union[tk.Tk, tk.Toplevel]] = None) -> bool:
+                   parent: Optional[Union[tk.Tk, tk.Toplevel]] = None) -> bool:
     """Ask the user to conform the action they're about to take.
     """
     return tk_msgbox.askokcancel(title=title, message=message, parent=parent)
@@ -138,7 +137,7 @@ def confirm_prompt(message: str,
 
 def ask_yes_or_no(message: str,
                   title: str,
-                  parent: typing.Optional[typing.Union[tk.Tk, tk.Toplevel]] = None) -> bool:
+                  parent: Optional[Union[tk.Tk, tk.Toplevel]] = None) -> bool:
     """Ask the user whether they want to do something.
     """
     return tk_msgbox.askyesno(title=title, message=message, parent=parent)
@@ -234,7 +233,7 @@ def open_program_website() -> None:
     webbrowser.open(utils.website_URL)
 
 
-def right_click_bind(w: tk.Widget, callback: typing.Callable) -> None:
+def right_click_bind(w: tk.Widget, callback: Callable) -> None:
     """Bind an appropriate callback to the 'right-click' event on a widget, taking into
     account that macOS has special needs here: local convention there is to use
     button 2, not 3, and to also bind the menu popup to Ctrl-click, for people with
@@ -263,7 +262,7 @@ def right_click_bind(w: tk.Widget, callback: typing.Callable) -> None:
 # GUI-centric than directly calling database functions.
 def confirm_each_file_renaming_proc(dir_to_move_files_to: Path,
                                     current_file: Path,
-                                    strip_phrases: typing.Iterable[str],
+                                    strip_phrases: Iterable[str],
                                     auto_rename: bool,
                                     parent_window: 'MainWindow') -> Path:
     """A renaming procedure to pass to mh.move__files_from_holding_dir that uses the
@@ -288,7 +287,7 @@ def confirm_each_file_renaming_proc(dir_to_move_files_to: Path,
 
 
 @trap_and_report_errors
-def view_media(which_files: typing.List[typing.Union[str, Path]]) -> None:
+def view_media(which_files: List[Union[str, Path]]) -> None:
     """Open the files in WHICH_FILES using the editor configured in the preferences
     chain.
 
@@ -314,7 +313,7 @@ def text_to_clipboard(source_widget,                    # Any widget or window o
 
 def delete_video(which_database: 'MetadataStore',
                  which_file: Path,
-                 parent_window: typing.Union[typing.Type[tk.Tk], typing.Type[tk.Toplevel]],
+                 parent_window: Union[Type[tk.Tk], Type[tk.Toplevel]],
                  suppress_write: bool = False) -> None:
     """Delete the entry for WHICH_FILE from the WHICH_DATABASE, permanently (after
     confirming, if we are allowed to confirm).
@@ -344,7 +343,7 @@ def delete_video(which_database: 'MetadataStore',
 
 def rename_video(old_name: Path,
                  which_database: 'MetadataStore',
-                 parent_window: typing.Optional[typing.Union[tk.Tk, tk.Toplevel]] = None) -> typing.Union[Path, bool]:
+                 parent_window: Optional[Union[tk.Tk, tk.Toplevel]] = None) -> Union[Path, bool]:
     """Handle a "rename video" event.
     """
     new_name = filedialog.asksaveasfilename(title=f"Rename {old_name.name} to ...", initialfile=str(old_name.name),
@@ -396,7 +395,7 @@ def schedule_audio_downsampling(which_database: 'MetadataStore',
 
 @trap_and_report_errors
 def schedule_aspect_ratio_change(database: 'MetadataStore',
-                                 which_files: typing.Iterable[typing.Union[str, Path]]) -> None:
+                                 which_files: Iterable[Union[str, Path]]) -> None:
     """Schedule a change of aspect ratio, either "soft" (i.e., simply encode a new
     aspect ratio in the video's metadata, which not all players will honor, but
     which doesn't require re-encoding the video stream); or else "hard" (fully
@@ -435,7 +434,7 @@ def schedule_aspect_ratio_change(database: 'MetadataStore',
 
 
 def _schedule_cut(database: 'MetadataStore',
-                  which_files: typing.Iterable[typing.Union[str, Path]],
+                  which_files: Iterable[Union[str, Path]],
                   beginning_or_end: str,
                   command_line_switch: str,
                   suppress_write: bool = False,) -> None:
@@ -495,7 +494,7 @@ def _schedule_cut(database: 'MetadataStore',
 
 @trap_and_report_errors
 def schedule_beginning_cut(database: 'MetadataStore',
-                           which_files: typing.Iterable[typing.Union[str, Path]],
+                           which_files: Iterable[Union[str, Path]],
                            suppress_write: bool = False) -> None:
     """Schedule the elimination of frames from the beginning of a video to occur on the
     next processing run.
@@ -505,7 +504,7 @@ def schedule_beginning_cut(database: 'MetadataStore',
 
 @trap_and_report_errors
 def schedule_end_cut(database: 'MetadataStore',
-                     which_files: typing.Iterable[typing.Union[str, Path]],
+                     which_files: Iterable[Union[str, Path]],
                      suppress_write: bool = False) -> None:
     """Schedule the elimination of frames from the end of the video to occur on the
     next processing run.
@@ -514,9 +513,9 @@ def schedule_end_cut(database: 'MetadataStore',
 
 
 @trap_and_report_errors
-def schedule_frame_trim(parent_window: typing.Union[typing.Type[tk.Tk], typing.Type[tk.Toplevel], typing.Type[ttk.Frame], None],
+def schedule_frame_trim(parent_window: Union[Type[tk.Tk], Type[tk.Toplevel], Type[ttk.Frame], None],
                         database: 'MetadataStore',
-                        which_files: typing.Iterable[typing.Union[str, Path]]) -> None:
+                        which_files: Iterable[Union[str, Path]]) -> None:
     """Allow the user to specify a geometry to which all frames in the video will be
     trimmed.
 
@@ -557,7 +556,7 @@ def generic_add_ffmpeg_parameters(which_database: 'MetadataStore',
 
 def rename_tag(database: 'MetadataStore',
                main_window: 'MainWindow',
-               tags_window: typing.Optional['TagsInDatabaseWindow'] = None,
+               tags_window: Optional['TagsInDatabaseWindow'] = None,
                tag_to_rename: str = '',
                new_tag_after_renaming: str = '') -> None:
     """Prompt the user for an existing tag and a tag to replace it. The existing tag
@@ -601,7 +600,7 @@ def rename_tag(database: 'MetadataStore',
 
 def delete_tag(database: 'MetadataStore',
                main_window: 'MainWindow',
-               tags_window: typing.Optional['TagsInDatabaseWindow'] = None,
+               tags_window: Optional['TagsInDatabaseWindow'] = None,
                tag_to_delete: str = '') -> None:
     """Delete a specified tag from every file in the database that has it.
     """
@@ -672,7 +671,7 @@ class BasicWindowMessagingMixIn(abc.ABC):
     @classmethod
     def dispatch(cls, message: str,
                  *args,
-                 exception_windows: typing.Iterable[typing.Union[typing.Type[type], typing.Type['BasicWindowMessagingMixIn']]] = (),
+                 exception_windows: Iterable[Union[Type[type], Type['BasicWindowMessagingMixIn']]] = (),
                  **kwargs) -> None:
         """Dispatch MESSAGE, a message, to all interested windows, along with any required
         additional information in *ARGS and **KWARGS. MESSAGE is the name of the method to
@@ -688,7 +687,7 @@ class BasicWindowMessagingMixIn(abc.ABC):
         assert isinstance(message, str)
         assert hasattr(cls, message), "ERROR! the MESSAGE passed to BasicWindowMessagingMixIn.dispatch() must be an attribute of that class!"
         assert callable(getattr(cls, message)), "ERROR! the MESSAGE passed to BasicWindowMessagingMixIn.dispatch() must represent a callable method!"
-        assert isinstance(exception_windows, typing.Iterable)
+        assert isinstance(exception_windows, Iterable)
 
         found_dead = False
         for wind in BasicWindowMessagingMixIn.instances:
@@ -719,8 +718,8 @@ class BasicWindowMessagingMixIn(abc.ABC):
         raise NotImplementedError
 
     @abc.abstractmethod
-    def EVENT_filename_changed(self, old_name: typing.Union[str, Path],
-                               new_name: typing.Union[str, Path]) -> None:
+    def EVENT_filename_changed(self, old_name: Union[str, Path],
+                               new_name: Union[str, Path]) -> None:
         """Function called when a file is renamed by the program.
         """
         BasicWindowMessagingMixIn._print_warning(self, 'EVENT_filename_changed')
@@ -782,7 +781,7 @@ class WrappedListbox(tk.Listbox):
     a DataGetter frame.
     """
     def __init__(self, *pargs,
-                 options: typing.List,
+                 options: List,
                  **kwargs):
         tk.Listbox.__init__(self, *pargs, **kwargs)
         l = [str(l) for l in options]
@@ -810,7 +809,7 @@ class WrappedEntry(ttk.Entry):
         """
         return self.get()
 
-    def _setval(self, text: typing.Any) -> None:
+    def _setval(self, text: Any) -> None:
         """Set the current text displayed in SELF to be the stringified version of TEXT,
         replacing any text that's already in the widget.
         """
@@ -833,7 +832,7 @@ class WrappedText(tk.Text):
         """
         return self.get("1.0", tk.END)
 
-    def _setval(self, text: typing.Any) -> None:
+    def _setval(self, text: Any) -> None:
         """Set the current text displayed in SELF to be the stringified version of TEXT,
         replacing any text that's already in the widget.
         """
@@ -853,7 +852,7 @@ class WrappedLabel(ttk.Label):
         """
         return self.cget('text')
 
-    def _setval(self, text: typing.Any) -> None:
+    def _setval(self, text: Any) -> None:
         """Set the current text displayed in SELF to be the stringified version of TEXT,
         replacing any text that's already in the widget.
         """
@@ -877,7 +876,7 @@ class WrappedCombobox(ttk.Combobox):
         """
         return self.underlying_variable.get()
 
-    def _setval(self, value: typing.Any) -> None:
+    def _setval(self, value: Any) -> None:
         """Set the current value of the Checkbutton to True (checked) or False (not
         checked).
         """
@@ -904,7 +903,7 @@ class TaskScheduler(object):
         self.mutex = threading.Lock()
         self.parent_window.after(1, self.execute_one)       # schedule our first run as immediately as possible.
 
-    def queue_task(self, task: typing.Callable, *pargs, **kwargs) -> None:
+    def queue_task(self, task: Callable, *pargs, **kwargs) -> None:
         """Adds TASK, a callable function, to the to_execute queue, along with its
         positional and keyword arguments.
 
@@ -940,12 +939,12 @@ class TextBoxStreamRedirector(object):
     """Wraps a TKinter ScrolledText object to manage output from a function printing to
     stdout/stderr.
     """
-    def __init__(self, parent: typing.Optional[typing.Union[tk.Toplevel, ttk.Frame]] = None):
+    def __init__(self, parent: Optional[Union[tk.Toplevel, ttk.Frame]] = None):
         self.text = None
         if parent:
             self.popupnow(parent)
 
-    def popupnow(self, parent: typing.Optional[typing.Union[tk.Tk, tk.Toplevel, ttk.Frame]] = None) -> None:
+    def popupnow(self, parent: Optional[Union[tk.Tk, tk.Toplevel, ttk.Frame]] = None) -> None:
         if self.text:
             return
         self.text = ScrolledText(parent or tk.Toplevel())
@@ -958,14 +957,14 @@ class TextBoxStreamRedirector(object):
         self.text.see(tk.END)
         self.text.update()
 
-    def writelines(self, lines: typing.List[str]) -> None:
+    def writelines(self, lines: List[str]) -> None:
         self.write('\n'.join(lines))
 
 
-def redirect_prints_to_text_box(func: typing.Callable,
+def redirect_prints_to_text_box(func: Callable,
                                 *pargs,
-                                stream_redirector_class: typing.Callable = TextBoxStreamRedirector,
-                                **kwargs) -> typing.Any:
+                                stream_redirector_class: Callable = TextBoxStreamRedirector,
+                                **kwargs) -> Any:
     """Call a function, re-routing stdout and stderr to a TextBoxStreamRedirector
      object (or, if specified, another, similar object). Note that, unlike in Lutz's
      example code, and perhaps counter-intuitively, stdin is not rerouted here.
@@ -979,7 +978,7 @@ def redirect_prints_to_text_box(func: typing.Callable,
         sys.stdout, sys.stderr = save_streams
 
 
-def TextBoxRedirector(func: typing.Callable) -> typing.Callable:
+def TextBoxRedirector(func: Callable) -> Callable:
     """Wraps the function redirect_prints_to_text_box in a decorator so it can easily
     be used to wrap functions and methods and director their text output to a pop-up
     window.
@@ -1001,10 +1000,10 @@ class ThreadSafeStreamRedirector(TextBoxStreamRedirector):
         self.scheduler.queue_task(TextBoxStreamRedirector.write, self, text=text)
 
 
-def thread_safe_text_box_redirector(func: typing.Callable,
+def thread_safe_text_box_redirector(func: Callable,
                                     *pargs,
                                     scheduler: TaskScheduler,
-                                    **kwargs) -> typing.Any:
+                                    **kwargs) -> Any:
     """Runs redirect_prints_to_text_box, but uses an alternative text-box class that
     routes updates through SCHEDULER.
     """
@@ -1036,14 +1035,14 @@ class StatusBarStreamRedirector(object):
             if text:
                 self.the_status_bar.set_text(text, immediate=True)
 
-    def writelines(self, lines: typing.List[str]) -> None:
+    def writelines(self, lines: List[str]) -> None:
         for line in lines:
             self.write(line)
 
 
 def redirect_prints_to_status_bar(the_status_bar: 'StatusBar',
                                   also_redirect_stderr: bool,
-                                  func: typing.Callable, *pargs, **kwargs) -> typing.Any:
+                                  func: Callable, *pargs, **kwargs) -> Any:
     """Call a function, redirecting stdout (and, optionally, stderr) to a GUI status
     bar. As with redirect_prints_to_text_box(), above, stdin is not redirected.
     """
@@ -1077,7 +1076,7 @@ class StatusBarRedirector:
         self.also_redirect_stderr = also_redirect_stderr
 
     def __call__(self, func):
-        def on_call(*args, **kwargs) -> typing.Any:
+        def on_call(*args, **kwargs) -> Any:
             return redirect_prints_to_status_bar(self.the_status_bar, self.also_redirect_stderr, func, *args, **kwargs)
         return on_call
 
@@ -1085,7 +1084,7 @@ class StatusBarRedirector:
 # General-purpose dialog for requesting user input, and utility functions, including a friendly interface that creates,
 # handles, and destroys a data-requesting dialog and returns the requested data, and also including some validator
 # functions.
-def sample_validator_func(value: typing.Any) -> bool:
+def sample_validator_func(value: Any) -> bool:
     """Accepts any VALUE passed to it. By the time this has been called, VALUE will
     already be known to be of the appropriate type. Returns True if the value is
     acceptable, or False if it is not.
@@ -1093,7 +1092,7 @@ def sample_validator_func(value: typing.Any) -> bool:
     return True
 
 
-def acceptable_audio_bitrate_validator_func(value: typing.Any) -> bool:
+def acceptable_audio_bitrate_validator_func(value: Any) -> bool:
     """Determines whether VALUE can be legitimately passed to ffmpeg as a plausible
     audio bitrate for resampling.
 
@@ -1115,7 +1114,7 @@ def acceptable_audio_bitrate_validator_func(value: typing.Any) -> bool:
         return False
 
 
-def positive_integer_validator_func(value: typing.Any) -> bool:
+def positive_integer_validator_func(value: Any) -> bool:
     """Determines whether VALUE is a positive integer, or can be type-coerced into
     a positive integer.
     """
@@ -1128,7 +1127,7 @@ def positive_integer_validator_func(value: typing.Any) -> bool:
         return False
 
 
-def positive_number_validator_func(value: typing.Any) -> bool:
+def positive_number_validator_func(value: Any) -> bool:
     """Determines whether VALUE is a positive number (int or float), or can be coerced
     to be one.
     """
@@ -1140,7 +1139,7 @@ def positive_number_validator_func(value: typing.Any) -> bool:
         return False
 
 
-def file_exists_validator(value: typing.Any) -> bool:
+def file_exists_validator(value: Any) -> bool:
     """Determine whether VALUE is a path to a regular file that actually exists (or a
     symlink to one). If this is not the case, complain to the user.
     """
@@ -1154,7 +1153,7 @@ def file_exists_validator(value: typing.Any) -> bool:
         return False
 
 
-def directory_exists_validator(value: typing.Any) -> bool:
+def directory_exists_validator(value: Any) -> bool:
     """Determine whether VALUE is (or "effectively is," as in the case of symlinks) a
     Path to a real directory that actually exists, or can be type-coerced to one.
     """
@@ -1167,7 +1166,7 @@ def directory_exists_validator(value: typing.Any) -> bool:
         error_message_box(f"The value {value} is not a path to an existing directory.", errrr)
 
 
-def executable_file_validator(value: typing.Any) -> bool:
+def executable_file_validator(value: Any) -> bool:
     """Determine whether VALUE is a path to an actually existing regular file that is
     executable, or a symlink to one.
     """
@@ -1188,7 +1187,7 @@ class ShellQuotedParametersPane(ttk.Frame):
     label_text = ''  # These are overridden by subclasses
     note_text = ''
 
-    def __init__(self, parent: typing.Optional[typing.Union[ttk.Frame, tk.Toplevel, tk.Tk]] = None,
+    def __init__(self, parent: Optional[Union[ttk.Frame, tk.Toplevel, tk.Tk]] = None,
                  suppress_label: bool = False,
                  suppress_note: bool = False, *pargs, **kwargs):
         """A Frame containing widgets that, together, prompt the user for the data needed.
@@ -1212,7 +1211,7 @@ class ShellQuotedParametersPane(ttk.Frame):
             the_note.grid(row=1, column=1, sticky=tk.W)
         self.columnconfigure(1, weight=1)
 
-    def _extract_quoted_params(self) -> typing.List[str]:
+    def _extract_quoted_params(self) -> List[str]:
         """Extract the text from the tags field of SELF and turn it into a list of tags.
 
         shlex.split() may cause errors for any number of reasons, and code that calls
@@ -1220,7 +1219,7 @@ class ShellQuotedParametersPane(ttk.Frame):
         """
         return shlex.split(self.params_field.get())
 
-    def _set_params(self, params: typing.List[str]) -> None:
+    def _set_params(self, params: List[str]) -> None:
         """Set the value of the tags field to a properly expressed set of tag strings,
         where "properly expressed" means "quoted as necessary in a shell-like way."
         """
@@ -1240,17 +1239,17 @@ class FileTaggerPane(ShellQuotedParametersPane):
     label_text = "Tags: "
     note_text = "Separate tags with spaces. Shell-style quoting or escaping allows tags to contain whitespace."
 
-    def extract_tags(self) -> typing.List[str]:
+    def extract_tags(self) -> List[str]:
         return list(collections.OrderedDict.fromkeys(self._extract_quoted_params()).keys())
 
-    def _getval(self) -> typing.List[str]:
+    def _getval(self) -> List[str]:
         return self.extract_tags()
 
-    def set_tags(self, tags: typing.List[str]) -> None:
+    def set_tags(self, tags: List[str]) -> None:
         self._set_params(tags)
 
 
-def fill_selected_file_path_button_factory(text_field: typing.Union[tk.Entry, ttk.Entry, WrappedEntry]) -> typing.Callable:
+def fill_selected_file_path_button_factory(text_field: Union[tk.Entry, ttk.Entry, WrappedEntry]) -> Callable:
     """Factory function that produces a function to be used by a "Choose File" button
     in a DataGetter pane. The returned function, when called, will pop up a file
     opening dialog and, if a file is selected, fill its path in the TEXT_FIELD Entry
@@ -1264,7 +1263,7 @@ def fill_selected_file_path_button_factory(text_field: typing.Union[tk.Entry, tt
     return wrapped
 
 
-def fill_selected_directory_path_button_factory(text_field: typing.Union[tk.Entry, ttk.Entry, WrappedEntry]) -> typing.Callable:
+def fill_selected_directory_path_button_factory(text_field: Union[tk.Entry, ttk.Entry, WrappedEntry]) -> Callable:
     """Factory function that produces a function to be used by a "Choose Directory"
     button in a DataGetter pane. The returned function, when called, will pop up a
     directory-selection dialog and, if a file is selected, fill its path in the
@@ -1283,8 +1282,8 @@ class DataGetter(ttk.Frame):
     the user. Needs to be put into a dialog window, of course; get_data_from_user(),
     below, does that and handles the resulting user actions.
     """
-    def __init__(self, parent: typing.Union[ttk.Frame, tk.Toplevel, tk.Tk],
-                 data_needed: typing.Dict[str, typing.Any],
+    def __init__(self, parent: Union[ttk.Frame, tk.Toplevel, tk.Tk],
+                 data_needed: Dict[str, Any],
                  *pargs, **kwargs):
         """A Frame containing widgets that, together, prompt the user for the data_needed.
         A PARENT Frame must be passed in, and a data_needed dictionary, which has the same
@@ -1329,7 +1328,7 @@ class DataGetter(ttk.Frame):
                 choose_file_button.grid(column=2, row=row_num, sticky=(tk.W, tk.E))
             elif constraints['kind'] == list:
                 assert ('validator' not in constraints) or (constraints['validator'] is None), f"Item {name} requested from DataGetter is a ListBox, but was passed a VALIDATOR function, which is not allowed!"
-                assert isinstance(constraints['initial'], typing.Iterable), f"Item {name} requested from DataGetter is supposed to be a ListBox, but specified ListBox options don't make sense"
+                assert isinstance(constraints['initial'], Iterable), f"Item {name} requested from DataGetter is supposed to be a ListBox, but specified ListBox options don't make sense"
                 assert len(constraints['initial']) >= 1, f"Item {name} is supposed to be a ListBox, but fewer than one option were provided to the constructor!"
                 right_field = WrappedListbox(grid, options=constraints['initial'], height=min(5, len(constraints['initial'])), selectbackground='Black', selectforeground='White', activestyle='none', exportselection=False)
                 right_field.grid(column=1, row=row_num, sticky=(tk.W, tk.E), columnspan=2)
@@ -1419,7 +1418,7 @@ class DataGetter(ttk.Frame):
                     return False
         return True
 
-    def extract_data(self) -> typing.Dict[str, typing.Any]:
+    def extract_data(self) -> Dict[str, Any]:
         """Extract the data encoded in the SELF pane and return it. By the time this
         function is called, the entered data has already been validated as acceptable
         by self.validate_data().
@@ -1436,10 +1435,10 @@ class DataGetter(ttk.Frame):
         return ret
 
 
-def get_data_from_user(data_needed: typing.Dict[str, dict],
-                       window_title: typing.Optional[str] = "Parameters",
-                       supers: typing.Optional[typing.Iterable[typing.Type[type]]] = (),
-                       ) -> typing.Union[bool, typing.Dict[str, typing.Any]]:
+def get_data_from_user(data_needed: Dict[str, dict],
+                       window_title: Optional[str] = "Parameters",
+                       supers: Optional[Iterable[Type[type]]] = (),
+                       ) -> Union[bool, Dict[str, Any]]:
     """Get some information, specified by the DATA_NEEDED dictionary (format described
     below), from the user. This is a general routine that assembles a query pane
     specifying what information is needed and how to present it; the structure of
@@ -1569,7 +1568,7 @@ def get_data_from_user(data_needed: typing.Dict[str, dict],
         return False
 
 
-def get_incremental_tag_mode(which_store: 'MetadataStore') -> typing.Iterable[typing.Union[str, Path]]:
+def get_incremental_tag_mode(which_store: 'MetadataStore') -> Iterable[Union[str, Path]]:
     """Presents the user with a dialog box asking the order in which they want to see
     files listed as those files are being incrementally_tagged. Returns a function
     that sorts a list of those files.
@@ -1618,8 +1617,8 @@ def get_incremental_tag_mode(which_store: 'MetadataStore') -> typing.Iterable[ty
     return ret
 
 
-def do_tag_files(which_files: typing.Iterable[Path],
-                 which_database: 'MetadataStore') -> typing.Union[typing.List[str], bool, None]:
+def do_tag_files(which_files: Iterable[Path],
+                 which_database: 'MetadataStore') -> Union[List[str], bool, None]:
     """Assemble a dialog box to ask for tags that will be applied to each file in
     WHICH_FILES. The tags are entered in a single text field, space-separated;
     POSIX-shell-like quoting allows whitespace inside of tags.
@@ -1655,13 +1654,13 @@ class ProcessingParameterPane(ShellQuotedParametersPane):
     label_text = "Parameters: "
     note_text = "Enter parameters exactly as they will be passed to ffmpeg. Use quotes around parameters containing spaces or special characters."
 
-    def extract_params(self) -> typing.List[str]:
+    def extract_params(self) -> List[str]:
         return self._extract_quoted_params()
 
-    def _getval(self) -> typing.List[str]:
+    def _getval(self) -> List[str]:
         return self.extract_params()
 
-    def set_params(self, params: typing.List[str]) -> None:
+    def set_params(self, params: List[str]) -> None:
         self._set_params(params)
 
 
@@ -1740,10 +1739,10 @@ class GraphicDisplayWindow(tk.Toplevel, BasicWindowMessagingMixIn):
     Based largely on sample code in Mark Lutz's *Programming Python*, 4th ed.,
     pp. 724ff.
     """
-    def __init__(self, parent: typing.Union[tk.Tk, tk.Toplevel, ttk.Frame, None],
-                 image_location: typing.Union[Path, str],
+    def __init__(self, parent: Union[tk.Tk, tk.Toplevel, ttk.Frame, None],
+                 image_location: Union[Path, str],
                  title: str,
-                 forcesize: typing.Tuple[int, int] = (),
+                 forcesize: Tuple[int, int] = (),
                  *pargs, **kwargs):
         tk.Toplevel.__init__(self, master=parent, *pargs, **kwargs)
         self.title(title)
@@ -1761,7 +1760,7 @@ class GraphicDisplayWindow(tk.Toplevel, BasicWindowMessagingMixIn):
         # FIXME: Lutz's code binds various events here for UI usability purposes. Implement at least some of this.
 
     def set_image_from_file(self, image_location: Path,
-                            forcesize: typing.Tuple[int, int] = ()) -> None:
+                            forcesize: Tuple[int, int] = ()) -> None:
         """Set the image in this window to be the image specified by IMAGE_LOCATION.
         Then draw the image.
         """
@@ -1777,7 +1776,7 @@ class GraphicDisplayWindow(tk.Toplevel, BasicWindowMessagingMixIn):
         """
         pass
 
-    def drawImage(self, forcesize: typing.Tuple[int, int] = ()) -> None:
+    def drawImage(self, forcesize: Tuple[int, int] = ()) -> None:
         """Actually draw the image. If FORCESIZE is specified, the image is drawn to that
         exact (w, h) size; otherwise, a reasonable size is computed.
         """
@@ -1801,7 +1800,7 @@ class GraphicDisplayWindow(tk.Toplevel, BasicWindowMessagingMixIn):
         elif sys.platform[:3] == 'win':
             self.state('zoomed')
 
-    def sizeToDisplaySide(self, scaler: typing.Callable) -> None:
+    def sizeToDisplaySide(self, scaler: Callable) -> None:
         """Uses SCALER to reize the image to its new size, then draws the image in its
         canvas. Selects an appropriate filtering algorithm. Updates the
         .working_image_copy of the image, not the no-touch original.
@@ -1822,7 +1821,7 @@ class GraphicDisplayWindow(tk.Toplevel, BasicWindowMessagingMixIn):
         def scaleHigh(scrwide: numbers.Number,
                       scrhigh: numbers.Number,
                       imgwide: numbers.Number,
-                      imghigh: numbers.Number) -> typing.Tuple[numbers.Number, numbers.Number]:
+                      imghigh: numbers.Number) -> Tuple[numbers.Number, numbers.Number]:
             newhigh = scrhigh
             newwide = int(scrhigh * (imgwide / imghigh))
             return (newwide, newhigh)
@@ -1835,7 +1834,7 @@ class GraphicDisplayWindow(tk.Toplevel, BasicWindowMessagingMixIn):
         def scaleWide(scrwide: numbers.Number,
                       scrhigh: numbers.Number,
                       imgwide: numbers.Number,
-                      imghigh: numbers.Number) -> typing.Tuple[numbers.Number, numbers.Number]:
+                      imghigh: numbers.Number) -> Tuple[numbers.Number, numbers.Number]:
             newwide = scrwide
             newhigh = int(scrwide * (imghigh / imgwide))
             return (newwide, newhigh)
@@ -1857,14 +1856,14 @@ class GraphicDisplayWindow(tk.Toplevel, BasicWindowMessagingMixIn):
         self.drawImage()
 
     def onZoomIn(self,
-                 event: typing.Optional[tk.Event] = None,
+                 event: Optional[tk.Event] = None,
                  incr: float = 0.1) -> None:
         """High-level hook to be called to handle resizing when zooming in.
         """
         self.zoom(1.0 + incr)
 
     def onZoomOut(self,
-                  event: typing.Optional[tk.Event] = None,
+                  event: Optional[tk.Event] = None,
                   decr: float = 0.1) -> None:
         """High-level hook to be called to handle resizing when zooming out.
         """
@@ -1956,8 +1955,8 @@ class GraphicDisplayWindow(tk.Toplevel, BasicWindowMessagingMixIn):
         assert isinstance(which_file, Path)        # intentionally ignore this event
 
 
-def get_video_thumbnail(which_video: typing.Union[str, Path],
-                        try_hard: bool = False) -> typing.Union[Path, typing.Type[BaseException]]:
+def get_video_thumbnail(which_video: Union[str, Path],
+                        try_hard: bool = False) -> Union[Path, Type[BaseException]]:
     """Given WHICH_VIDEO, a Path (or string representation of a path) to a video file
     that ffmpeg can process, generate a thumbnail in an OS-appropriate temporary
     directory. If TRY_HARD is True, instructs ffmpeg to put extra effort into
@@ -1988,8 +1987,8 @@ def get_video_thumbnail(which_video: typing.Union[str, Path],
     return rendered_image_path
 
 
-def get_video_trim_size(parent_window: typing.Union[typing.Type[tk.Tk], typing.Type[tk.Toplevel], typing.Type[ttk.Frame], None],
-                        video_location: typing.Union[Path, str]
+def get_video_trim_size(parent_window: Union[Type[tk.Tk], Type[tk.Toplevel], Type[ttk.Frame], None],
+                        video_location: Union[Path, str]
                         ) -> utils.Rect:
     """Display a graphical window with a video thumbnail, allowing the user to click
     and crag to choose a cropping rectangle to apply, on the next processing run, to
@@ -2013,8 +2012,8 @@ def get_video_trim_size(parent_window: typing.Union[typing.Type[tk.Tk], typing.T
         #FIXME: Currently we disable zooming in/out on these windows, but it would be
         better to allow it.
         """
-        def __init__(self, parent: typing.Union[tk.Tk, tk.Toplevel, ttk.Frame, None],
-                     video_location: typing.Union[Path, str],
+        def __init__(self, parent: Union[tk.Tk, tk.Toplevel, ttk.Frame, None],
+                     video_location: Union[Path, str],
                      title: str,
                      *pargs, **kwargs):
             self.which_video = video_location
@@ -2027,7 +2026,7 @@ def get_video_trim_size(parent_window: typing.Union[typing.Type[tk.Tk], typing.T
             self.selection_rect = None              # An ID on self.canvas.
             self.selection_rect_begin = None
 
-        def get_coordinates(self) -> typing.Tuple[int, int, int, int]:
+        def get_coordinates(self) -> Tuple[int, int, int, int]:
             """Return a (T, L, B, R) tuple of the selection coordinates represented in the
             window.
             """
@@ -2234,7 +2233,7 @@ class DatabaseInfoWindow(tk.Toplevel):
     of certain metadata.
     """
     def __init__(self, which_database: 'MetadataStore',
-                 parent_window: typing.Union[tk.Tk, tk.Toplevel, 'MainWindow']):
+                 parent_window: Union[tk.Tk, tk.Toplevel, 'MainWindow']):
         tk.Toplevel.__init__(self)
         self.parent_window = parent_window
         self.which_database = which_database
@@ -2392,25 +2391,25 @@ class DatabaseInfoWindow(tk.Toplevel):
             return
         self.do_close()
 
-    def EVENT_file_deleted(self, which_file: typing.Union[str, Path]) -> None:
+    def EVENT_file_deleted(self, which_file: Union[str, Path]) -> None:
         """If we've deleted a file, we need to recalculate displayed stats.
         """
         self.update_displayed_data()
 
-    def EVENT_filename_changed(self, old_name: typing.Union[str, Path],
-                               new_name: typing.Union[str, Path]) -> None:
+    def EVENT_filename_changed(self, old_name: Union[str, Path],
+                               new_name: Union[str, Path]) -> None:
         """No need to worry here, we're not displaying any file names.
 
         #FIXME: Unless we're moving the database itself!
         """
         pass  # intentionally ignore this event
 
-    def EVENT_file_tags_change(self, which_file: typing.Union[str, Path]) -> None:
+    def EVENT_file_tags_change(self, which_file: Union[str, Path]) -> None:
         """If a file's been re-tagged, we need to recalculate displayed stats.
         """
         self.update_displayed_data()
 
-    def EVENT_file_change_on_disk(self, which_file: typing.Union[str, Path]) -> None:
+    def EVENT_file_change_on_disk(self, which_file: Union[str, Path]) -> None:
         """If a file-s changed on disk, we may need to recalculate displayed data.
         """
         self.update_displayed_data()
@@ -2455,7 +2454,7 @@ class BatchProcessingProgressWindow(tk.Toplevel):
             print('\n(This should never happen.)\n\n\n\n')
             self.parent.set_window_status("Unable to cancel batch processing!", True, True)
 
-    def set_cancel_func(self, func: typing.Callable,
+    def set_cancel_func(self, func: Callable,
                         num_videos_to_process: int) -> None:
         self.actual_cancel_func = func
 

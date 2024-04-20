@@ -25,8 +25,9 @@ import shutil
 import subprocess
 import threading
 import time
-import typing
 import uuid
+
+from typing import Any, Callable, Dict, Generator, Iterable, List, Optional, Tuple, Set, Union
 
 from collections import OrderedDict
 from collections.abc import MutableMapping
@@ -58,7 +59,7 @@ ERR_BAD_WIDTH_OR_HEIGHT = re.compile("invalid too big or non positive size for w
 known_audio_codecs, known_video_codecs, _ = fu.get_codec_list()
 
 
-def _needs_codec_change(ffmpeg_output: str) -> typing.Tuple[bool, bool]:
+def _needs_codec_change(ffmpeg_output: str) -> Tuple[bool, bool]:
     """Given FFMPEG_OUTPUT, a string that contains the lowercased version of the
     output of an FFmpeg invocation, returns a 2-tuple (video, audio) of booleans
     indicating whether the video codec and the audio codec (respectively) need to be
@@ -212,7 +213,7 @@ def _size_is_acceptable(new_size: int,
 
 def _simple_video_process(which_db: 'MetadataStore',
                           which_file: Path,
-                          initial_arguments: typing.List[str],
+                          initial_arguments: List[str],
                           outfile: Path) -> bool:
     """Attempts a 'simple' video processing: just attempts to run the file through with
     -crf 23 (or whatever the current value of single_CRF_value is). If this is
@@ -268,7 +269,7 @@ def _simple_video_process(which_db: 'MetadataStore',
 
 def _two_pass_video_process(which_db: 'MetadataStore',
                             which_file: Path,
-                            initial_arguments: typing.List[str],
+                            initial_arguments: List[str],
                             outfile: Path) -> bool:
     """Engages in two-pass video processing to hit a target bitrate. Returns True and
     swaps in the new file if it is successful; returns False and deletes any
@@ -440,22 +441,29 @@ def process_video(which_db: 'MetadataStore',
     finally:
         if success:
             if which_file.suffix != outfile.suffix:
+                # rename the file in the database
                 new_name = which_file.with_suffix(outfile.suffix)
                 which_db.rename_file(which_file, new_name, suppress_write=True)
                 which_file = new_name
+
+            # record the processing history for the file    # FIXME: display in GUI's file info box
+            which_db[which_file]['process history'] = dict(collections.ChainMap(
+                {datetime.datetime.now().isoformat(' '): initial_arguments},
+                which_db[which_file].get('process history', dict())
+            ))
         which_db[which_file]['movie_metadata'] = _read_movie_metadata_from_file(which_file)
         if not suppress_write:
             which_db.write_data()
 
 
 def process_videos(which_db: 'MetadataStore',
-                   setup_proc: typing.Optional[typing.Callable[[typing.Callable], typing.Any]] = None,
-                   teardown_proc: typing.Optional[typing.Callable] = None,
-                   update_proc: typing.Optional[typing.Callable[[numbers.Number, typing.Union[str, Path]], None]] = None,
-                   max_videos_to_process: typing.Union[int, None] = None,
-                   allotted_processing_seconds: typing.Union[numbers.Number, None] = None,
-                   sort_proc: typing.Callable = lambda x: str(x).casefold(),    # not just str.casefold, might be a Path
-                   ) -> typing.Tuple[int, int]:
+                   setup_proc: Optional[Callable[[Callable], Any]] = None,
+                   teardown_proc: Optional[Callable] = None,
+                   update_proc: Optional[Callable[[numbers.Number, Union[str, Path]], None]] = None,
+                   max_videos_to_process: Union[int, None] = None,
+                   allotted_processing_seconds: Union[numbers.Number, None] = None,
+                   sort_proc: Callable = lambda x: str(x).casefold(),    # not just str.casefold, might be a Path
+                   ) -> Tuple[int, int]:
     """Starts a processing run for all videos that need processing. Determines whether
     a video needs processing based on whether there is a non-empty 'next_processing'
     list stored in the video's metadata. For each video that needs processing, this
@@ -503,9 +511,9 @@ def process_videos(which_db: 'MetadataStore',
     """
     assert isinstance(which_db, MetadataStore)
 
-    if setup_proc: assert isinstance(setup_proc, typing.Callable)
-    if teardown_proc: assert isinstance(teardown_proc, typing.Callable)
-    if update_proc: assert isinstance(update_proc, typing.Callable)
+    if setup_proc: assert isinstance(setup_proc, Callable)
+    if teardown_proc: assert isinstance(teardown_proc, Callable)
+    if update_proc: assert isinstance(update_proc, Callable)
 
     if max_videos_to_process:
         assert isinstance(max_videos_to_process, int)
@@ -582,9 +590,9 @@ def process_videos(which_db: 'MetadataStore',
 
 class BatchProcessingThread(threading.Thread):
     def __init__(self, parent: 'MainWindow',
-                 setup_proc: typing.Optional[typing.Callable] = None,
-                 teardown_proc: typing.Optional[typing.Callable] = None,
-                 update_proc: typing.Optional[typing.Callable[[numbers.Number, typing.Union[str, Path]], None]] = None):
+                 setup_proc: Optional[Callable] = None,
+                 teardown_proc: Optional[Callable] = None,
+                 update_proc: Optional[Callable[[numbers.Number, Union[str, Path]], None]] = None):
         threading.Thread.__init__(self)
         self.parent = parent
         self.setup_proc = setup_proc
@@ -603,10 +611,10 @@ class BatchProcessingThread(threading.Thread):
 
 
 def process_videos_in_separate_thread(main_window: 'MainWindow',
-                                      batch_window: typing.Optional['BatchProcessingProgressWindow'] = None,
-                                      setup_proc: typing.Optional[typing.Callable] = None,
-                                      teardown_proc: typing.Optional[typing.Callable] = None,
-                                      update_proc: typing.Optional[typing.Callable[[numbers.Number, typing.Union[str, Path]], None]] = None,
+                                      batch_window: Optional['BatchProcessingProgressWindow'] = None,
+                                      setup_proc: Optional[Callable] = None,
+                                      teardown_proc: Optional[Callable] = None,
+                                      update_proc: Optional[Callable[[numbers.Number, Union[str, Path]], None]] = None,
                                       ) -> None:
     """Run process_videos(), but spin it off to a separate thread. This is really only
     useful from the GUI, and therefore we want to be careful about how it might
@@ -638,7 +646,7 @@ class StopHandlingAllFiles(Exception):
 
 def just_choose_clean_name_renaming_proc(dir_to_move_files_to: Path,
                                          current_file: Path,
-                                         strip_phrases: typing.Iterable[str],
+                                         strip_phrases: Iterable[str],
                                          auto_rename: bool,
                                          parent_window = None) -> Path:
     """A renaming procedure that ust calls utils.clean_name to pruduce a suggested name
@@ -649,16 +657,16 @@ def just_choose_clean_name_renaming_proc(dir_to_move_files_to: Path,
                             auto_rename=auto_rename)
 
 
-def move_files_from_holding_dir(files_to_move: typing.Iterable[Path],
+def move_files_from_holding_dir(files_to_move: Iterable[Path],
                                 dir_to_move_files_to: Path,
                                 which_database: 'MetadataStore',
-                                renaming_proc: typing.Optional[typing.Callable] = None,
-                                strip_phrases: typing.Optional[typing.Iterable[str]] = None,
+                                renaming_proc: Optional[Callable] = None,
+                                strip_phrases: Optional[Iterable[str]] = None,
                                 auto_rename: bool = False,
                                 parent_window: 'MainWindow' = None,
-                                max_files_moved: typing.Optional[int] = None,
-                                sort_func: typing.Callable = lambda x: str(x),
-                                ) -> typing.List[Path]:
+                                max_files_moved: Optional[int] = None,
+                                sort_func: Callable = lambda x: str(x),
+                                ) -> List[Path]:
     """A high-level interface to 'move files from holding directory and into the
     database' functionality.
 
@@ -723,7 +731,7 @@ def move_files_from_holding_dir(files_to_move: typing.Iterable[Path],
 
 
 # Some file-handling utilities
-def _update_version_zero_to_version_one(data: typing.Dict) -> typing.Dict:
+def _update_version_zero_to_version_one(data: Dict) -> Dict:
     """Update a version-zero VideoDataStore file to a version-one file. Version-zero
     files were never produced by publicly released versions of VideoDataStore, so
     this is unlikely ever to be needed, but the safety net is there if that
@@ -821,7 +829,7 @@ def read_and_validate_database(from_where: Path) -> MutableMapping:
     return file_data
 
 
-def find_metadata_file(starting_where: Path) -> typing.Union[Path, None]:
+def find_metadata_file(starting_where: Path) -> Union[Path, None]:
     """Given STARTING_WHERE, a path to a directory, finds the metadata file in that
     directory, or else in the directory above that directory that's closest to the
     specified starting path, or else None, if it ascends to the filesystem root
@@ -977,8 +985,8 @@ class MetadataWriter(threading.Thread):
     _max_writing_queue_length = 4      # Maximum number of to-write objects tracked. 4 is overkill already.
 
     def __init__(self, parent: 'MetadataStore',
-                 data: typing.Optional[dict] = None,
-                 completion_notification_func: typing.Optional[typing.Callable] = None):
+                 data: Optional[dict] = None,
+                 completion_notification_func: Optional[Callable] = None):
         if data:
             assert isinstance(data, dict)
         threading.Thread.__init__(self)
@@ -989,7 +997,7 @@ class MetadataWriter(threading.Thread):
             self.queue_for_write(data, completion_notification_func=completion_notification_func)
 
     def queue_for_write(self, data: dict,
-                        completion_notification_func: typing.Optional[typing.Callable] = None) -> None:
+                        completion_notification_func: Optional[Callable] = None) -> None:
         """Adds DATA (a structured file record) to the to-write queue. We pickle it on
         adding, then unpickle right before writing, because we want a snapshot of the
         data when it enters the queue, not a reference to data that may continue to
@@ -1087,8 +1095,8 @@ class MetadataStore(MutableMapping):
     in a write, so it's a FANTASTIC idea to explicitly write when all changes have
     been made.
     """
-    def __init__(self, file_location: typing.Optional[Path] = None,
-                 data: typing.Union[dict, typing.Iterable] = (),
+    def __init__(self, file_location: Optional[Path] = None,
+                 data: Union[dict, Iterable] = (),
                  ignore_existing_and_overwrite: bool = False,):
         """Sets up the data store object. Reads data from disk, if present, unless
         IGNORE_EXISTING_AND_OVERWRITE is True. If data is successfully read from disk,
@@ -1190,7 +1198,7 @@ class MetadataStore(MutableMapping):
             self.__dict__ = backup
 
     @property
-    def _all_tags_yielder(self) -> typing.Generator[str, None, None]:
+    def _all_tags_yielder(self) -> Generator[str, None, None]:
         """Yields every tag applied to any file in the database, one at a time, each tag
         exactly once.
         """
@@ -1203,12 +1211,12 @@ class MetadataStore(MutableMapping):
                         yield t
 
     @property
-    def all_tags(self) -> typing.Set[str]:
+    def all_tags(self) -> Set[str]:
         """Construct a set of every tag on every file in the database.
         """
         return set(self._all_tags_yielder)
 
-    def all_tags_with_counts(self, sorted_order: bool = False) -> typing.Dict[str, int]:
+    def all_tags_with_counts(self, sorted_order: bool = False) -> Dict[str, int]:
         """Return a dictionary mapping each tag used in the database to the number of times
         it was used. If SORTED is True, the returned dict has its keys in increasing
         (case-insensitive) alphabetical order; otherwise the order of entries is
@@ -1256,7 +1264,7 @@ class MetadataStore(MutableMapping):
             pass
         return "< %s >" % ret.strip()
 
-    def _normalize_index(self, key: typing.Union[Path, str]) -> str:
+    def _normalize_index(self, key: Union[Path, str]) -> str:
         """Given KEY, normalize it so that it can effectively be used as an index to
         SELF. This means (1) ensure that it is a Path; and (2) make sure that it is
         relative to the file location of the data store, then (3) convert it back to
@@ -1270,14 +1278,14 @@ class MetadataStore(MutableMapping):
             key = key.relative_to(self.file_location.parent)
         return str(key)
 
-    def __getitem__(self, key) -> typing.Any:
+    def __getitem__(self, key) -> Any:
         return self.mapping[self._normalize_index(key)]
 
     def __delitem__(self, key) -> None:
         del self.mapping[self._normalize_index(key)]
 
     def __setitem__(self, key: str,
-                    value: typing.Any) -> None:
+                    value: Any) -> None:
         self.mapping[self._normalize_index(key)] = value
 
     def __iter__(self):     # Make sure we iterate over the object in alphabetical order.
@@ -1334,7 +1342,7 @@ class MetadataStore(MutableMapping):
                     self.write_data()
 
     def get_filesystem_metadata(self, which_file: Path,
-                                suppress_write: bool = False) -> typing.Dict[str, typing.Any]:
+                                suppress_write: bool = False) -> Dict[str, Any]:
         """Get some filesystem metadata about WHICH_FILE from the cache, if it is stored
         and not stale; if that is not the case, get the data from the file itself and
         cache it.
@@ -1430,8 +1438,8 @@ class MetadataStore(MutableMapping):
                           include_audio_files: bool = False,
                           include_other_files: bool = False,
                           recurse: bool = False,
-                          exclude_dirs: typing.Iterable = (),
-                          visited: typing.Iterable = (),
+                          exclude_dirs: Iterable = (),
+                          visited: Iterable = (),
                           suppress_write: bool = True) -> None:
         """Populates all relevant data for files in the folder specified as WHICH_DIR.
         If INCLUDE_VIDEO_FILES is True (the default), populates data for video files.
@@ -1503,12 +1511,12 @@ class MetadataStore(MutableMapping):
             self.write_data()
 
     @property
-    def _all_tracked_file_extensions(self) -> typing.Iterable[str]:
+    def _all_tracked_file_extensions(self) -> Iterable[str]:
         """Returns an iterable containing all file suffixes tracked by all files in SELF.
         """
         return set((Path(f).suffix for f in self))
 
-    def _any_extension_occurs(self, which_exts: typing.Iterable[str]) -> bool:
+    def _any_extension_occurs(self, which_exts: Iterable[str]) -> bool:
         """Returns True if any extension listed in WHICH_EXTS occurs as the file suffix
         for any file tracked in SELF, or False otherwise.
         """
@@ -1692,7 +1700,7 @@ class MetadataStore(MutableMapping):
         if not suppress_write:
             self.write_data()
 
-    def _disk_representation(self) -> typing.Dict[str, typing.Union[int, float, str, dict]]:
+    def _disk_representation(self) -> Dict[str, Union[int, float, str, dict]]:
         """Produce the on-disk representation of SELF, which is a dict that encodes the
         data. This contains, and mostly but not entirely, consists of the SELF.mapping
         underlying dictionary. It also includes a file-version number, which is not the
@@ -1705,7 +1713,7 @@ class MetadataStore(MutableMapping):
             'settings': self.settings,
         }
 
-    def write_data(self, completion_notification_func: typing.Optional[typing.Callable] = None) -> None:
+    def write_data(self, completion_notification_func: Optional[Callable] = None) -> None:
         """Write the file metadata to disk. Or, rather, serialize it using the json
         module, and enqueue the data for writing.
         """
@@ -1718,7 +1726,7 @@ class MetadataStore(MutableMapping):
             self.writer = MetadataWriter(parent=self, data=self._disk_representation(), completion_notification_func=completion_notification_func)
             self.writer.start()
 
-    def export_metadata(self, export_location: typing.Optional[Path] = None) -> None:
+    def export_metadata(self, export_location: Optional[Path] = None) -> None:
         """Export the data store in JSON format.
 
         Currently, this exports only the file-related data, not any metadata or
@@ -1732,7 +1740,7 @@ class MetadataStore(MutableMapping):
             assert not export_location.is_dir()
         export_location.write_text(utils.jsonify(self.mapping))
 
-    def import_metadata(self, import_location: typing.Optional[Path] = None,
+    def import_metadata(self, import_location: Optional[Path] = None,
                         suppress_write: bool = False) -> None:
         """Import a JSON file into the metadata store, supplementing but not replacing the
         data already there. (Duplicate keys are overwritten, however.)
@@ -1774,7 +1782,7 @@ class MetadataStore(MutableMapping):
             self.write_data()
 
     def add_tags(self, which_file: Path,
-                 tags: typing.Iterable[str],
+                 tags: Iterable[str],
                  suppress_write: bool = False) -> None:
         """Adds all tags in TAGS to the database entry for WHICH_FILE.
 
@@ -1789,13 +1797,13 @@ class MetadataStore(MutableMapping):
             self.write_data()
 
     def set_tags(self, which_file: Path,
-                 tags: typing.Iterable[str],
+                 tags: Iterable[str],
                  suppress_write: bool = False) -> None:
         """Sets the known tags for WHICH_FILE to be exactly and precisely TAGS, erasing
         everything else.
         """
         assert isinstance(which_file, Path)
-        assert isinstance(tags, typing.Iterable)
+        assert isinstance(tags, Iterable)
         for t in tags:
             assert isinstance(t, str)
 
@@ -1805,7 +1813,7 @@ class MetadataStore(MutableMapping):
         if not suppress_write:
             self.write_data()
 
-    def get_tags(self, which_file: Path) -> typing.List[str]:
+    def get_tags(self, which_file: Path) -> List[str]:
         """Returns a list of all tags associated with a given file.
         """
         assert isinstance(which_file, Path)
@@ -1822,7 +1830,7 @@ class MetadataStore(MutableMapping):
         assert isinstance(which_file, Path)
         self[which_file]['tags'] = list()
 
-    def get_tags_starting_with(self, prefix: str) -> typing.List[str]:
+    def get_tags_starting_with(self, prefix: str) -> List[str]:
         """Get a list of all tags known by this object that begin with the string
         PREFIX. This tag-searching comparison is performed without regard to case and
         after all strings involved have leading and trailing whitespace stripped.
@@ -1832,7 +1840,7 @@ class MetadataStore(MutableMapping):
 
     def auto_tag_by_file_name(self, directory_path: Path,
                               tag_name: str,
-                              words_in_file_name: typing.List[str]) -> None:
+                              words_in_file_name: List[str]) -> None:
         """Searches NON-RECURSIVELY through the directory specified by DIRECTORY_PATH,
         looking for files that have (case-insensitively) any of the words in the
         WORDS_IN_FILE_NAME list in their name. Any files that do have any of these words
@@ -1848,7 +1856,7 @@ class MetadataStore(MutableMapping):
         self.write_data()
 
     def get_files_with_tag(self, which_tag: str,
-                           cmp_func: typing.Optional[typing.Callable] = None) -> typing.List[Path]:
+                           cmp_func: Optional[Callable] = None) -> List[Path]:
         """Given a tag, return a list of all files known by the MetadataStore that have that
         tag associated with them. Comparisons on tags are performed without regard to
         case, unless a different CMP_FUNC is specified, in which case it does the string
@@ -1871,7 +1879,7 @@ class MetadataStore(MutableMapping):
                     ret.append(Path(f))
         return ret
 
-    def get_video_play_time(self, which_file: typing.Union[str, Path]) -> datetime.time:
+    def get_video_play_time(self, which_file: Union[str, Path]) -> datetime.time:
         """Get the cached video play time for WHICH_FILE, assuming it is cached in SELF.
         """
         try:
@@ -1880,7 +1888,7 @@ class MetadataStore(MutableMapping):
         except (KeyError, ValueError,):
             return datetime.time()
 
-    def get_video_file_size(self, which_file: typing.Union[str, Path]) -> int:
+    def get_video_file_size(self, which_file: Union[str, Path]) -> int:
         """Get the cached video file size for WHICH_FILE, assuming it is cached in SELF.
         """
         try:
@@ -1898,7 +1906,7 @@ class MetadataStore(MutableMapping):
         except (KeyError, ValueError, TypeError):
             return 0
 
-    def get_video_frame_dimensions(self, which_file: Path) -> typing.Union[typing.Tuple[int, int], None]:
+    def get_video_frame_dimensions(self, which_file: Path) -> Union[Tuple[int, int], None]:
         """Return a (width, height) tuple representing the width and height of
         WHICH_FILE, as those stats are represented in SELF.
 
@@ -1939,7 +1947,7 @@ class MetadataStore(MutableMapping):
 
     def set_argument_parameter(self, which_file: Path,
                                argument: str,
-                               argument_parameter: typing.Union[str, None],
+                               argument_parameter: Union[str, None],
                                only_if_absent: bool = False,
                                suppress_write: bool = True) -> None:
         """Sets the 'next_processing' argument and its parameter, as defined in
@@ -1960,7 +1968,7 @@ class MetadataStore(MutableMapping):
         if not suppress_write:
             self.write_data()
 
-    def vf_filterchain_as_dict(self, which_file: Path) -> typing.Union[OrderedDict, dict]:
+    def vf_filterchain_as_dict(self, which_file: Path) -> Union[OrderedDict, dict]:
         """Get an OrderedDict representing the filterchain for the currently specified
         -vf options for WHICH_FILE, or an empty dictionary if none are currently
         specified.
@@ -1969,7 +1977,7 @@ class MetadataStore(MutableMapping):
         self._ensure_next_processing(which_file)
         return fu.get_video_filterchain(self[which_file]['next_processing'])
 
-    def af_filterchain_as_dict(self, which_file: Path) -> typing.Union[OrderedDict, dict]:
+    def af_filterchain_as_dict(self, which_file: Path) -> Union[OrderedDict, dict]:
         """Get an OrderedDict representing the filterchain for the currently specified
         -af options for WHICH_FILE, or an empty dictionary if none are currently
         specified.
@@ -1990,9 +1998,9 @@ class MetadataStore(MutableMapping):
 
     def set_vf_option(self, which_file: Path,
                       vf_key: str,
-                      vf_value: typing.Union[str, None],
+                      vf_value: Union[str, None],
                       allow_repeated: bool = False,
-                      before: typing.Iterable = (),
+                      before: Iterable = (),
                       suppress_write: bool = False) -> None:
         """Sets a filterchain option for the -vf switch for WHICH_FILE, which will be
         used on the next processing run. If the -vf switch is not yet used, adds it to
@@ -2094,7 +2102,7 @@ class MetadataStore(MutableMapping):
 
     def set_af_option(self, which_file: Path,
                       af_key: str,
-                      af_value: typing.Union[str, None],
+                      af_value: Union[str, None],
                       suppress_write: bool=False):
         """Sets a filterchain option for the -af switch for WHICH_FILE, which will be
         used on the next processing run. Operates on the same principles and according
@@ -2113,7 +2121,7 @@ class MetadataStore(MutableMapping):
         if not suppress_write:
             self.write_data()
 
-    def _get_planned_audio_codec(self, which_file: Path) -> typing.Union[str, None]:
+    def _get_planned_audio_codec(self, which_file: Path) -> Union[str, None]:
         """Query the planned recompression for WHICH_FILE and determine which audio codec
         will be used. If no plans have yet been made in this regard, returns None.
         """
@@ -2124,7 +2132,7 @@ class MetadataStore(MutableMapping):
         except (KeyError,):
             return None
 
-    def _get_planned_video_codec(self, which_file: Path) -> typing.Union[str, None]:
+    def _get_planned_video_codec(self, which_file: Path) -> Union[str, None]:
         """Query the planned recompression for WHICH_FILE and determine which video codec
         will be used. If no plans have yet been made in this regard, returns None.
         """
@@ -2135,7 +2143,7 @@ class MetadataStore(MutableMapping):
         except (KeyError,):
             return None
 
-    def _get_planned_crop(self, which_file: Path) -> typing.Union[utils.Rect, None]:
+    def _get_planned_crop(self, which_file: Path) -> Union[utils.Rect, None]:
         """Query the plans for cropping, if there are any, and return them. If there is
         no plan to crop, return None.
         """
@@ -2152,7 +2160,7 @@ class MetadataStore(MutableMapping):
         self._ensure_next_processing(which_file)
         self[which_file]['next_processing'] = fu.set_crop(self[which_file]['next_processing'], new_crop)
 
-    def validate_crop_dimensions(self, which_file: Path) -> typing.List[str]:
+    def validate_crop_dimensions(self, which_file: Path) -> List[str]:
         """Check the planned crop rectangle for WHICH_FILE, if we have cropping scheduled
         for WHICH_FILE, and ensure that it's a valid cropping rectangle.
 
@@ -2205,7 +2213,7 @@ class MetadataStore(MutableMapping):
 
     def schedule_audio_downsampling(self, which_file: Path,
                                     bitrate: int = 44100,
-                                    audio_codec: typing.Optional[str] = None,
+                                    audio_codec: Optional[str] = None,
                                     suppress_write: bool = False) -> None:
         """Schedules audio downsampling for WHICH_FILE for the next processing run.
 
@@ -2226,10 +2234,10 @@ class MetadataStore(MutableMapping):
             self.write_data()
 
     def schedule_video_resize(self, which_file: Path,
-                              new_width: typing.Optional[int] = None,
-                              new_height: typing.Optional[int] = None,
-                              max_width: typing.Optional[int] = None,
-                              max_height: typing.Optional[int] = None,
+                              new_width: Optional[int] = None,
+                              new_height: Optional[int] = None,
+                              max_width: Optional[int] = None,
+                              max_height: Optional[int] = None,
                               suppress_write: bool = False) -> None:
         """Schedules video resizing for the next processing run. If NEW_WIDTH and/or
         NEW_HEIGHT are specified, uses those as the new height and width of the video,
@@ -2373,7 +2381,7 @@ class MetadataStore(MutableMapping):
             self.write_data()
 
     @property
-    def _raw_incrementally_tagged_list(self) -> typing.List:
+    def _raw_incrementally_tagged_list(self) -> List:
         """Convenience function for the next two properties: gets the raw list of indexable
         keys corresponding to files that have been incrementally tagged. Used primarily
         by other properties that massage the data it returns.
@@ -2381,7 +2389,7 @@ class MetadataStore(MutableMapping):
         return [f for f in self if ('incrementally_tagged' in self[f] and (self[f]['incrementally_tagged']))]
 
     @property
-    def _videos_that_have_been_incrementally_tagged(self) -> typing.List:
+    def _videos_that_have_been_incrementally_tagged(self) -> List:
         """Returns the list of videos that have been incrementally tagged.
         """
         return [Path(f) for f in self._raw_incrementally_tagged_list]
@@ -2393,7 +2401,7 @@ class MetadataStore(MutableMapping):
         return len(self._raw_incrementally_tagged_list)
 
     @property
-    def _raw_incrementally_skipped_list(self) -> typing.List:
+    def _raw_incrementally_skipped_list(self) -> List:
         """Convenience function for the next two properties. Returns the list of indexable
         keys corresponding to files that have been skipped during the current round of
         incremental tagging. used primarily by other properties that massage the data it
@@ -2402,7 +2410,7 @@ class MetadataStore(MutableMapping):
         return [f for f in self if ('incremental_temp_skip' in self[f] and self[f]['incremental_temp_skip'])]
 
     @property
-    def _videos_skipped_in_incremental_tagging(self) -> typing.List:
+    def _videos_skipped_in_incremental_tagging(self) -> List:
         """Returns the list of videos that have been skipped during incremental tagging.
         """
         return [Path(f) for f in self._raw_incrementally_skipped_list]
@@ -2413,10 +2421,10 @@ class MetadataStore(MutableMapping):
         """
         return len(self._raw_incrementally_skipped_list)
 
-    def complex_video_select_by_tags(self, must_include_one_of_these_tags: typing.Iterable[str] = (),
-                                     may_not_include_any_of_these_tags: typing.Iterable[str] = (),
+    def complex_video_select_by_tags(self, must_include_one_of_these_tags: Iterable[str] = (),
+                                     may_not_include_any_of_these_tags: Iterable[str] = (),
                                      infer_tags_from_filenames: bool = False,
-                                     ) -> typing.Generator[typing.Union[Path, str], None, None]:
+                                     ) -> Generator[Union[Path, str], None, None]:
         """Return a list of videos in the database that meet the specified criteria. This
         list includes no files tagged with any of the tags specified in the list
         MAY_NOT_INCLUDE_ANY_OF_THESE_TAGS. If MUST_INCLUDE_ONE_OF_THESE_TAGS is not
@@ -2441,7 +2449,7 @@ class MetadataStore(MutableMapping):
         efficient. It is always, however, going to be relatively slow.
         """
         @functools.lru_cache(maxsize=None)
-        def cmp_form(w: typing.Union[str, Path]) -> str:
+        def cmp_form(w: Union[str, Path]) -> str:
             if not isinstance(w, str):
                 w = str(w)
             return w.strip().casefold()
@@ -2485,7 +2493,7 @@ class MetadataStore(MutableMapping):
                         yield p
 
     @property
-    def _raw_video_process_list(self) -> typing.List:
+    def _raw_video_process_list(self) -> List:
         """Convenience function for the next two properties: gets the raw list of indexable
         keys corresponding to files that need to be processed. Used primarily by other
         properties that massage the data it returns.
@@ -2493,7 +2501,7 @@ class MetadataStore(MutableMapping):
         return [f for f in self if ('next_processing' in self[f]) and (self[f]['next_processing'])]
 
     @property
-    def _videos_to_process(self) -> typing.List[Path]:
+    def _videos_to_process(self) -> List[Path]:
         """Returns the list of videos that need to be processed on the next processing run.
         """
         return [Path(f) for f in self._raw_video_process_list]
@@ -2505,7 +2513,7 @@ class MetadataStore(MutableMapping):
         return len(self._raw_video_process_list)
 
     def _select_videos_with_movie_metadata(self, field_name: str,
-                                           desired_type: type) -> typing.List[Path]:
+                                           desired_type: type) -> List[Path]:
         """Convenience function: returns all files indexed in SELF that have metadata with
         a 'movie_metadata' field, and whose 'movie_metadata' data includes a field
         FIELD_NAME with data that can be interpreted as DESIRED_TYPE.
@@ -2523,7 +2531,7 @@ class MetadataStore(MutableMapping):
                                           filter_func: callable,
                                           movie_field_name: str = None,
                                           desired_type: type = None,
-                                          exclude_recompressed_files: bool = False) -> typing.List[Path]:
+                                          exclude_recompressed_files: bool = False) -> List[Path]:
         """Finds all videos matching the criteria operating in FILTER_FUNC. Returns a list
         of all videos that satisfy FILTER_FUNC's criteria. That is, it passes the
         necessary data about each file to FILTER_FUNC and passes back a list of all
@@ -2591,7 +2599,7 @@ def sample_add_callback_func(which_file: Path) -> None:
 
 def schedule_deprecated_recontainerizing(which_store: MetadataStore,
                                          even_if_size_increase: bool = False,
-                                         add_callback: typing.Optional[typing.Callable] = None) -> None:
+                                         add_callback: Optional[Callable] = None) -> None:
     """Take any Flash videos with the .flv extension and transfer their data to an
     .mp4 container. Also do the same for containers in other deprecated formats, as
     defined in the 'deprecated_containers' prefs key. If EVEN_IF_SIZE_INCREASE is
@@ -2637,7 +2645,7 @@ def schedule_large_downsizing(which_store: MetadataStore,
                               max_height: int = None,
                               even_if_size_increase: bool = False,
                               even_if_recompressed: bool = False,
-                              add_callback: typing.Optional[typing.Callable] = None) -> None:
+                              add_callback: Optional[Callable] = None) -> None:
     """Convenience function: Go through videos with cached metadata and schedule those
     that are large for downsampling on the next processing run.
 
@@ -2676,7 +2684,7 @@ def schedule_large_downsizing(which_store: MetadataStore,
 
 def schedule_hi_bitrate_downsizing(which_store: MetadataStore,
                                    even_if_size_increase: bool = False,
-                                   add_callback: typing.Optional[typing.Callable] = None) -> None:
+                                   add_callback: Optional[Callable] = None) -> None:
     """Convenience function: Go through videos with cached metadata and schedule those
     that use a high bitrate for downsampling on the next processing run.
 
@@ -2719,7 +2727,7 @@ def schedule_hi_bitrate_downsizing(which_store: MetadataStore,
 
 
 def cli_stream_chooser(header_phrase: str,
-                       streams: typing.List[str]) -> typing.Iterable[str]:
+                       streams: List[str]) -> Iterable[str]:
     """Given STREAMS, a list of textual descriptions of audio/video/subtitle/other
     streams, produced by FFMPEG, prompt the user to decide which streams to keep.
     The STREAMS list should be list of every stream in the video file.
@@ -2749,7 +2757,7 @@ def cli_stream_chooser(header_phrase: str,
 
 
 def schedule_spurious_stream_elimination(which_store: MetadataStore,
-                                         stream_chooser: typing.Callable = cli_stream_chooser) -> None:
+                                         stream_chooser: Callable = cli_stream_chooser) -> None:
     """Most of the time, what we want is for a video file to have a single audio stream
     and a single video stream. This goes through metadata for all known video files
     and asks the user what to do about files that have more streams than that.

@@ -25,7 +25,8 @@ import shutil
 import subprocess
 import sys
 import time
-import typing
+
+from typing import Callable, Generator, Iterable, List, Optional, Tuple, Union
 
 import tkinter as tk
 from tkinter import ttk
@@ -54,7 +55,7 @@ class FlexibleTreeview(ttk.Treeview):
         self.filtered = list()
         self.make_popups()
 
-    def get_children(self, item=None) -> typing.Tuple[str]:
+    def get_children(self, item=None) -> Tuple[str]:
         """Gatekeeper function, checking that we are in fact dealing with a Treeview
         having the expected zero-depth tree-hidden structure, or at least that the
         caller is not trying to do something incompatible with that assumption, before
@@ -63,7 +64,7 @@ class FlexibleTreeview(ttk.Treeview):
         assert item is None
         return ttk.Treeview.get_children(self, item)
 
-    def _children(self, item = None) -> typing.List:      # FIXME: list of what?
+    def _children(self, item = None) -> List:      # FIXME: list of what?
         """Returns all children of the Treeview, including those currently filtered out.
         Mimics the syntax of get_children, but makes sure the user isn't trying to get
         the children of an individual item.
@@ -71,7 +72,7 @@ class FlexibleTreeview(ttk.Treeview):
         assert item is None
         return list(ttk.Treeview.get_children(self, item)) + self.filtered      # FIXME: annotate types
 
-    def filter(self, filter_proc: typing.Optional[typing.Callable] = None) -> None:
+    def filter(self, filter_proc: Optional[Callable] = None) -> None:
         """Filter this Treeview using FILTER_PROC, a function which takes the ID of a
         row in the Treeview and returns False if the line should appear in the
         Treeview's visible list (i.e., if if should not be filtered out), or True if
@@ -114,7 +115,7 @@ class FlexibleTreeview(ttk.Treeview):
         """
         self.delete(*self.get_children())
 
-    def re_sort_list(self, new_sort: typing.Optional[typing.Tuple[str, bool]] = None) -> None:
+    def re_sort_list(self, new_sort: Optional[Tuple[str, bool]] = None) -> None:
         """Method that re-sorts the TreeView. If NEW_SORT is None, the previous default
         sort is used again; if there has never been a previous default sort, a sensible
         one is chosen and becomes the default sort for the future. If NEW_SORT *is*
@@ -296,7 +297,7 @@ class FileInfoWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
     """
     def __init__(self, which_file: Path,
                  which_database: mh.MetadataStore,
-                 parent_window: typing.Union[tk.Toplevel, tk.Tk], *pargs, **kwargs):
+                 parent_window: Union[tk.Toplevel, tk.Tk], *pargs, **kwargs):
         assert isinstance(which_file, Path)
         tk.Toplevel.__init__(self, *pargs, **kwargs)
         self.which_file = which_file
@@ -464,7 +465,7 @@ class FileInfoWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         if which_file == self.which_file:
             self.close_window()
 
-    def EVENT_filename_changed(self, old_name: typing.Union[str, Path],
+    def EVENT_filename_changed(self, old_name: Union[str, Path],
                                new_name: Path) -> None:
         """If the name for the file we're currently displaying has changed, then update
         the displayed info. This includes updating the window title and its index in the
@@ -493,7 +494,7 @@ class FileInfoWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         if which_file == self.which_file:
             self.update_displayed_info()
 
-    def EVENT_file_change_on_disk(self, which_file: typing.Union[str, Path]) -> None:
+    def EVENT_file_change_on_disk(self, which_file: Union[str, Path]) -> None:
         """If the file has changed on disk, we need to update the info we're displaying.
         """
         assert isinstance(which_file, Path)
@@ -512,11 +513,11 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
     """Window that presents a UI for incrementally tagging files, one by one, handling
     user actions and putting changes into the underlying database.
     """
-    def __init__(self, files_to_tag: typing.Iterable[typing.Union[str, Path]],
+    def __init__(self, files_to_tag: Iterable[Union[str, Path]],
                  database_to_modify: mh.MetadataStore,
                  num_already_tagged_files: int,
-                 parent_window: typing.Union[tk.Tk, tk.Toplevel],
-                 preferred_files: typing.Iterable[typing.Union[Path, str]] = (),
+                 parent_window: Union[tk.Tk, tk.Toplevel],
+                 preferred_files: Iterable[Union[Path, str]] = (),
                  *pargs, **kwargs):
         tk.Toplevel.__init__(self, *pargs, **kwargs)
         self.protocol("WM_DELETE_WINDOW", self.done_tagging)
@@ -685,7 +686,7 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         gu.schedule_frame_trim(self, self.database_to_modify, [self.current_file])
 
     @gu.trap_and_report_errors
-    def move_files_to_front(self, which_files: typing.Iterable[Path]) -> None:
+    def move_files_to_front(self, which_files: Iterable[Path]) -> None:
         """For each file in WHICH_FILES, move it to the front of the self.files_to_tag
         list, regardless of whether it is or is not (a) already incrementally tagged, or
         (b) in the already-incrementally-skipped list. If the file is already in self's
@@ -703,7 +704,7 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         file currently being tagged, largely because having to deal with whether the
         user wants partially tagged files to be interrupted is a pain.
         """
-        assert isinstance(which_files, typing.Iterable)
+        assert isinstance(which_files, Iterable)
         for f in which_files:
             assert isinstance(f, Path), f"ERROR! {self.__class__.__name__}.move_files_to_front was passed {f}, but that is of type {f.__class__.__name__}, not a Path!"
 
@@ -768,12 +769,12 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
             self.current_file_name_label['text'] = f"Currently tagging: {self.current_file}"
         self.completion_label['text'] = f"Tagged / Remaining / Skipped: {self.num_already_tagged_files} / {len(self.files_to_tag)} / {len(self.files_to_skip)}"
 
-    def _populate_tags(self, tags: typing.List[str]) -> None:
+    def _populate_tags(self, tags: List[str]) -> None:
         """Put the tags from TAGS into SELF's tags pane's editable tags field.
         """
         self.tags_pane.set_tags(tags)
 
-    def _extract_tags(self) -> typing.List[str]:
+    def _extract_tags(self) -> List[str]:
         """Just delegate to the tags pane's method
         """
         return self.tags_pane.extract_tags()
@@ -848,8 +849,10 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
 
     def skip_this_file(self) -> None:
         """Do not modify the tags for this file. Ignore any data entry that has occurred.
-        Put it at the end of the list of files to be tagged, and move on to the next file,
-        setting up the dialog box for that file.
+        Put it at the end of the list of files to be tagged, mark it as skipped during
+        incremental tagging so it doesn't appear in the list of files to tag next time
+        (at least until we've skipped everything untagged), and move on to the next
+        file, setting up the dialog box for that file.
         """
         if self.current_file and (self.current_file in self.database_to_modify):
             # Theoretically, the file could have disappeared (been deleted, etc.) If so, nothing to do but move on.
@@ -860,13 +863,15 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
             if skipped_file in self.files_to_tag:
                 self.files_to_tag.remove(skipped_file)
             self.files_to_skip.append(skipped_file)
+
+            # already-incrementally-tagged files can wind up in the to-tag queue if the user explicitly puts them
+            # there from the main window during tagging. If we skip them again, don't bother to mark them as
+            # incrementally skipped; they won't be automatically put back in the queue during the next incremental
+            # tagging session, anyway.
             if not (('incrementally_tagged' in self.database_to_modify[skipped_file]) and
                     (self.database_to_modify[skipped_file]['incrementally_tagged'])):
-                # already-incrementally-tagged files can wind up in the to-tag queue if the user explicitly puts them
-                # there from the main window during tagging. If we skip them again, don't bother to mark them as
-                # incrementally skipped; they won't be automatically put back in the queue during the next incremental
-                # tagging session, anyway.
                 self.database_to_modify[skipped_file]['incremental_temp_skip'] = datetime.datetime.now().isoformat(' ')
+
         self.current_file = None
         self.display_next_file()
 
@@ -1073,7 +1078,7 @@ class ProcessingQueueWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
     with their processing parameters.
     """
     def __init__(self, database_to_display: mh.MetadataStore,
-                 parent_window: typing.Union[tk.Tk, tk.Toplevel], *pargs, **kwargs):
+                 parent_window: Union[tk.Tk, tk.Toplevel], *pargs, **kwargs):
         tk.Toplevel.__init__(self, *pargs, **kwargs)
         self.parent_window = parent_window
         self.displayed_database = database_to_display
@@ -1195,7 +1200,7 @@ class TagsInDatabaseWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
     """A window that displays all the tags in the current database.
     """
     def __init__(self, database_to_display: mh.MetadataStore,
-                 parent_window: typing.Union[tk.Tk, tk.Toplevel], *pargs, **kwargs):
+                 parent_window: Union[tk.Tk, tk.Toplevel], *pargs, **kwargs):
         tk.Toplevel.__init__(self, *pargs, **kwargs)
         self.parent_window = parent_window
         self.title(f"Tags in {database_to_display.file_location.name}")
@@ -1273,7 +1278,7 @@ class MainTreeview(FlexibleTreeview):
     """A FlexibleTreeview customized to be the main display of the video list.
     """
     @gu.status_bar_announce_bracket('Sorting data ...')
-    def re_sort_list(self, new_sort: typing.Optional[typing.Tuple[str, bool]] = None) -> None:
+    def re_sort_list(self, new_sort: Optional[Tuple[str, bool]] = None) -> None:
         """Override this method to wrap it in statusbar update calls, since sorting a
         large database can take a while.
         """
@@ -1652,7 +1657,7 @@ class MainTreeview(FlexibleTreeview):
             self.column_body_popup.post(event.x_root, event.y_root)
             self.column_body_popup.focus_set()
 
-    def filter(self, filter_proc: typing.Optional[typing.Callable] = None):
+    def filter(self, filter_proc: Optional[Callable] = None):
         """Override the superclass's method: we inherit, then update the status bar after
         filtering is done.
         """
@@ -1763,13 +1768,13 @@ class VideoFilter(ttk.Frame):
                 return False
         return True
 
-    def _get_quick_filter_func(self) -> typing.Callable:
+    def _get_quick_filter_func(self) -> Callable:
         """Get the function that should be used to filter the file list, based on the
         current selection in the "Match type:" menu.
         """
         return self.match_mode.filter_procs[self.match_mode._getval()]
 
-    def handle_entry_change(self, event: typing.Optional[tk.Event] = None,
+    def handle_entry_change(self, event: Optional[tk.Event] = None,
                             ignore_keystroke_time: bool = False) -> None:
         """Handle a change to the content of the filter.
 
@@ -1923,7 +1928,7 @@ class VideoScroller(ttk.Frame):
         self.the_list.delete(*self.the_list.get_children())
 
     def _entry_data(self, which_file: str,
-                    which_database: typing.Optional[mh.MetadataStore] = None) -> typing.List[str]:
+                    which_database: Optional[mh.MetadataStore] = None) -> List[str]:
         """Get the list of items that need to be inserted into the VideoScroller list for
         WhiCH_FILE. It looks up the data in  WHICH_DATABASE, which may be omitted; if it
         is omitted, it will be looked up from the root window's 'displayed_database'
@@ -1959,14 +1964,14 @@ class VideoScroller(ttk.Frame):
         return ret
 
     def rebuild_single_list_item(self, which_file: str,
-                                 which_database: typing.Optional[mh.MetadataStore] = None) -> None:
+                                 which_database: Optional[mh.MetadataStore] = None) -> None:
         """Rebuild the display of a single item, representing WHICH_FILE, in the list
         that represents WHICH_DATABASE. If WHICH_DATABASE is None, it is (more slowly)
         computed from the main program window's displayed database.
         """
         self.the_list.item(which_file, text=which_file, values=self._entry_data(which_file, which_database))
 
-    def delete_list_item(self, which_file: typing.Union[str, Path]) -> None:
+    def delete_list_item(self, which_file: Union[str, Path]) -> None:
         """Delete a single entry from the list.
         """
         self.the_list.delete(str(which_file))
@@ -2063,7 +2068,7 @@ class VideoList(ttk.Frame):
 class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
     """A top-level window that displays a MetadataStore object.
     """
-    def __init__(self, database_to_display: typing.Optional[Path] = None,
+    def __init__(self, database_to_display: Optional[Path] = None,
                  *pargs, **kwargs):
         if database_to_display:
             assert isinstance(database_to_display, Path)
@@ -2149,14 +2154,14 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         """
         self.set_window_status("Canceled.", immediate=immediate, then_set_default=then_set_default)
 
-    def yield_current_selection(self) -> typing.Generator[Path, None, None]:
+    def yield_current_selection(self) -> Generator[Path, None, None]:
         """Generator function that yields index-IDs for the currently selected rows in
         SELF's scrolling listbox.
         """
         for ret in self.video_list.scroller.the_list.selection():
             yield Path(ret)
 
-    def entire_current_selection(self) -> typing.List[Path]:
+    def entire_current_selection(self) -> List[Path]:
         """Returns a list of all index-IDs for the currently selected rows in a main
         window's scrolling listbox. This is the same as yield_current_selection(), above,
         except that it returns a list of all IDs all at once instead of yielding them one
@@ -2280,8 +2285,8 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
             self.subwindows[which_file] = FileInfoWindow(which_file=which_file, parent_window=self,
                                                          which_database=self.displayed_database)
 
-    def _copy_multi_file_data(self, single_file_data_generator: typing.Callable[[typing.Union[Path, str]], str],
-                              multi_file_data_generator: typing.Callable[[typing.Iterable[typing.Union[Path, str]]], str]) -> None:
+    def _copy_multi_file_data(self, single_file_data_generator: Callable[[Union[Path, str]], str],
+                              multi_file_data_generator: Callable[[Iterable[Union[Path, str]]], str]) -> None:
         """Copies various types of data about files to the clipboard. This is a wrapper
         function that handles the general logic for this case so there don't need to be
         a bunch of ten-line functions where a one- or two-line function will do.
@@ -2650,9 +2655,9 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
             del data_needed['Copy symlinks as symlinks (not files)']
         return gu.get_data_from_user(data_needed, window_title="Files to copy?")
 
-    def _do_copy_or_whatever(self, which_files: typing.List[typing.Union[str, Path]],
+    def _do_copy_or_whatever(self, which_files: List[Union[str, Path]],
                              new_dest: Path,
-                             copy_func: typing.Callable[[Path, Path], None],
+                             copy_func: Callable[[Path, Path], None],
                              action_name: str) -> None:
         """Selectively copy, or symlink or whatever, files to/in another location.
 
@@ -2809,7 +2814,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
                                                   exception_windows=(self,))
 
     def _video_processing_update(self, num_items: int,
-                                 which_file: typing.Union[str, Path]) -> None:
+                                 which_file: Union[str, Path]) -> None:
         """Handle the intermittent requests to update the status of the overall process.
         We handle this by doing two things: broadcasting the fact that a file has
         changed on disk to every window that listens for file-related events; and by
@@ -3288,7 +3293,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
             top_level_menu.add_cascade(label="Debugging", menu=debugging_menu)
 
 
-def setup(main_window_datafile: typing.Optional[Path] = None) -> MainWindow:
+def setup(main_window_datafile: Optional[Path] = None) -> MainWindow:
     """Do all required setup before the main program runs. Mostly, this means finding
     and opening the relevant database, possibly one specified on the command line,
     and, if the command-line file(s) aren't a database, travels upwards from the
@@ -3309,7 +3314,7 @@ def setup(main_window_datafile: typing.Optional[Path] = None) -> MainWindow:
     return ret
 
 
-def parse_args(args: typing.Iterable) -> MainWindow:
+def parse_args(args: Iterable) -> MainWindow:
     """Parse the command-line arguments, creating the main window if a database can be
     found, and searching upward in the tree for databases if the command-line
     arguments don't immediately specify the database. If a database is specified or

@@ -15,10 +15,11 @@ import importlib
 import inspect
 import subprocess
 import sys
-import typing
 import uuid
 
 from pathlib import Path
+from typing import Iterable, List, Optional, Tuple, Type, Union
+
 import tkinter as tk
 
 import vds.gui_utils as gu
@@ -88,8 +89,8 @@ class BasePlugin(object, metaclass=abc.ABCMeta):
 
     @abc.abstractmethod
     def do_processing(self, database: mh.MetadataStore,
-                      root_window: typing.Optional[typing.Type[tk.Tk]] = None
-                      ) -> typing.Iterable[typing.Tuple[str, typing.Type[tk.Toplevel]]]:
+                      root_window: Optional[Type[tk.Tk]] = None
+                      ) -> Iterable[Tuple[str, Type[tk.Toplevel]]]:
         """Do the actual processing needed. DATABASE is (by default) a (deep) *copy* of
         the database being operated on. If the plug-in needs to be able to alter the
         database, and therefore needs a reference to the database itself instead of to a
@@ -131,7 +132,7 @@ def do_about_plugins_box() -> None:
     gu.not_implemented_GUI()                # FIXME!
 
 
-def get_plugin(f: Path) -> typing.Union[typing.Type[BasePlugin], None]:
+def get_plugin(f: Path) -> Union[Type[BasePlugin], None]:
     """Given F, the path to a file that might contain a plugin, load the module file
     and extract the plug-in class, and create and return an instance.
 
@@ -173,7 +174,7 @@ def get_plugin(f: Path) -> typing.Union[typing.Type[BasePlugin], None]:
 
 
 def register_windows(main_window: 'MainWindow',
-                     window_data: typing.List[typing.Tuple[str, typing.Type[typing.Union[tk.Tk, tk.Toplevel]]]]) -> None:
+                     window_data: List[Tuple[str, Type[Union[tk.Tk, tk.Toplevel]]]]) -> None:
     """Take each window produced by a plugin and register it as a subwindow of MAIN_WINDOW.
     """
     for name, win in window_data:
@@ -183,7 +184,7 @@ def register_windows(main_window: 'MainWindow',
 
 
 def call_plugin(main_window: 'MainWindow',
-                plugin: typing.Type[BasePlugin],
+                plugin: Type[BasePlugin],
                 plugin_name: str) -> None:
     """Given a reference to main_window, the main application window, and PLUGIN, the
     instance of a subclass of BasePlugin, call the plugin instance, passing it a
@@ -219,8 +220,8 @@ def call_plugin(main_window: 'MainWindow',
 
 def init_plugins(main_window: 'MainWindow',
                  parent_menu: tk.Menu,
-                 current_folder: typing.Optional[Path] = None,
-                 add_about_menu_item: bool = True) -> typing.Union[tk.Menu, None]:
+                 current_folder: Optional[Path] = None,
+                 add_about_menu_item: bool = True) -> Union[tk.Menu, None]:
     """Initializes the plugin system. Builds a "Plugins" menu and returns it so that
     it can be attached to the main menu system for the MainWindow. It needs the Menu
     to which the Plugins menu is going to be attached because that menu needs to

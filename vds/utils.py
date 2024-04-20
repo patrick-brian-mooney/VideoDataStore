@@ -17,14 +17,13 @@ import locale
 import numbers
 import os
 import tkinter as tk
-
-from pathlib import Path
-
 import re
 import shutil
 import subprocess
-import typing
 import unicodedata
+
+from pathlib import Path
+from typing import Any, Generator, Hashable, Iterable, Iterator, List, Optional, Tuple, Union
 
 
 # The metadata store itself, and other filesystem data that's necessary
@@ -151,7 +150,7 @@ def running_under_windows() -> bool:
     return os.name in ['nt', 'ce']
 
 
-def _flatten_list(l: typing.Iterable[typing.Any]) -> typing.Generator[typing.Any, None, None]:
+def _flatten_list(l: Iterable[Any]) -> Generator[Any, None, None]:
     """Regardless of how deep the list 9r other iterable) L is, yield the non- list (or
     other iterable) atoms that compose L (and its sub-iterables, if any, to any
     depth). No matter how deeply nested L is, the yielded elements list will not
@@ -172,14 +171,14 @@ def _flatten_list(l: typing.Iterable[typing.Any]) -> typing.Generator[typing.Any
             yield elem
 
 
-def flatten_list(l: typing.Iterable[typing.Any]) -> typing.Iterable[typing.Any]:
+def flatten_list(l: Iterable[Any]) -> Iterable[Any]:
     """Convenience function to wrap _flatten_list and return an actual list. More often
     than not, this is what's desired.
     """
     return list(_flatten_list(l))
 
 
-def jsonify(what: typing.Any, *,
+def jsonify(what: Any, *,
             indent: int = 2,
             ensure_ascii: bool = True,
             sort_keys: bool = True,
@@ -195,7 +194,7 @@ def jsonify(what: typing.Any, *,
 
 
 def clean_name(suggested_name: Path,
-               fixes_to_strip: typing.Optional[typing.List[str]] = None,
+               fixes_to_strip: Optional[List[str]] = None,
                auto_rename: bool = True) -> Path:
     """Given SUGGESTED NAME, returns a unique Path to a file in the same directory
     specified, but that does not exist and whose name is based on SUGGESTED_NAME.
@@ -244,7 +243,7 @@ def kush_gauge(width, height) -> int:
 _channel_textual_descriptions = {'mono': 1, 'stereo': 2, "5.1": 6}
 
 
-def float_channels_from_textdesc(textdesc: str) -> typing.Union[float, None]:
+def float_channels_from_textdesc(textdesc: str) -> Union[float, None]:
     """ffmpeg describes audio channels in a human-friendly form, as in 'mono' or
     'stereo,' etc. But what we really want to know is a floating-point number: 1,
     2, 6, or something. (Note that 5.1 really means 6, so we return 6.)
@@ -264,7 +263,7 @@ def time_str_from_timestamp(stamp: float) -> str:
     return datetime.datetime.fromtimestamp(stamp).isoformat(' ')
 
 
-def unicode_of(what: typing.Union[str, bytes]) -> str:
+def unicode_of(what: Union[str, bytes]) -> str:
     """Just force WHAT to be a Unicode string, as much as we can possibly automate
     that. We start by using the system default, then trying UTF-8, and then, if
     either or both is installed, tries UnicodeDammit and chardet. If all else fails,
@@ -335,7 +334,7 @@ def regex_compile(the_input: str, *args, **kwargs) -> re.Pattern:
     return re.compile(the_input, *args, **kwargs)
 
 
-def path_of(what: str) -> typing.Union[str, None]:
+def path_of(what: str) -> Union[str, None]:
     """Given WHAT, the name of an executable, try to find that executable and return the
     filesystem path to it as a string. If we cannot determine the filesystem path,
     return WHAT unmodified, in the hope that it represents an executable in the
@@ -453,20 +452,20 @@ class PrefsTracker(collections.abc.MutableMapping):
         self.update(dict(*args, **kwargs))
         self.validate_settings()
 
-    def __getitem__(self, key: typing.Hashable) -> typing.Any:
+    def __getitem__(self, key: Hashable) -> Any:
         """Makes the object indexable by key so we don't have to keep referring to
         [object].data['something']
         """
         return self.data[key]
 
-    def __setitem__(self, key: typing.Hashable,
-                    value: typing.Any) -> None:
+    def __setitem__(self, key: Hashable,
+                    value: Any) -> None:
         self.data[key] = value
 
-    def __delitem__(self, key: typing.Hashable) -> None:
+    def __delitem__(self, key: Hashable) -> None:
         del self.data[key]
 
-    def __iter__(self) -> typing.Iterator:
+    def __iter__(self) -> Iterator:
         return iter(self.data)
 
     def __len__(self) -> int:
@@ -550,7 +549,7 @@ class PrefsTracker(collections.abc.MutableMapping):
         except (KeyError,):
             self['column-weights'][column_name] = delta_weight
 
-    def set_helper_app(self, executable_path: typing.Union[Path, str],
+    def set_helper_app(self, executable_path: Union[Path, str],
                        executable_description: str) -> None:
         """Add a new helper application to the list of helper applications.
         """
@@ -580,7 +579,7 @@ class PrefsTracker(collections.abc.MutableMapping):
 prefs = PrefsTracker()
 
 
-def pref(key: typing.Hashable) -> typing.Any:
+def pref(key: Hashable) -> Any:
     """Given KEY, a by-name prefs index, return the data that the PrefsTracker has
     indexed under that KEY.
 
@@ -593,7 +592,7 @@ def pref(key: typing.Hashable) -> typing.Any:
 prefs_path = Path(os.getcwd())
 
 
-def produce_playlist(which_files: typing.List[Path],
+def produce_playlist(which_files: List[Path],
                      playlist_location: Path,
                      format: str ,
                      absolute_paths: bool) -> None:
@@ -625,7 +624,7 @@ def produce_playlist(which_files: typing.List[Path],
         playlist_file.writelines(which_files)
 
 
-def run_process(arguments: typing.List[str], *args,
+def run_process(arguments: List[str], *args,
                 stderr=subprocess.STDOUT,
                 stdout=subprocess.PIPE,
                 print_output: bool = True, **kwargs) -> subprocess.CompletedProcess:
@@ -678,8 +677,8 @@ class Point(object):
 
 
 class Rect(object):
-    def __init__(self, e1: typing.Union[tk.Event, Point],
-                 e2: typing.Union[tk.Event, Point]):
+    def __init__(self, e1: Union[tk.Event, Point],
+                 e2: Union[tk.Event, Point]):
         left, right, top, bottom = e1.x, e2.x, e1.y, e2.y
 
         assert isinstance(left, int)
@@ -720,7 +719,7 @@ class Rect(object):
         """
         return Rect(Point(left, top), Point(right, bottom))
 
-    def as_tlbr(self) -> typing.Tuple[numbers.Number, numbers.Number, numbers.Number, numbers.Number]:
+    def as_tlbr(self) -> Tuple[numbers.Number, numbers.Number, numbers.Number, numbers.Number]:
         """Convenience function: decompose an instance into a (top, left, bottom, right)
         tuple.
         """

@@ -15,7 +15,8 @@ import os
 from pathlib import Path
 import re
 import tkinter as tk
-import typing
+
+from typing import Iterable, Optional, Tuple, Type
 
 from vds import metadata_handling as mh
 import vds.plugins as plugins
@@ -33,8 +34,8 @@ class InstallOptionalModules(plugins.BasePlugin):
     STATEMENT_imp_simple = re.compile(r'\bimport\b (.*)')
 
     def do_processing(self, database: mh.MetadataStore,
-                      root_window: typing.Optional[typing.Type[tk.Tk]] = None
-                      ) -> typing.Iterable[typing.Tuple[str, tk.Toplevel]]:
+                      root_window: Optional[Type[tk.Tk]] = None
+                      ) -> Iterable[Tuple[str, tk.Toplevel]]:
         """Go through each Python file that makes up the program, line by line, and
         find all of the `import` statements. Parse them to see which modules are
         being imported, and try to load those modules. If that's not possible, try

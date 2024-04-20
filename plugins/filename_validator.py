@@ -22,7 +22,8 @@ import json
 from pathlib import Path
 
 import tkinter as tk
-import typing
+
+from typing import Iterable, Optional, Tuple, Type
 
 from vds import gui_utils as gu
 import vds.metadata_handling as mh
@@ -64,8 +65,8 @@ class ValidateFileNamesPlugin(plugins.BasePlugin):
             return False
 
     def do_processing(self, database: mh.MetadataStore,
-                      root_window: typing.Optional[typing.Type[tk.Tk]] = None
-                      ) -> typing.Iterable[typing.Tuple[str, tk.Toplevel]]:
+                      root_window: Optional[Type[tk.Tk]] = None
+                      ) -> Iterable[Tuple[str, tk.Toplevel]]:
         """Go through each file that has information stored in the database, checking
         to see if its metadata is valid.
         """
