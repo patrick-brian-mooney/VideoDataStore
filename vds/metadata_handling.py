@@ -1685,7 +1685,7 @@ class MetadataStore(MutableMapping):
         Unless suppress_write is True, writes the updated SELF to disk.
         """
         assert isinstance(which_file, Path) and isinstance(new_name, Path)
-        if which_file.resolve() == new_name.resolve:
+        if which_file.resolve() == new_name.resolve():
             return      # Do nothing if old and new names are the same.
 
         try:
@@ -2757,13 +2757,14 @@ def cli_stream_chooser(header_phrase: str,
 
 
 def schedule_spurious_stream_elimination(which_store: MetadataStore,
-                                         stream_chooser: Callable = cli_stream_chooser) -> None:
+                                         stream_chooser: Callable[[str, List[str]], Iterable[str]] = cli_stream_chooser
+                                         ) -> None:
     """Most of the time, what we want is for a video file to have a single audio stream
     and a single video stream. This goes through metadata for all known video files
     and asks the user what to do about files that have more streams than that.
 
     STREAM_CHOOSER is a Callable that has the same call and return signature as
-    cli_stream_chooser(), above. #FIXME: annotate this parameter more specifically.
+    cli_stream_chooser(), above.
 
     #FIXME: we need to write a GUI version based on get_data_from_user().
     """

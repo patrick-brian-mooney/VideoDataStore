@@ -14,6 +14,7 @@ except ImportError:
     pass
 
 import argparse
+import bisect
 import datetime
 import io
 import os
@@ -740,7 +741,7 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         if new_name:
             try:
                 if len(self.files_to_tag) > 0:
-                    new_name = utils.relative_to_with_name(self.master.displayed_database.file_location, new_name)
+                    new_name = utils.relative_to_with_name(self._root().displayed_database.file_location, new_name)
                     if self.files_to_tag[0] == self.current_file:
                         self.files_to_tag[0] = new_name
                 else:
@@ -782,7 +783,7 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
     def wrap_up(self) -> None:
         """Do any finalization that needs to happen, then destroy the window.
         """
-        self.parent_window.rebuild_list()           # FIXME! Eventually, we want to avoid having to do this.
+        # self.parent_window.rebuild_list()           # Check: can we finally not need to call this?
         self.parent_window.subwindows['incremental tag'] = None
         self.destroy()
 
@@ -801,6 +802,7 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
             if (self._extract_tags()) and (self.database_to_modify.get_tags(self.current_file) != self._extract_tags()):
                 # Only treat this file as tagged if we've actually tagged it.
                 self.database_to_modify.set_tags(self.current_file, self._extract_tags())
+                self._root().video_list.scroller.rebuild_single_list_item(self.current_file)
                 if self.current_file in self.files_to_tag:
                     self.files_to_tag.remove(self.current_file)
                 self.database_to_modify[self.current_file]['incrementally_tagged'] = datetime.datetime.now().isoformat(' ')
@@ -838,10 +840,8 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
             self._populate_tags(self.database_to_modify.get_tags(self.current_file))
             self.update_status_labels()
             if self.parent_window.video_list.scroller.the_list.exists(self.current_file):
-                self.parent_window.scheduler.queue_task(self.parent_window.video_list.scroller.the_list.selection_set, self.current_file)   #FIXME: should this be the NUMERICAL INDEX of self.current_file?
-                self.parent_window.scheduler.queue_task(self.parent_window.video_list.scroller.the_list.see, self.current_file)             #FIXME: should this be the NUMERICAL INDEX of self.current_file?
-                # self.parent_window.video_list.scroller.the_list.selection_set(self.current_file)        #FIXME: should this be the NUMERICAL INDEX of self.current_file?
-                # self.parent_window.video_list.scroller.the_list.see(self.current_file)                  #FIXME: should this be the NUMERICAL INDEX of self.current_file?
+                self.parent_window.scheduler.queue_task(self.parent_window.video_list.scroller.the_list.selection_set, self.current_file)
+                self.parent_window.scheduler.queue_task(self.parent_window.video_list.scroller.the_list.see, self.current_file)
             if pref('auto-play-when-tagging'):
                 self.view_current_file_button_handler()
         else:
@@ -1277,6 +1277,8 @@ class TagsInDatabaseWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
 class MainTreeview(FlexibleTreeview):
     """A FlexibleTreeview customized to be the main display of the video list.
     """
+    columns = ['Name', 'Duration', 'Tags', 'Last Modified', 'File Size', 'Location']  # FIXME: mo' columns, mo' info
+
     @gu.status_bar_announce_bracket('Sorting data ...')
     def re_sort_list(self, new_sort: Optional[Tuple[str, bool]] = None) -> None:
         """Override this method to wrap it in statusbar update calls, since sorting a
@@ -1332,10 +1334,11 @@ class MainTreeview(FlexibleTreeview):
         the file's old information under the new name.
         """
         db = self._root().displayed_database
-        for id in self.master.master.master.entire_current_selection():
-            gu.rename_video(id, db, parent_window=self._root())
-            # self.master.rebuild_single_list_item(id, db)      # FIXME: this won't work! we're changing the name of the file, which is how it's indexed!
-        self.master.master.master.rebuild_list()                # FIXME! Really, we should be deleting and then re-adding rows in the same position each time through the loop!
+        for old_iid in self.master.master.master.entire_current_selection():
+            new_iid = gu.rename_video(old_iid, db, parent_window=self._root())
+            if new_iid:     # if we didn't cancel, change the iid for the row in the list to the new filename.
+                new_iid = utils.relative_to_with_name(self._root().displayed_database.file_location, new_iid)
+                self.master.change_item_iid(str(old_iid), str(new_iid))
 
     @gu.trap_and_report_errors
     def handle_create_playlist(self) -> None:
@@ -1879,7 +1882,7 @@ class VideoScroller(ttk.Frame):
         self.the_list.re_sort_list(new_sort=new_sort)
 
     def view_media(self, event: tk.Event) -> None:
-        """Handle a double-click on an item in the Treeview by identifying which media
+        """Handle a double click on an item in the Treeview by identifying which media
         file is being double-clicked, then opening it in the configured external editor.
         """
         if not event:
@@ -1930,7 +1933,7 @@ class VideoScroller(ttk.Frame):
     def _entry_data(self, which_file: str,
                     which_database: Optional[mh.MetadataStore] = None) -> List[str]:
         """Get the list of items that need to be inserted into the VideoScroller list for
-        WhiCH_FILE. It looks up the data in  WHICH_DATABASE, which may be omitted; if it
+        WHICH_FILE. It looks up the data in  WHICH_DATABASE, which may be omitted; if it
         is omitted, it will be looked up from the root window's 'displayed_database'
         attribute. This takes time, though, so specifying it manually is wise in a time-
         critical operation, such as when rebuilding the entire database.
@@ -1962,6 +1965,62 @@ class VideoScroller(ttk.Frame):
         ret.append(str(Path(which_file).parent) + os.path.sep)  # Add the file location.
 
         return ret
+
+    def change_item_iid(self, old_iid: str,
+                        new_iid: str) -> None:
+        """Change the IID for the item with OLD_IID to have the IID NEW_IID.
+        VideoDataStore uses the relative-path-qualified file name as the internal ID
+        (iid) of each database-entry list item, so if the file name changes (i.e., if
+        the file is renamed), the iid also needs to change, because the rest of the
+        code assumes that a filename is an iid.
+
+        The problem is that Tkinter Treeviews don't have a way to change the iid that
+        they use internally to refer to a row in a Treeview, so what we do instead is
+        delete the old row and create a new one that uses NEW_IID instead of OLD_IID.
+        Along the way, it actually rebuilds the list item in question, in case any of
+        the metadata happens to have changed. It also inserts it into the correct
+        position, according to the current sort, in the Treeview; and, if the old row
+        was part of the current highlight, the new row will be, too.
+
+        Since VideoDataScroller assumes that the iid is the filename of the file being
+        represented, it's REALLY IMPORTANT not to "change" an iid except as part of a
+        file-renaming process!
+        """
+        assert isinstance(old_iid, str)
+        assert isinstance(new_iid, str)
+
+        prev_sel = old_iid in self.the_list.selection()
+
+        try:                # we SHOULD be calling this AFTER renaming ...
+            prev_vis = bool(self.the_list.bbox(new_iid))
+        except KeyError:    # ... but if we can't find data based on the new name, check the old name too.
+            prev_vis = bool(self.the_list.bbox(old_iid))
+
+        try:
+            data = list(self._entry_data(new_iid))
+        except KeyError:
+            data = list(self._entry_data(old_iid))
+        data[0] = new_iid
+
+        cur_sort = self.the_list.default_sort
+        sort_col = self.the_list['columns'].index(cur_sort[0])
+
+        self.the_list.delete(old_iid)
+        sort_data = [self.the_list.item(i, 'values')[sort_col].casefold() for i in self.the_list.get_children()]
+
+        # bisect.bisect() doesn't have a REVERSED parameter, so reverse the list if it's currently reverse-sorted.
+        if cur_sort[1]:
+            sort_data = sort_data[::-1]
+
+        ins_pt = bisect.bisect(sort_data, data[sort_col].casefold())
+        if cur_sort[1]:
+            ins_pt = len(sort_data) - ins_pt
+        self.the_list.insert(parent='', index=ins_pt, iid=new_iid, text=str(new_iid), values=data)
+
+        if prev_sel:
+            self.the_list.selection_add(new_iid)
+        if prev_vis:
+            self.the_list.see(new_iid)
 
     def rebuild_single_list_item(self, which_file: str,
                                  which_database: Optional[mh.MetadataStore] = None) -> None:
@@ -1997,7 +2056,7 @@ class VideoScroller(ttk.Frame):
         """
         self.empty_list()
 
-        columns = ['Name', 'Duration', 'Tags', 'Last Modified', 'File Size', 'Location']      # FIXME: mo' columns, mo' info
+        columns = list(MainTreeview.columns)
         columns.sort(key=lambda k: pref('column-weights')[k] if k in pref('column-weights') else 0)
 
         self.the_list.configure(columns=columns)
@@ -2124,7 +2183,10 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
                                new_name: Path) -> None:
         assert isinstance(old_name, Path)
         assert isinstance(new_name, Path)
-        pass    # FIXME! update main window list
+
+        old_iid = str(utils.relative_to_with_name(self.displayed_database.file_location, old_name))
+        new_iid = str(utils.relative_to_with_name(self.displayed_database.file_location, new_name))
+        self.video_list.scroller.change_item_iid(old_iid, new_iid)
 
     def EVENT_file_tags_change(self, which_file: Path) -> None:
         """Rebuild the entry list for WHICH_FILE.
@@ -2860,7 +2922,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
                                                  update_proc=lambda *a, **kwa: self.scheduler.queue_task(self._video_processing_update, *a, **kwa))
         finally:
             sys.stdout, sys.stderr = old_stdout, old_stderr
-            self.rebuild_list()
+            self.rebuild_list()     # FIXME: ultimately, it would be better to update info during processing
             if ('files to process' in self.subwindows) and (self.subwindows['files to process']):
                 self.subwindows['files to process'].rebuild_processing_list()
 
@@ -2872,7 +2934,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         """
         oldlen = len(self.displayed_database)
         gu.redirect_prints_to_status_bar(self.status_bar, False, self.displayed_database.scan_for_new_files)
-        self.rebuild_list()
+        self.rebuild_list()     # FIXME: really, we should add files one by one as they are found.
         self.set_window_status(f"Added {len(self.displayed_database) - oldlen} files!", True, True)
 
     @gu.only_if_DB_loaded
@@ -2885,7 +2947,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         """
         oldlen = len(self.displayed_database)
         self.displayed_database.prune_missing_files()
-        self.rebuild_list()
+        self.rebuild_list()     # FIXME: we should, rather, delete eliminated files as they are identified.
         self.scheduler.queue_task(self.set_window_status, f"Pruned {oldlen - len(self.displayed_database)} entries!",
                                   immediate=True, then_set_default=True)
 
@@ -2893,7 +2955,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
     @gu.trap_and_report_errors
     @gu.TextBoxRedirector
     def do_force_update_file_status(self) -> None:
-        """Force all of the data in the database to match what's on disk in the same-named
+        """Force all the data in the database to match what's on disk in the same-named
         files, except for the file mtime, which is forced to match the file mtime that's
         already stored in the database.
 
@@ -3108,7 +3170,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
                                                                         database_to_modify=self.displayed_database,
                                                                         num_already_tagged_files=0,
                                                                         parent_window=self)
-        self.rebuild_list()
+        self.rebuild_list()     # FIXME: would be better to add files to list as they are added to the DB.
 
     @gu.only_if_DB_loaded
     @gu.trap_and_report_errors
@@ -3120,11 +3182,11 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         dir = filedialog.askdirectory(title="Directory to add", parent=self)
         if dir:
             old_len = len(self.displayed_database)
-            self.displayed_database.populate_all_data(which_folder=Path(dir),
-                                                      recurse=True, include_audio_files=self.displayed_database.settings['include audio'],
+            self.displayed_database.populate_all_data(which_folder=Path(dir), recurse=True,
+                                                      include_audio_files=self.displayed_database.settings['include audio'],
                                                       include_video_files=self.displayed_database.settings['include video'],
                                                       include_other_files=self.displayed_database.settings['include others'])
-            self.rebuild_list()
+            self.rebuild_list()         # FIXME: would be better to add files to list as they are added to DB.
             self.set_window_status(f"Added {len(self.displayed_database) - old_len} files!", True, True)
         else:
             self.set_window_status_to_canceled(immediate=True)
@@ -3162,11 +3224,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         """A frequently rewritten harness that just calls whatever code is needed to help
         debug whatever's currently being debugged.
         """
-        try:
-            selected_video = Path(self.video_list.scroller.the_list.selection()[0])
-            print(gu.get_video_trim_size(self, selected_video))
-        except (IndexError, TypeError) as errrr:
-            print("Unable to display window! The system said: {errrr}")
+        self.video_list.scroller.change_item_iid(self.video_list.scroller.the_list.selection()[0], 'HELLO')
         # print('Here is a breakpoint, do with it as you will')
 
     def make_top_level_menu(self) -> None:
@@ -3372,12 +3430,6 @@ def parse_args(args: Iterable) -> MainWindow:
 
 
 if __name__ == "__main__":
-    if False:           # Former test harness
-        print(gu.get_data_from_user({'name': {'kind': str, 'validator': None},
-                                     'age': {'kind': int, 'validator': None},
-                                     'is awesome?': {'kind': bool, 'validator': None}}))
-        sys.exit(0)
-
     force_test = False
     if force_test:
         parse_args([  # '/home/patrick/Photos/.metadata.dat',
