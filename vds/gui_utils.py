@@ -163,7 +163,7 @@ def do_about_box() -> None:
     URL_label.bind('<1>', func=lambda *e: open_program_website())
     URL_label.grid(columnspan=5, row=1)
 
-    #FIXME: this tk.Message looks odd against a ttk.Frame.
+    # FIXME: this tk.Message looks odd against a ttk.Frame.
     subheading = tk.Message(content, text='Metadata tracker and batch-processing utility for video files.\n\nCopyright '
                                           '©2021-22 by Patrick Mooney. This program is released under the GNU GPL, '
                                           'either version 3 or (at your option) any later version. See the file '
@@ -228,7 +228,7 @@ def do_about_box() -> None:
 
 
 def open_program_website() -> None:
-    """Open the the program's website in the user's default web browser.
+    """Open the program's website in the user's default web browser.
     """
     webbrowser.open(utils.website_URL)
 
@@ -345,7 +345,7 @@ def rename_video(old_name: Path,
                  which_database: 'MetadataStore',
                  parent_window: Optional[Union[tk.Tk, tk.Toplevel]] = None) -> Union[Path, bool]:
     """Handle a "rename video" event.
-    """
+    """         # CHECKED! This code path properly results in a call to change_item_iid!
     new_name = filedialog.asksaveasfilename(title=f"Rename {old_name.name} to ...", initialfile=str(old_name.name),
                                             initialdir=old_name.resolve().parent, parent=parent_window)
     if new_name:
@@ -779,6 +779,8 @@ class WrappedCheckbutton(ttk.Checkbutton):
 class WrappedListbox(tk.Listbox):
     """Just a wrapper for a Listbox that presents a consistent interface for use with
     a DataGetter frame.
+
+    As of 26 Apr 2024, no longer in use, but it may be again in the future.
     """
     def __init__(self, *pargs,
                  options: List,
@@ -1312,26 +1314,30 @@ class DataGetter(ttk.Frame):
         focus_given = False
         for row_num, (name, constraints) in enumerate(self.data_needed.items()):
             left_label = ttk.Label(grid, text=(name.strip() + ": " if name.strip() else name.strip()))
-            left_label.grid(column=0, row=row_num, sticky=(tk.E, tk.N, tk.S))
+            left_label.grid(column=0, row=row_num, sticky=(tk.E + tk.N + tk.S))
             if constraints['kind'] == 'text':
                 right_field = WrappedLabel(grid, text=constraints['initial'])
                 right_field.grid(column=1, row=row_num, sticky=tk.W, columnspan=2)
             elif constraints['kind'] == Path:
                 right_field = WrappedEntry(grid, width=40)
-                right_field.grid(column=1, row=row_num, sticky=(tk.W, tk.E))
+                right_field.grid(column=1, row=row_num, sticky=(tk.W + tk.E))
                 choose_file_button = ttk.Button(grid, text="Choose ...", command=fill_selected_file_path_button_factory(right_field))
-                choose_file_button.grid(column=2, row=row_num, sticky=(tk.W, tk.E))
+                choose_file_button.grid(column=2, row=row_num, sticky=(tk.W + tk.E))
             elif constraints['kind'] == 'pathdir':
                 right_field = WrappedEntry(grid, width=40)
-                right_field.grid(column=1, row=row_num, sticky=(tk.W, tk.E))
+                right_field.grid(column=1, row=row_num, sticky=(tk.W + tk.E))
                 choose_file_button = ttk.Button(grid, text="Choose ...", command=fill_selected_directory_path_button_factory(right_field))
-                choose_file_button.grid(column=2, row=row_num, sticky=(tk.W, tk.E))
+                choose_file_button.grid(column=2, row=row_num, sticky=(tk.W + tk.E))
             elif constraints['kind'] == list:
                 assert ('validator' not in constraints) or (constraints['validator'] is None), f"Item {name} requested from DataGetter is a ListBox, but was passed a VALIDATOR function, which is not allowed!"
-                assert isinstance(constraints['initial'], Iterable), f"Item {name} requested from DataGetter is supposed to be a ListBox, but specified ListBox options don't make sense"
+                assert isinstance(constraints['initial'], Iterable), f"Item {name} requested from DataGetter is supposed to be a Combobox, but specified Combobox options don't make sense"
                 assert len(constraints['initial']) >= 1, f"Item {name} is supposed to be a ListBox, but fewer than one option were provided to the constructor!"
-                right_field = WrappedListbox(grid, options=constraints['initial'], height=min(5, len(constraints['initial'])), selectbackground='Black', selectforeground='White', activestyle='none', exportselection=False)
-                right_field.grid(column=1, row=row_num, sticky=(tk.W, tk.E), columnspan=2)
+                # right_field = WrappedListbox(grid, options=constraints['initial'], height=min(5, len(constraints['initial'])), selectbackground='Black', selectforeground='White', activestyle='none', exportselection=False)
+                right_field = WrappedCombobox(grid, height=min(5, len(constraints['initial'])), exportselection=False)
+                right_field['values'] = constraints['initial']
+                right_field.state(['readonly'])
+                right_field.bind('<<ComboboxSelected>>', lambda *args: self.selection_clear())
+                right_field.grid(column=1, row=row_num, sticky=(tk.W + tk.E), columnspan=2)
             elif constraints['kind'] in (float, int):
                 right_field = WrappedEntry(grid, width=16)
                 right_field.grid(column=1, row=row_num, sticky=tk.W, columnspan=2)
@@ -1381,7 +1387,7 @@ class DataGetter(ttk.Frame):
                 if constraints['kind'] == bool:
                     right_field.underlying_variable.set(int(constraints['initial']))
                 elif constraints['kind'] == list:
-                    right_field.selection_set(0)
+                    right_field.current(0)
                 else:
                     right_field.insert(0, str(constraints['initial']))
             constraints['widget'] = right_field                # keep a reference to the created widget
@@ -1450,7 +1456,7 @@ def get_data_from_user(data_needed: Dict[str, dict],
     data-requesting dialog. This allows the window to be customized by making it
     possible for, say, BasicWindowMessagingMixIn to intervene in the window's
     behavior. However, the current underlying structure of the window is not
-    particularly amenable to being mucked about with by mix-in classes. (#FIXME)
+    particularly amenable to being mucked about with by mix-in classes. (# FIXME)
 
     In any case, to add additional superclasses to the dialog window, simply specify
     them as, say, supers=(BWMImplementationMixIn, AnotherMixIn). In that case,
@@ -1461,13 +1467,16 @@ def get_data_from_user(data_needed: Dict[str, dict],
     abstract class that expects to have some methods overridden. Instead of being
     used, it should be subclassed by a class that overrides its abstract methods).
 
-    Structure of the data_needed dictionary:
+    The data_needed dictionary:
         { 'label':
             { 'kind': type,         # currently allowed: float, int, str, bool, list, Path, FileTaggerPane,
                                         # ProcessingParameterPane, and the strings "text" and "pathdir".
               'validator': func,    # described below; None is also a valid option.
               'initial': value,     # initial value for this label. Need not be specified.
             },
+          'another label':
+            [another dictionary],
+          [...]
         }
 
     The function assembles a pane to request the data and validates that it is of
@@ -1475,7 +1484,7 @@ def get_data_from_user(data_needed: Dict[str, dict],
     (after type coercion, if necessary).
 
     If 'kind' is the list type, then the 'initial' key *must* be specified, and must
-    be a list. A listbox showing stringified versions of the elements of that list
+    be a list. A combobox showing stringified versions of the elements of that list
     will be presented to the user, who will be made to choose exactly one item. The
     returned value will be a string regardless of the types of the items originally
     in the list. Validator functions (see below) are not allowed for list items.
@@ -1521,8 +1530,9 @@ def get_data_from_user(data_needed: Dict[str, dict],
 
     If 'initial' isn't specified, the default value for the type's constructor is
     used (zero, False, empty string). If it is, must pass validation according to
-    the 'validator' parameter. Note that 'initial' has a different meaning of 'kind'
-    is the list type: it specifies the options in the listbox presented.
+    the 'validator' parameter. Note that 'initial' has a different meaning if 'kind'
+    is the list type: it specifies the options avilable in the combobox that is
+    presented to the user.
     """
     assert data_needed, "No data requested in request to get_data_from_user()!"
 
@@ -1552,9 +1562,9 @@ def get_data_from_user(data_needed: Dict[str, dict],
     button_frame = ttk.Frame(data_form_window)
     ttk.Button(button_frame, text="OK", command=handle_OK).pack(side=tk.RIGHT)
     ttk.Button(button_frame, text="Cancel", command=handle_cancel).pack(side=tk.RIGHT)
-    button_frame.grid(row=1, column=0, sticky=(tk.S, tk.E))
+    button_frame.grid(row=1, column=0, sticky=(tk.S + tk.E))
     data_form_window.data_input_frame = DataGetter(parent=data_form_window, data_needed=data_needed)
-    data_form_window.data_input_frame.grid(row=0, column=0, sticky=(tk.S, tk.E, tk.W, tk.N))
+    data_form_window.data_input_frame.grid(row=0, column=0, sticky=(tk.S + tk.E + tk.W + tk.N), ipadx=15, ipady=10)
     data_form_window.bind('<Escape>', lambda e: handle_cancel())
     data_form_window.bind('<Return>', lambda e: handle_OK())
     data_form_window.lift()

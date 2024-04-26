@@ -562,14 +562,14 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         self.tags_pane = gu.FileTaggerPane(content)
         self.tags_pane.pack(side=tk.TOP, expand=tk.YES, fill=tk.BOTH)
         bottom_pane = ttk.Frame(content)
-        self.next_file_button = ttk.Button(bottom_pane, text="Next file", command=self.display_next_file)
-        self.next_file_button.pack(side=tk.RIGHT)
-        self.skip_this_file_button = ttk.Button(bottom_pane, text="Skip this file", command=self.skip_this_file)
-        self.skip_this_file_button.pack(side=tk.RIGHT)
         self.stop_button = ttk.Button(bottom_pane, text="Done tagging", command=self.done_tagging)
-        self.stop_button.pack(side=tk.RIGHT)
+        self.stop_button.pack(side=tk.LEFT)
+        self.skip_this_file_button = ttk.Button(bottom_pane, text="Skip this file", command=self.skip_this_file)
+        self.skip_this_file_button.pack(side=tk.LEFT)
+        self.next_file_button = ttk.Button(bottom_pane, text="Next file", command=self.display_next_file)
+        self.next_file_button.pack(side=tk.LEFT)
         self.view_button = ttk.Button(bottom_pane, text="View file", command=self.view_current_file_button_handler)
-        self.view_button.pack(side=tk.LEFT)
+        self.view_button.pack(side=tk.RIGHT)
         bottom_pane.pack(side=tk.BOTTOM, expand=True, fill=tk.BOTH)
 
         content.columnconfigure(0, weight=1)
@@ -737,6 +737,7 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         """Rename the file we're currently tagging.
         """
         old_name = self.current_file
+        # CHECKED! This code path properly results in a call to change_item_iid
         new_name = gu.rename_video(self.current_file, self.database_to_modify, parent_window=self)
         if new_name:
             try:
@@ -1992,15 +1993,15 @@ class VideoScroller(ttk.Frame):
         prev_sel = old_iid in self.the_list.selection()
 
         try:                # we SHOULD be calling this AFTER renaming ...
-            prev_vis = bool(self.the_list.bbox(new_iid))
-        except KeyError:    # ... but if we can't find data based on the new name, check the old name too.
+            prev_vis = bool(self.the_list.bbox(new_iid))    # ... but if we can't find data based on the new name, check the old name too.
+        except (KeyError, tk.TclError) as errrr:
             prev_vis = bool(self.the_list.bbox(old_iid))
 
         try:
             data = list(self._entry_data(new_iid))
-        except KeyError:
+        except (KeyError, Exception) as errrr:          #FIXME! More specific!
             data = list(self._entry_data(old_iid))
-        data[0] = new_iid
+        data[0] = Path(new_iid).name
 
         cur_sort = self.the_list.default_sort
         sort_col = self.the_list['columns'].index(cur_sort[0])

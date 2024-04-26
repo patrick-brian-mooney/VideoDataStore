@@ -446,7 +446,7 @@ def process_video(which_db: 'MetadataStore',
                 which_db.rename_file(which_file, new_name, suppress_write=True)
                 which_file = new_name
 
-            # record the processing history for the file    # FIXME: display in GUI's file info box
+            # record the processing history for the file    # FIXME: display processin ghistory  in GUI's file info box
             which_db[which_file]['process history'] = dict(collections.ChainMap(
                 {datetime.datetime.now().isoformat(' '): initial_arguments},
                 which_db[which_file].get('process history', dict())
@@ -504,7 +504,7 @@ def process_videos(which_db: 'MetadataStore',
     Returns a 2-tuple:
         (files processed successfully, files whose processing resulted in an error)
 
-    #FIXME: this is run in a separate thread, but it updates WHICH_DB. The
+    #FIXME: this can be run in a separate thread, but it updates WHICH_DB. The
     possibility of concurrent updates to the same attributes clobbering data is
     small, but not nonexistent. A future version should be more careful about gating
     attribute changes.
