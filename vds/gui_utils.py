@@ -783,7 +783,7 @@ class WrappedListbox(tk.Listbox):
     As of 26 Apr 2024, no longer in use, but it may be again in the future.
     """
     def __init__(self, *pargs,
-                 options: List,
+                 options: Iterable[Any],
                  **kwargs):
         tk.Listbox.__init__(self, *pargs, **kwargs)
         l = [str(l) for l in options]
@@ -1251,6 +1251,150 @@ class FileTaggerPane(ShellQuotedParametersPane):
         self._set_params(tags)
 
 
+class EditableListPane(ttk.Frame):
+    """A pane displaying a list of options that can be reordered, removed, and,
+    optionally, added to.
+    """
+    listbox = None
+    sbar = None
+    upbut = None
+    downbut = None
+    delbut = None
+    addbut = None
+
+    def __init__(self, *pargs,
+                 parent: Optional[Union[ttk.Frame, tk.Toplevel, tk.Tk]] = None,
+                 items: Iterable[str] = (),
+                 addfunc: Optional[Callable] = None,
+                 **kwargs):
+        assert items, "ERROR! No items specified when trying to create an EditableListPane!"
+        assert isinstance(items, Iterable), f"ERROR! values supplied as ITEMS for an EditableListPane must be supplied as an iterable of strings, but instead {items} (type {type(items)}) was specified!!"
+        for i in items:
+            assert isinstance(i, str), f"ERROR! Item {i} specified as an option for the EditableListPane is not a string!"
+
+        ttk.Frame.__init__(self, parent, *pargs, **kwargs)
+        self.addfunc = addfunc
+        self.make_widgets(items)
+
+    def make_widgets(self, items: Iterable[str]) -> None:
+        """Create the widgets composing the Pane.
+        """
+        self.listbox = WrappedListbox(self, options=items, selectmode='browse')
+        self.listbox.grid(row=0, column=0, rowspan=5, sticky=(tk.N + tk.W + tk.S + tk.E))
+        self.columnconfigure(0, weight=1)
+
+        self.sbar = ttk.Scrollbar(self, orient=tk.VERTICAL, command=self.listbox.yview)
+        self.listbox.configure(yscrollcommand=self.sbar.set)
+        self.sbar.grid(row=0, column=1, rowspan=5, sticky=(tk.N + tk.W + tk.S + tk.E))
+
+        # Which rows the buttons go in depends on whether there is an ADDFUNC associated with the pane. If so,
+        # we use four of the five rows, with the empty row between ADD and the other three buttons; if not,
+        # we use the center three rows, with the top and bottom empty.
+
+        self.upbut = ttk.Button(self, text="Move Up", command=self.do_move_up)
+        self.upbut.grid(row=0 if self.addfunc else 1, column=2, sticky=(tk.N + tk.W + tk.S + tk.E))
+
+        self.downbut = ttk.Button(self, text="Move Down", command=self.do_move_down)
+        self.downbut.grid(row=1 if self.addfunc else 2, column=2, sticky=(tk.N + tk.W + tk.S + tk.E))
+
+        self.delbut = ttk.Button(self, text="Delete", command=self.do_delete)
+        self.delbut.grid(row=2 if self.addfunc else 3, column=2, sticky=(tk.N + tk.W + tk.S + tk.E))
+
+        if self.addfunc:
+            self.addbut = ttk.Button(self, text="Add", command=self.do_add)
+            self.addbut.grid(row=4, column=2, sticky=(tk.N + tk.W + tk.S + tk.E))
+            self.rowconfigure(3, weight=1)
+
+        else:
+            self.rowconfigure(0, weight=1)
+            self.rowconfigure(4, weight=1)
+
+    def do_move_up(self) -> None:
+        """Move the currently selected item up one space.
+        """
+        cur = self.listbox.curselection()
+        if not cur:
+            return
+
+        assert len(cur) == 1, "ERROR! Somehow, more than one cell has become selected in the EditableListPane!"
+        cur = cur[0]
+
+        if cur == 0:        # First cell selected? Can't move it upwards, then.
+            return
+
+        self.listbox.select_clear(0, tk.END)
+        val = self.listbox.get(cur)
+        self.listbox.delete(cur)
+
+        cur -= 1
+        self.listbox.insert(cur, val)
+        self.listbox.selection_set(cur)
+        self.listbox.see(cur)
+
+    def do_move_down(self) -> None:
+        """Move the currently selected item down one space.
+        """
+        cur = self.listbox.curselection()
+        if not cur:
+            return
+
+        assert len(cur) == 1, "ERROR! Somehow, more than one cell has become selected in the EditableListPane!"
+        if cur[0] == len(cur):
+            return
+
+        cur = cur[0]
+        self.listbox.select_clear(0, tk.END)
+        val = self.listbox.get(cur)
+        self.listbox.delete(cur)
+
+        cur += 1
+        self.listbox.insert(cur, val)
+        self.listbox.selection_set(cur)
+        self.listbox.see(cur)
+
+    def do_delete(self) -> None:
+        """Delete the currently selected value from the list.
+        """
+        cur = self.listbox.curselection()
+        if not cur:
+            return
+
+        assert len(cur) == 1, "ERROR! Somehow, more than one cell has become selected in the EditableListPane!"
+        cur = cur[0]
+        self.listbox.delete(cur)
+
+        # Make what was previously the next cell the currently selected cell.
+        self.listbox.selection_set(cur)
+        self.listbox.see(cur)
+
+    def do_add(self) -> None:
+        """Add a new value to the list after the currently selected value. If no value
+        is currently selected, add to the end of the list.
+        """
+        if not self.addfunc:
+            return
+
+        newval = self.addfunc()
+        assert isinstance(newval, str)
+
+        cur = self.listbox.curselection()
+        if (not cur) or (len(cur) == 0):
+            cur = tk.END
+        else:
+            assert len(cur) == 1, "ERROR! Somehow, more than one cell has become selected in the EditableListPane!"
+            cur = cur[0]
+
+        self.listbox.insert(cur, newval)
+
+    def _getval(self) -> List[str]:
+        """Get the value of the widget. Annoyingly, Tkinter widgets don't all have a
+        unified name for the routine that gets the current value of the widget, and
+        though several use .get(), at least one control widget uses that name to mean
+        something else, and at least one doesn't have a .get() method at all.
+        """
+        return list(self.listbox.get(0, self.listbox.size()))
+
+
 def fill_selected_file_path_button_factory(text_field: Union[tk.Entry, ttk.Entry, WrappedEntry]) -> Callable:
     """Factory function that produces a function to be used by a "Choose File" button
     in a DataGetter pane. The returned function, when called, will pop up a file
@@ -1315,6 +1459,8 @@ class DataGetter(ttk.Frame):
         for row_num, (name, constraints) in enumerate(self.data_needed.items()):
             left_label = ttk.Label(grid, text=(name.strip() + ": " if name.strip() else name.strip()))
             left_label.grid(column=0, row=row_num, sticky=(tk.E + tk.N + tk.S))
+            if constraints['kind'] != EditableListPane:
+                assert 'addfunc' not in constraints, f"ERROR! An addfunc parameter was specified to the DataGetter constructor for the prompt '{name}', but this prompt is supposed to be of type {constraints['kind']}, not type EditableListPane!"
             if constraints['kind'] == 'text':
                 right_field = WrappedLabel(grid, text=constraints['initial'])
                 right_field.grid(column=1, row=row_num, sticky=tk.W, columnspan=2)
@@ -1332,11 +1478,10 @@ class DataGetter(ttk.Frame):
                 assert ('validator' not in constraints) or (constraints['validator'] is None), f"Item {name} requested from DataGetter is a ListBox, but was passed a VALIDATOR function, which is not allowed!"
                 assert isinstance(constraints['initial'], Iterable), f"Item {name} requested from DataGetter is supposed to be a Combobox, but specified Combobox options don't make sense"
                 assert len(constraints['initial']) >= 1, f"Item {name} is supposed to be a ListBox, but fewer than one option were provided to the constructor!"
-                # right_field = WrappedListbox(grid, options=constraints['initial'], height=min(5, len(constraints['initial'])), selectbackground='Black', selectforeground='White', activestyle='none', exportselection=False)
                 right_field = WrappedCombobox(grid, height=min(5, len(constraints['initial'])), exportselection=False)
                 right_field['values'] = constraints['initial']
                 right_field.state(['readonly'])
-                right_field.bind('<<ComboboxSelected>>', lambda *args: self.selection_clear())
+                right_field.bind('<<ComboboxSelected>>', lambda *args: right_field.selection_clear())
                 right_field.grid(column=1, row=row_num, sticky=(tk.W + tk.E), columnspan=2)
             elif constraints['kind'] in (float, int):
                 right_field = WrappedEntry(grid, width=16)
@@ -1372,15 +1517,21 @@ class DataGetter(ttk.Frame):
             elif constraints['kind'] == DataGetter:
                 raise NotImplementedError("Sub-panes that can be activated and deactivated are not yet implemented!")
                 # FIXME
+            elif constraints['kind'] == EditableListPane:
+                addfunc = constraints['addfunc'] if ('addfunc' in constraints) else None
+                right_field = EditableListPane(parent=grid, items=[str(i) for i in constraints['initial']],
+                                               addfunc=addfunc)
+                right_field.grid(column=1, row=row_num, sticky=(tk.W + tk.S + tk.E + tk.N), columnspan=2)
             else:
                 raise RuntimeError(f"make_widgets() was requested to get data of type {constraints['kind']} for field "
                                    f"{name}; no idea how to comply!")
             if ('initial' in constraints) and (constraints['initial']) and (not isinstance(constraints['initial'], str)):
-                try:
-                    _ = constraints['kind'](constraints['initial'])
-                except (ValueError,):
-                    raise RuntimeError(f'make_widgets() was requested to get data of type {constraints["kind"]} for '
-                                       f'label {name} but passed incompatible initial value {constraints["initial"]}!')
+                if isinstance(constraints['initial'], str):
+                    try:
+                        _ = constraints['kind'](constraints['initial'])
+                    except (ValueError,):
+                        raise RuntimeError(f'make_widgets() was requested to get data of type {constraints["kind"]} for '
+                                           f'label {name} but passed incompatible initial value {constraints["initial"]}!')
                 if (constraints['validator']) and (not constraints['validator'](constraints['initial'])):
                     raise RuntimeError(f"make_widgets() was passed default value {constraints['initial']} for label "
                                        f"{name}, but that value doesn't validate!")
@@ -1388,6 +1539,8 @@ class DataGetter(ttk.Frame):
                     right_field.underlying_variable.set(int(constraints['initial']))
                 elif constraints['kind'] == list:
                     right_field.current(0)
+                elif constraints['kind'] == EditableListPane:
+                    pass
                 else:
                     right_field.insert(0, str(constraints['initial']))
             constraints['widget'] = right_field                # keep a reference to the created widget
@@ -1406,19 +1559,21 @@ class DataGetter(ttk.Frame):
         """
         for name, constraints in self.data_needed.items():
             try:
-                if constraints['kind'] in (FileTaggerPane, ShellQuotedParametersPane):
+                if constraints['kind'] in (FileTaggerPane, ShellQuotedParametersPane, EditableListPane):
                     try:
                         _ = constraints['widget']._getval()
                     except (ValueError,) as errrr:
                         error_message_box(f'Cannot break the entered text "{constraints["widget"].params_field}" down into components.', None)
                         return False
-                elif constraints['kind'] == 'pathdir':
+                elif constraints['kind'] in ['pathdir',]:
                     _ = Path(constraints['widget']._getval())
                 elif constraints['kind'] not in (bool, list, 'text'):
                     _ = constraints['kind'](constraints['widget']._getval())
             except (ValueError,) as errrr:
                 error_message_box(f"Parameter {name} needs to be of type {constraints['kind'].__name__}!", errrr)
                 return False
+            except (BaseException,) as errrr:
+                error_message_box(f"Unable to complete task! The system said: {errrr}")
             if constraints['validator']:
                 if not constraints['validator'](constraints['widget']._getval()):
                     return False
@@ -1431,7 +1586,7 @@ class DataGetter(ttk.Frame):
         """
         ret = dict()
         for name, constraints in self.data_needed.items():
-            if constraints['kind'] in [list, 'text', FileTaggerPane, ProcessingParameterPane]:
+            if constraints['kind'] in [list, 'text', FileTaggerPane, ProcessingParameterPane, EditableListPane]:
                 data = constraints['widget']._getval()      # The list type has a special meaning: _getval() doesn't RETURN a list, it returns a string.
             elif constraints['kind'] == 'pathdir':
                 data = Path(constraints['widget']._getval())
@@ -1470,9 +1625,13 @@ def get_data_from_user(data_needed: Dict[str, dict],
     The data_needed dictionary:
         { 'label':
             { 'kind': type,         # currently allowed: float, int, str, bool, list, Path, FileTaggerPane,
-                                        # ProcessingParameterPane, and the strings "text" and "pathdir".
+                                        # ProcessingParameterPane, EditableListPane, and the strings "text" and
+                                        # "pathdir"
               'validator': func,    # described below; None is also a valid option.
               'initial': value,     # initial value for this label. Need not be specified.
+              'addfunc': func,      # only for 'editiablelist': a function that returns a new value to add to the
+                                        # tlist after the (last) currently selected item. Specifying None is equivalent
+                                        # to not supplying the parameter at all.
             },
           'another label':
             [another dictionary],
@@ -1519,6 +1678,14 @@ def get_data_from_user(data_needed: Dict[str, dict],
     case, the 'initial' value must be a dictionary that is a valid constructor
     dictionary for the DataGetter class. That is, it must be structured in the way
     described by this long docstring.   #FIXME! This is not yet implemented.
+
+    If 'kind' is the EditableListPane class, then a multi-selection pane will be
+    created, presenting the options given in the 'initial' parameter. These
+    (stringified) options will be presented, in order, in a ListBox widget, next to
+    a set of buttons allowing individual items to be moved up and down, or deleted.
+    Optionally, an 'addfunc' parameter may be specified; if given, it must be a
+    function that returns a new string to be added after the (last) currently
+    selected item.
 
     If the VALIDATOR key is specified, that function will be called to validate the
     user's selection when the user presses OK and passed the value entered by the

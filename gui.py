@@ -33,10 +33,8 @@ import tkinter as tk
 from tkinter import ttk
 import tkinter.filedialog as filedialog
 import tkinter.simpledialog as simpledialog
-from tkinter import messagebox as tk_msgbox
 from tkinter.dialog import Dialog
 
-import vds.ffmpeg_utils as fu
 import vds.gui_utils as gu
 import vds.metadata_handling as mh
 
@@ -2992,36 +2990,19 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
 
     @gu.only_if_DB_loaded
     @gu.trap_and_report_errors
-    def do_add_ignore_directory(self) -> None:
-        """Add a directory to the "directories to ignore" list for this database.
-        """
-        dir = filedialog.askdirectory(title="Directory to ignore", parent=self)
-        if not dir:
-            self.set_window_status_to_canceled(immediate=True)
-            return
-        dir = Path(dir)
-        if not (dir.exists() and dir.is_dir()):
-            return
-        dir = utils.relative_to(self.displayed_database.file_location.resolve(), dir.resolve())
-        if dir not in self.displayed_database.settings['skipped_dirs']:
-            self.displayed_database.settings['skipped_dirs'].append(dir)
-        self.displayed_database.prune_missing_files()
-        self.displayed_database.write_data()
-        self.set_window_status(f"Added {dir} to list of directories to ignore.", False, True)
-        self.status_bar.queue_default_text()
-
-    @gu.only_if_DB_loaded
-    @gu.trap_and_report_errors
     def do_edit_ignore_directories(self) -> None:
         """View the list of "directories to ignore" for this database.
         """
-        if not self.displayed_database.settings['skipped_dirs']:
-            assert False, "There are no directories currently in the ignore list!"
-        directories = {str(Path(p).resolve()): {'kind': bool, 'validator': None, 'initial': True} for p in sorted(self.displayed_database.settings['skipped_dirs'])}
-        validated_dirs = gu.get_data_from_user(directories, 'View/Edit Ignore Directories')
-        if validated_dirs:
-            self.displayed_database.settings['skipped_dirs'] = [key for key in validated_dirs if validated_dirs[key]]
-        self.displayed_database.write_data()
+        data = gu.get_data_from_user(data_needed={'Directories':
+                                                      {'kind': gu.EditableListPane,
+                                                       'validator': None,
+                                                       'initial': list(self.displayed_database.settings['skipped_dirs']),
+                                                       'addfunc': filedialog.askdirectory}
+                                                  },
+                                     window_title="Add/Remove Ignore Directories")
+        if data:
+            self.displayed_database.settings['skipped_dirs'] = data['Directories']
+            self.displayed_database.write_data()
 
     @gu.only_if_DB_loaded
     @gu.trap_and_report_errors
@@ -3256,8 +3237,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         tracked_dirs_menu = tk.Menu(file_menu, tearoff=pref('allow-tearoffs'))
         tracked_dirs_menu.add_command(label="Track new directory, adding files ...", command=self.do_scan_new_directory)
         tracked_dirs_menu.add_separator()
-        tracked_dirs_menu.add_command(label="Add new ignore directory ...", command=self.do_add_ignore_directory)
-        tracked_dirs_menu.add_command(label="View/remove ignore directories ...", command=self.do_edit_ignore_directories)
+        tracked_dirs_menu.add_command(label="Add/remove ignore directories ...", command=self.do_edit_ignore_directories)
         file_menu.add_cascade(label="Track/ignore directories ...", menu=tracked_dirs_menu)
         file_menu.add_separator()
 
