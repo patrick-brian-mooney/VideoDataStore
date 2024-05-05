@@ -1732,6 +1732,8 @@ def get_data_from_user(data_needed: Dict[str, dict],
     button_frame.grid(row=1, column=0, sticky=(tk.S + tk.E))
     data_form_window.data_input_frame = DataGetter(parent=data_form_window, data_needed=data_needed)
     data_form_window.data_input_frame.grid(row=0, column=0, sticky=(tk.S + tk.E + tk.W + tk.N), ipadx=15, ipady=10)
+    data_form_window.columnconfigure(0, weight=1)
+    data_form_window.rowconfigure(0, weight=1)
     data_form_window.bind('<Escape>', lambda e: handle_cancel())
     data_form_window.bind('<Return>', lambda e: handle_OK())
     data_form_window.lift()

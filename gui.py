@@ -3032,19 +3032,6 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
 
     @gu.only_if_DB_loaded
     @gu.trap_and_report_errors
-    def do_add_strip_phrase(self) -> None:
-        """Add a strip phrase to the database. A "strip phrase" is a phrase to strip from
-        the beginning and end of file names as files are moved from the holding
-        directory into the database.
-        """
-        which_str = simpledialog.askstring(title="Phrase to strip", prompt="Exact phrase to (case-insensitively) strip from the beginning and end of file names?")
-        if which_str:
-            self.displayed_database.add_strip_phrase(which_str)
-        else:
-            self.set_window_status_to_canceled(True)
-
-    @gu.only_if_DB_loaded
-    @gu.trap_and_report_errors
     def do_import_strip_phrases_from_file(self) -> None:
         """Import a list of strip phrases from a text file. The text file must be a list of
         phrases to add to the "strip phrases" list for the database, one per line.
@@ -3068,16 +3055,19 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
     @gu.only_if_DB_loaded
     @gu.trap_and_report_errors
     def do_edit_strip_phrases(self) -> None:
-        """View (and, optionally, remove) the strip phrases that are associated with the
+        """Add, view (and, optionally, remove) the strip phrases that are associated with the
         current database.
         """
-        if not self.displayed_database.settings['strip phrases']:
-            assert False, "There are no strip phrases currently associated with the database"
-        strip_phrases = {phrase.strip(): {'kind': bool, 'validator': None, 'initial': True} for phrase in sorted(self.displayed_database.settings['strip phrases'], key=str.casefold)}
-        validated_phrases = gu.get_data_from_user(strip_phrases, 'View/Edit Strip Phrases')
-        if validated_phrases:
-            self.displayed_database.settings['strip phrases'] = [key for key in validated_phrases if validated_phrases[key]]
-        self.displayed_database.write_data()
+        data = gu.get_data_from_user(data_needed={'Phrases':
+                                                      {'kind': gu.EditableListPane,
+                                                       'validator': None,
+                                                       'initial': list(self.displayed_database.settings['strip phrases']),
+                                                       'addfunc': lambda: simpledialog.askstring(title="Enter new phrase")}
+                                                  },
+                                     window_title="Add/Remove Phrases to Strip")
+        if data:
+            self.displayed_database.settings['strip phrases'] = sorted(data['Phrases to strip'])
+            self.displayed_database.write_data()
 
     @gu.only_if_DB_loaded
     @gu.trap_and_report_errors
@@ -3237,7 +3227,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         tracked_dirs_menu = tk.Menu(file_menu, tearoff=pref('allow-tearoffs'))
         tracked_dirs_menu.add_command(label="Track new directory, adding files ...", command=self.do_scan_new_directory)
         tracked_dirs_menu.add_separator()
-        tracked_dirs_menu.add_command(label="Add/remove ignore directories ...", command=self.do_edit_ignore_directories)
+        tracked_dirs_menu.add_command(label="Add/remove directories to ignore ...", command=self.do_edit_ignore_directories)
         file_menu.add_cascade(label="Track/ignore directories ...", menu=tracked_dirs_menu)
         file_menu.add_separator()
 
@@ -3245,9 +3235,8 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         holding_directory_menu.add_command(label="Specify holding directory ...", command=self.do_specify_holding_directory)
         holding_directory_menu.add_command(label="Forget holding directory ...", command=self.do_forget_holding_directory)
         holding_directory_menu.add_separator()
-        holding_directory_menu.add_command(label="Add phrase to strip from beginning/end of imported files ...", command=self.do_add_strip_phrase)
+        holding_directory_menu.add_command(label="Add/remove phrases to strip from imported files ...", command=self.do_edit_strip_phrases)
         holding_directory_menu.add_command(label="Import phrases to strip from text file ...", command=self.do_import_strip_phrases_from_file)
-        holding_directory_menu.add_command(label="View/remove phrases to strip from imported files ...", command=self.do_edit_strip_phrases)
         holding_directory_menu.add_separator()
         holding_directory_menu.add_command(label="Move files from holding directory to ...", command=self.do_move_files_from_holding_directory)
         file_menu.add_cascade(label="Import from holding directory ...", menu=holding_directory_menu)
