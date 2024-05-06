@@ -195,11 +195,26 @@ def jsonify(what: Any, *,
 
 def clean_name(suggested_name: Path,
                fixes_to_strip: Optional[List[str]] = None,
-               auto_rename: bool = True) -> Path:
-    """Given SUGGESTED NAME, returns a unique Path to a file in the same directory
-    specified, but that does not exist and whose name is based on SUGGESTED_NAME.
-    If SUGGESTED_NAME does not exist, appends (1), (2), (3) ... to SUGGESTED NAME
-    until it finds a unique name. Keeps the same prefix as SUGGESTED_NAME.
+               auto_rename: bool = True,
+               new_suffix: Optional[str] = None) -> Path:
+    """Cleans up SUGGESTED_NAME so that it meets the criteria specified in the
+    parameters passed in.
+
+    If AUTO_RENAME is True, then the returned name will be a unique Path to a file
+    in the same directory specified, but that does not exist and whose name uses
+    SUGGESTED_NAME as a base. If SUGGESTED_NAME already exists in the specified
+    location, sequentially tries appending (1), (2), (3) ... to SUGGESTED NAME,
+    until it finds a unique name, keeping the same filename suffix (extension) as
+    SUGGESTED_NAME.
+
+    If AUTO_RENAME is False, then the returned name is not necessarily unique in its
+    directory..
+
+    If NEW_SUFFIX is not None, then the new filename returned has the specified new
+    suffix instead of the old file's suffix, and the uniqueness calculation is
+    performed for the file taking that new suffix into account rather than the old
+    filename's suffix. (This is handy during a batch processing run, when videos
+    being processed may wind up in a new format with a new filename extension.)
 
     If FIXES_TO_STRIP is not None, then, before a unique name is found,
     SUGGESTED_NAME is modified by repeatedly (and case-insensitively) stripping each
@@ -207,12 +222,18 @@ def clean_name(suggested_name: Path,
     Whitespace is also removed from the beginnings and ends of files, and so are any
     strings in STRIPPABLE_SEPARATORS, a constant defined elsewhere.
 
+    If FIXES_TO_STRIP *is* None, no stripping of being/end phrases is done at all,
+    not even whitespace of the contents of the STRIPPABLE_SEPARATORS constant.
+
     #FIXME! To avoid silently overwriting existing files, we need to modify this,
     and all code that calls it, to allow specifying the desired extension the file
     is ultimately going to wind up with and use that when checking for preexistence.
     """
-    assert auto_rename is True, "ERROR! Passing False for AUTO_RENAME to utils.clean_name is not yet supported!"
     new_name, suffix = suggested_name.stem, suggested_name.suffix
+    if new_suffix:
+        assert new_suffix.startswith('.')
+        suffix = new_suffix
+
     if fixes_to_strip:
         changed = True  # Go through the strips-comparison loop at least once
         while changed:
@@ -224,11 +245,15 @@ def clean_name(suggested_name: Path,
                 if new_name.lower().endswith(strip.lower()):
                     new_name = new_name[:len(new_name) - len(strip)].strip().strip(pref('strippable_separators')).strip()
                     changed = True
-    count = 0
-    while suggested_name.with_name(new_name + suffix).exists():  # Vulnerable to race conditions, but what else can we do?
-        new_name = "%s%s" % (new_name, " (%s)" % count if count else "")
-        count += 1
-    return suggested_name.with_name(new_name).with_suffix(suffix)
+
+    if auto_rename:
+        count = 0
+        base_name = new_name
+        while suggested_name.with_name(new_name + suffix).exists():  # Vulnerable to race conditions, but what else can we do?
+            new_name = f"{base_name} {count if count else ''}".strip()
+            count += 1
+
+    return suggested_name.with_name(new_name + suffix)
 
 
 def kush_gauge(width, height) -> int:

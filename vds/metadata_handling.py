@@ -378,7 +378,8 @@ def process_video(which_db: 'MetadataStore',
     old_size = os.path.getsize(which_file)
     success = False
     try:
-        outfile = utils.clean_name(which_file.parent / (which_file.stem + '-processed' + which_file.suffix))
+        outfile = utils.clean_name(which_file.parent / (which_file.stem + '-processed' + which_file.suffix),
+                                   new_suffix=pref('proc_file_ext'))
         if (outfile.suffix.lower() != pref('proc_file_ext')):
             outfile = outfile.with_suffix(pref('proc_file_ext'))
         if pref('nice_loc') and pref('nice_value'):
@@ -665,9 +666,9 @@ def move_files_from_holding_dir(files_to_move: Iterable[Path],
                                 auto_rename: bool = False,
                                 parent_window: 'MainWindow' = None,
                                 max_files_moved: Optional[int] = None,
-                                sort_func: Callable = lambda x: str(x),
+                                sort_func: Callable = lambda x: str(x).strip().casefold(),
                                 ) -> List[Path]:
-    """A high-level interface to 'move files from holding directory and into the
+    """A high-level interface to the 'move files from holding directory and into the
     database' functionality.
 
     FILES_TO_MOVE is an Iterable of Paths for files to be moved into the database.
@@ -685,10 +686,13 @@ def move_files_from_holding_dir(files_to_move: Iterable[Path],
     end of the generated names, provided that the RENAMING_PROC supports that
     operation.
 
-    AUTO_RENAME must currently be set to True. This may change in the future..
+    AUTO_RENAME is a parameter passed to RENAMING_PROC that tells that function
+    whether to generate a unique filename or allow an file to overwrite an existing
+    file.
 
     PARENT_WINDOW should be specified if this function is called from a GUI, and
-    should be the top-level window for the application.
+    should be the top-level window for the application. Some RENAMING_PROCs that are
+    intended for GUI use only test to ensure it is not None.
 
     If MAX_FILES_MOVED is specified, the function will stop moving files after that
     number of files are successfully moved and added to the database, even if there

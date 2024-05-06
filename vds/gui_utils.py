@@ -25,7 +25,7 @@ import weakref
 import webbrowser
 
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Type, Union
+from typing import Any, Callable, Dict, Iterable, List, Literal, Optional, Tuple, Type, Union
 
 import tkinter as tk
 from tkinter import ttk
@@ -284,6 +284,30 @@ def confirm_each_file_renaming_proc(dir_to_move_files_to: Path,
         else:
             raise mh.StopHandlingThisFile
     return Path(new_file)
+
+
+def confirm_before_overwriting_renaming_proc(dir_to_move_files_to: Path,
+                                             current_file: Path,
+                                             strip_phrases: Iterable[str],
+                                             auto_rename: bool,
+                                             parent_window: 'MainWindow') -> Path:
+    """A renaming procedure to pass to mh.move__files_from_holding_dir that approves
+    filenames without manual intervention unless they clash with an existing filename,
+    in which case it uses the GUI to get the user to validate the name chosen by the
+    cleaning algorithm.
+    """
+    new_file_path = utils.clean_name(suggested_name=dir_to_move_files_to / current_file.name,
+                                     fixes_to_strip=strip_phrases,
+                                     auto_rename=False)
+
+    if not new_file_path.exists():
+        return new_file_path
+    else:
+        return confirm_each_file_renaming_proc(dir_to_move_files_to=dir_to_move_files_to,
+                                               current_file=current_file,
+                                               strip_phrases=strip_phrases,
+                                               auto_rename=auto_rename,
+                                               parent_window=parent_window)
 
 
 @trap_and_report_errors
@@ -751,9 +775,30 @@ class BasicWindowMessagingMixIn(abc.ABC):
 
 
 # Wrapper classes to make Tkinter controls have a consistent interface so they can be called abstractly.
-class WrappedCheckbutton(ttk.Checkbutton):
+class AbstractUnifiedWidget(metaclass=abc.ABCMeta):
+    @abc.abstractmethod
+    def _getval(self) -> Any:
+        """Routine to get the current value of the widget. Must be implemented by all
+        descendant classes.
+        """
+
+    def activate(self) -> None:
+        """Enable the widget. For most widgets, this simple implementation will suffice,
+        but some compound widgets have more complex needs.
+        """
+        self.state(['!disabled'])
+
+    def deactivate(self) -> None:
+        """Enable the widget. For most widgets, this simple implementation will suffice,
+        but some compound widgets have more complex needs.
+        """
+        self.state(['disabled'])
+
+
+class WrappedCheckbutton(ttk.Checkbutton, AbstractUnifiedWidget):
     """Wrapper for the TK Checkbutton class that automatically creates the necessary
-    Tkinter variable to track its state and provides a .get() method to get that state.
+    Tkinter variable to track its state and provides a _getval() method to get its
+    state. It also provides a _setval() method to set its state.
     """
     def __init__(self, *pargs, **kwargs):
         assert 'variable' not in kwargs, "The WrappedCheckbutton constructor cannot take a VARIABLE parameter! Use a standard Tkinter Checkbutton if you want to do that."
@@ -776,11 +821,9 @@ class WrappedCheckbutton(ttk.Checkbutton):
         self.underlying_variable.set(int(value))
 
 
-class WrappedListbox(tk.Listbox):
+class WrappedListbox(tk.Listbox, AbstractUnifiedWidget):
     """Just a wrapper for a Listbox that presents a consistent interface for use with
     a DataGetter frame.
-
-    As of 26 Apr 2024, no longer in use, but it may be again in the future.
     """
     def __init__(self, *pargs,
                  options: Iterable[Any],
@@ -799,7 +842,7 @@ class WrappedListbox(tk.Listbox):
         return self.get(self.curselection())
 
 
-class WrappedEntry(ttk.Entry):
+class WrappedEntry(ttk.Entry, AbstractUnifiedWidget):
     """Just a wrapper for an Entry field that presents a consistent interface for use
     with a DataGetter frame.
     """
@@ -819,7 +862,7 @@ class WrappedEntry(ttk.Entry):
         self.insert(0, str(text))
 
 
-class WrappedText(tk.Text):
+class WrappedText(tk.Text, AbstractUnifiedWidget):
     """Just a wrapper for a Text field that presents a consistent interface for use
     with dialog boxes.
     """
@@ -842,7 +885,7 @@ class WrappedText(tk.Text):
         self.insert(0, str(text))
 
 
-class WrappedLabel(ttk.Label):
+class WrappedLabel(ttk.Label, AbstractUnifiedWidget):
     """Just a wrapper for a Label widget that presents a consistent interface for use
     with a DataGetter frame.
     """
@@ -861,7 +904,7 @@ class WrappedLabel(ttk.Label):
         self.config(text=text if isinstance(text, str) else str(text))
 
 
-class WrappedCombobox(ttk.Combobox):
+class WrappedCombobox(ttk.Combobox, AbstractUnifiedWidget):
     """Just a wrapper for a Combobox widget that consists a consistent interface for use
     with dialog boxes.
     """
@@ -1204,13 +1247,14 @@ class ShellQuotedParametersPane(ttk.Frame):
         """Sets up the frame.
         """
         if not suppress_label:
-            ttk.Label(self, text=self.label_text).grid(row=0, column=0, sticky=tk.E)
+            self.label = ttk.Label(self, text=self.label_text)
+            self.label.grid(row=0, column=0, sticky=tk.E)
         self.params_field = WrappedEntry(self, width=80)
         self.params_field.grid(row=0, column=1, sticky=(tk.W + tk.E))
         if not suppress_note:
-            the_note = ttk.Label(self, text=self.note_text)
-            the_note.config(font=pref('small-label-font'))
-            the_note.grid(row=1, column=1, sticky=tk.W)
+            self.the_note = ttk.Label(self, text=self.note_text)
+            self.the_note.config(font=pref('small-label-font'))
+            self.the_note.grid(row=1, column=1, sticky=tk.W)
         self.columnconfigure(1, weight=1)
 
     def _extract_quoted_params(self) -> List[str]:
@@ -1230,8 +1274,22 @@ class ShellQuotedParametersPane(ttk.Frame):
             # space at end so thoughtless typing doesn't mutate last item unintentionally
             self.params_field.insert(0, shlex.join(params).strip() + " ")
 
+    def activate(self) -> None:
+        """Activate all the sub-widgets if this compound "widget" is activated.
+        """
+        self.label.state(['!disabled'])
+        self.params_field.activate()
+        self.the_note.state(['!disabled'])
 
-class FileTaggerPane(ShellQuotedParametersPane):
+    def deactivate(self) -> None:
+        """Deactivate all the sub-widgets if this compound "widget" is deactivated.
+        """
+        self.label.state(['disabled'])
+        self.params_field.deactivate()
+        self.the_note.state(['disabled'])
+
+
+class FileTaggerPane(ShellQuotedParametersPane, AbstractUnifiedWidget):
     """A frame containing widgets asking for tags to be applied to one or more files.
     Note that this is not itself a dialog box -- it does not contain OK/Cancel buttons
     or have a title bar -- but rather a pane that goes in a window.
@@ -1251,7 +1309,7 @@ class FileTaggerPane(ShellQuotedParametersPane):
         self._set_params(tags)
 
 
-class EditableListPane(ttk.Frame):
+class EditableListPane(ttk.Frame, AbstractUnifiedWidget):
     """A pane displaying a list of options that can be reordered, removed, and,
     optionally, added to.
     """
@@ -1423,7 +1481,7 @@ def fill_selected_directory_path_button_factory(text_field: Union[tk.Entry, ttk.
     return wrapped
 
 
-class DataGetter(ttk.Frame):
+class DataGetter(ttk.Frame, AbstractUnifiedWidget):
     """A Frame full of widgets that make up a dialog box for getting information from
     the user. Needs to be put into a dialog window, of course; get_data_from_user(),
     below, does that and handles the resulting user actions.
@@ -1440,7 +1498,7 @@ class DataGetter(ttk.Frame):
         self.data_needed = data_needed
         self.make_widgets()
 
-    def make_widgets(self):
+    def make_widgets(self) -> None:
         """Iterates over the (key, data) pairs in self.data_needed and constructs a form
         requesting that information. If there are at least as many options as in
         pref('options-for-scrollbar'), a vertical scroll bar is created so that the
@@ -1515,8 +1573,8 @@ class DataGetter(ttk.Frame):
                     right_field.params_field.focus_set()
                     focus_given = True
             elif constraints['kind'] == DataGetter:
-                raise NotImplementedError("Sub-panes that can be activated and deactivated are not yet implemented!")
-                # FIXME
+                right_field = SwitchableDataGetter(parent=self, data_needed=constraints['initial'])
+                right_field.grid(column=1, row=row_num, sticky=(tk.W + tk.E), columnspan=2)
             elif constraints['kind'] == EditableListPane:
                 addfunc = constraints['addfunc'] if ('addfunc' in constraints) else None
                 right_field = EditableListPane(parent=grid, items=[str(i) for i in constraints['initial']],
@@ -1594,6 +1652,87 @@ class DataGetter(ttk.Frame):
                 data = constraints['kind'](constraints['widget']._getval())
             ret[name] = data
         return ret
+
+    def _getval(self) -> Dict[str, Any]:
+        """Alias this to extract_data() to maintain compatibility with the
+        AbstractUnifiedWidget class's expected interface.
+        """
+        return self.extract_data()
+
+    def activate(self) -> None:
+        """Enable all the widgets in this pane. Useful if this is a sub-pane of another
+        DataGetter pane, and that pane's main controlling checkbox has just been turned
+        back on: all the widgets, which were previously disabled, need to be enabled
+        again.
+
+        The exception to this rule, of course, is that if this pane itself has
+        sub-panes, they themselves are only activated if their controlling checkbox is
+        checked.
+        """
+        for i in self.data_needed.values():
+            i['widget'].activate()
+
+    def deactivate(self) -> None:
+        """Disable all widgets in this pane. Useful if this is a sub-pane of another
+        DataGetter pane, and that pane's main controlling checkbox has just been turned
+        off: all the widgets need to be set to "disabled" status.
+        """
+        for i in self.data_needed.values():
+            i['widget'].deactivate()
+
+
+class SwitchableDataGetter(ttk.Frame, AbstractUnifiedWidget):
+    """A DataGetter subclass that is "switchable" in the sense that it can be enabled
+    or disabled using a checkbox that turns the whole DataGetter pane off and on.
+    This allows us to have one DataGetter inside another DataGetter that is only
+    enabled if a checkbox is checked: that is, it allows for an option to be turned
+    on that enables sub-options to be entered if the primary option is enabled. This
+    makes it possible to set up DataGetters with "do X, yes or no? If yes, how?"
+    sequences.
+
+    The switchable state starts off with the button checked if ENABLED is True, or
+    disabled if ENABLED is false. DATA_NEEDED is the dictionary specifying the data
+    to be requested from the user, in the same format as a regular DataGetter frame
+    requires.
+    """
+    def __init__(self, parent: Union[ttk.Frame, tk.Toplevel, tk.Tk],
+                 data_needed: Dict[str, Any],
+                 *pargs,
+                 enabled: bool = True,
+                 **kwargs):
+        ttk.Frame.__init__(master=parent, *pargs, **kwargs)
+        self.checkbox = WrappedCheckbutton(self)
+        self.checkbox._setval(enabled)
+        self.checkbox.grid(row=0, column=0)
+        self.embedded_pane = DataGetter(parent=self, data_needed=data_needed)
+        self.embedded_pane.grid(row=1, column=0)
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(1, weight=1)
+
+    def toggle_activation(self) -> None:
+        """Callback for the checkbox embedded in the widget: when the box is checked
+        or unchecked, activates or deactivates the embedded DataGetter pane.
+        """
+        if self._getval():
+            self.activate()
+        else:
+            self.deactivate()
+
+    def _getval(self) -> Union[Literal[False], Dict[str, Any]]:
+        if self.checkbox._getval():
+            return self.embedded_pane._getval()
+        else:
+            return False
+
+    def activate(self) -> None:
+        """Pass the activation request onto the embedded DataGetter pane.
+        """
+        self.embedded_pane.activate()
+
+    def deactivate(self) -> None:
+        """Pass the deactivation request onto the embedded DataGetter pane.
+        """
+        self.embedded_pane.deactivate()
 
 
 def get_data_from_user(data_needed: Dict[str, dict],
@@ -1829,7 +1968,7 @@ def do_tag_files(which_files: Iterable[Path],
     return data['Tags to add']
 
 
-class ProcessingParameterPane(ShellQuotedParametersPane):
+class ProcessingParameterPane(ShellQuotedParametersPane, AbstractUnifiedWidget):
     label_text = "Parameters: "
     note_text = "Enter parameters exactly as they will be passed to ffmpeg. Use quotes around parameters containing spaces or special characters."
 

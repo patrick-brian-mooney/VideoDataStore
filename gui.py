@@ -3086,7 +3086,8 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
                 'Directory to move files to': {'kind': 'pathdir', 'validator': gu.directory_exists_validator},
                 'Auto-generate new filename': {'kind': bool, 'validator': None, 'initial': True},
                 'Remove strip phrases from file names': {'kind': bool, 'validator': None, 'initial': True},
-                'Manually approve each file name during move': {'kind': bool, 'validator': None, 'initial': True},
+                'Manually approve file names during move': {'kind': list, 'validator': None,
+                                                            'initial': ['All', 'None', 'Conflicts only']},
                 'Include video files': {'kind': bool, 'validator': None, 'initial': self.displayed_database.settings['include video']},
                 'Include audio files': {'kind': bool, 'validator': None, 'initial': self.displayed_database.settings['include audio']},
                 'Include other files': {'kind': bool, 'validator': None, 'initial': self.displayed_database.settings['include others']},
@@ -3099,7 +3100,8 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         tracking_settings_modified = False
         for dialog_key, settings_key, textual_desc in (('Include video files', 'include video', 'video'),
                                                        ('Include audio files', 'include audio', 'audio'),
-                                                       ('Include other files', 'include others', 'non-audio, non-video files')):
+                                                       ('Include other files', 'include others',
+                                                        'non-audio, non-video files')):
             if data[dialog_key] and not self.displayed_database.settings[settings_key]:
                 if gu.ask_yes_or_no(f"You checked '{dialog_key}', but this database is not currently tracking {textual_desc} files. Do you want to start tracking {textual_desc} files? (Answering 'no' will skip this time, too.)", title="Track New Files?", parent=self):
                     tracking_settings_modified, self.displayed_database.settings[settings_key] = True, True
@@ -3122,7 +3124,14 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
             self.set_window_status('No files to move!', True, True)
 
         phrases = self.displayed_database.settings['strip phrases'] if data['Remove strip phrases from file names'] else None
-        proc = gu.confirm_each_file_renaming_proc if data['Manually approve each file name during move'] else None
+        if data['Manually approve file names during move'] == 'All':
+            proc = gu.confirm_each_file_renaming_proc
+        elif data['Manually approve file names during move'] == 'Conflicts only':
+            proc = gu.confirm_before_overwriting_renaming_proc
+        elif data['Manually approve file names during move'] == 'None':
+            proc = None
+        else:
+            raise RuntimeError("Somehow got an invalid value for the 'Manually approve file names during move' option!")
         moved_files = mh.move_files_from_holding_dir(files_to_move=files_to_move,
                                                      dir_to_move_files_to=dir_to_move_files_to,
                                                      which_database=self.displayed_database,
