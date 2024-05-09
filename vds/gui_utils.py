@@ -29,8 +29,9 @@ from typing import Any, Callable, Dict, Iterable, List, Literal, Optional, Tuple
 
 import tkinter as tk
 from tkinter import ttk
-from tkinter import messagebox as tk_msgbox
 from tkinter import filedialog as filedialog
+from tkinter import messagebox as tk_msgbox
+import tkinter.simpledialog as simpledialog
 from tkinter.scrolledtext import ScrolledText
 
 from PIL import ImageTk, Image                  # https://python-pillow.org/
@@ -116,7 +117,7 @@ def status_bar_announce_bracket(message: str) -> Callable:
     return returner
 
 
-# small and medium utility functions next
+# small and medium utility functions next: first, dialog boxes
 def error_message_box(explanatory_text: str, system_error: Optional[Exception] = None) -> None:
     """Show an error message box, reporting the system error as well.
     #FIXME: ugly dialog box.
@@ -227,13 +228,22 @@ def do_about_box() -> None:
     box.wait_window()
 
 
+# small and medium utilities: non-dialog box code
 def open_program_website() -> None:
     """Open the program's website in the user's default web browser.
     """
     webbrowser.open(utils.website_URL)
 
 
-def right_click_bind(w: tk.Widget, callback: Callable) -> None:
+def running_under_aqua(w: Type[tk.Widget]) -> bool:
+    """Determines whether we are running under Aqua, the macOS window manager. Note that
+    this is not quite the same thing as determining whether we're running under
+    macOS, which can theoretically use other window managers, including X11.
+    """
+    return (w.tk.call('tk', 'windowingsystem') == 'aqua')
+
+
+def right_click_bind(w: Type[tk.Widget], callback: Callable) -> None:
     """Bind an appropriate callback to the 'right-click' event on a widget, taking into
     account that macOS has special needs here: local convention there is to use
     button 2, not 3, and to also bind the menu popup to Ctrl-click, for people with
@@ -246,10 +256,10 @@ def right_click_bind(w: tk.Widget, callback: Callable) -> None:
         """
         if pref('right-click-mode') == 2:     # prefs specify macOS-type behavior, explicitly
             return True
-        elif pref('right-click-mode') == 1:  # prefs specify Windows/X11-type bevhior, explicitly.
+        elif pref('right-click-mode') == 1:  # prefs specify Windows/X11-type behavior, explicitly.
             return False
         else:                                       # auto-detect
-            return (w.tk.call('tk', 'windowingsystem') == 'aqua')
+            return running_under_aqua(w)
 
     if honor_macOS_customs():
         w.bind('<2>', callback)
@@ -320,7 +330,7 @@ def view_media(which_files: List[Union[str, Path]]) -> None:
     """
     for p in which_files:
         assert isinstance(p, (str, Path))
-    files = [str(p) for p in which_files]
+    files = [(str(p) if not isinstance(p, str) else p) for p in which_files]
     subprocess.Popen([pref('media-viewer')] + files)
 
 
@@ -562,6 +572,8 @@ def generic_add_ffmpeg_parameters(which_database: 'MetadataStore',
                                   which_file: Path) -> None:
     """Prompt the user to free-enter parameters to be passed to ffmpeg on the next
     processing run. Does no validation.
+
+    #FIXME! (maybe?) overwrites existing parameters!
     """
     already_sched_params = which_database[which_file]['next_processing'] if ('next_processing' in which_database[which_file]) else list()
     data = get_data_from_user(data_needed={
@@ -656,7 +668,7 @@ def delete_tag(database: 'MetadataStore',
         main_window.set_window_status('Nothing to do!', True, True)
 
 
-# Mix-in class for application windows that allows them to respond to events, such as file-renaming, in other windows.
+# Mix-in class for application windows that allows them to respond to events, such as file renaming, in other windows.
 class BasicWindowMessagingMixIn(abc.ABC):
     """Mix this class in to declare that an application window supports messaging about
     events that occur in other windows. This class provides default methods that do
@@ -673,14 +685,14 @@ class BasicWindowMessagingMixIn(abc.ABC):
         cls.dispatch('EVENT_filename_changed', old_name='version 3.txt', new_name='version 4.txt'),
 
     where `cls` is BasicWindowMessagingMixIn or any subclass, or an instance of any of
-    those, and the message is "the file 'version 3.txt" has been renamed to
-    "version 4.txt". will be sent to all instances of any subclass of
+    those, and the message "the file 'version 3.txt" has been renamed to
+    "version 4.txt" will be sent to all instances of any subclass of
     BWMessagingMixIn.
 
     Note that the main framework currently only issues these notifications for
     events related to ITEMS TRACKED IN THE CURRENT DATABASE, and does not make any
     attempt to issue notifications for every single time it touches a disk.
-    Nevertheless, some subclasses of of BWMMixIn do respond to events for files
+    Nevertheless, some subclasses of BWMMixIn do respond to events for files
     relevant to them even when those files are not items in the database, if any
     cooperative code wants to issue such notifications.
     """
@@ -1126,15 +1138,26 @@ class StatusBarRedirector:
         return on_call
 
 
-# General-purpose dialog for requesting user input, and utility functions, including a friendly interface that creates,
-# handles, and destroys a data-requesting dialog and returns the requested data, and also including some validator
-# functions.
+# Utility functions for get_data_from_user(), below, for validation, user-input massaging, and small-scale data entry.
 def sample_validator_func(value: Any) -> bool:
     """Accepts any VALUE passed to it. By the time this has been called, VALUE will
     already be known to be of the appropriate type. Returns True if the value is
     acceptable, or False if it is not.
     """
     return True
+
+
+def is_valid_extension(value: Any) -> bool:
+    """Return True if VALUE is a string that specifies a valid file extenion, or False
+    otherwise.
+    """
+    try:
+        assert isinstance(value, str)
+        assert value.strip().startswith('.')
+        assert len(value.strip()) > 1
+    except (AssertionError,):
+        error_message_box(f"A file extension needs to start with a dot and contain at least one more character!", None)
+        return False
 
 
 def acceptable_audio_bitrate_validator_func(value: Any) -> bool:
@@ -1172,6 +1195,18 @@ def positive_integer_validator_func(value: Any) -> bool:
         return False
 
 
+def nonnegative_integer_validator_func(value: Any) -> bool:
+    """Like the above, but allows zero, as well.
+    """
+    try:
+        assert int(value) >= 0
+        assert abs(float(value) - int(value)) < 0.00000001
+        return True
+    except (ValueError, AssertionError) as errrr:
+        error_message_box(f"The value {value} must be a non-negative integer.", errrr)
+        return False
+
+
 def positive_number_validator_func(value: Any) -> bool:
     """Determines whether VALUE is a positive number (int or float), or can be coerced
     to be one.
@@ -1184,12 +1219,23 @@ def positive_number_validator_func(value: Any) -> bool:
         return False
 
 
+def nonnegative_number_validator_func(value: Any) -> bool:
+    """Like the above, but allows zero, too.
+    """
+    try:
+        assert float(value) >= 0
+        return True
+    except (AssertionError, ValueError) as errrr:
+        error_message_box(f"The value {value} is not a positive number.", errrr)
+        return False
+
+
 def file_exists_validator(value: Any) -> bool:
     """Determine whether VALUE is a path to a regular file that actually exists (or a
     symlink to one). If this is not the case, complain to the user.
     """
     try:
-        p = Path(value)
+        p = value if (isinstance(value, Path)) else Path(value)
         assert p.exists()
         assert p.is_file()
         return True
@@ -1223,6 +1269,104 @@ def executable_file_validator(value: Any) -> bool:
     return True
 
 
+def blank_or_executable_file_validator(value: Any) -> bool:
+    """Returns True if VALUE is a str/Path representing a path to an executable file,
+    or if, when whitespace is stripped from VALUE, it is an empty string; returns
+    False otherwise. Handy for dialogs that allow paths to be optiona, e.g. for
+    optional files.
+    """
+    if isinstance(value, Path):
+        value = str(value)
+    if isinstance(value, str):
+        if not value.strip():
+            return True
+    return executable_file_validator(value)
+
+
+def blank_or_positive_int_validator(value: Any) -> bool:
+    """Validates values for "must be a positive integer or None, which is indicated as
+    blank entry" field.
+    """
+    if not str(value).strip():
+        return True
+    return positive_integer_validator_func(value)
+
+
+def blank_or_nonnegative_int_validator(value: Any) -> bool:
+    """Like the above, but also allows zero, in addition to None.
+    """
+    if not str(value).strip():
+        return True
+    return nonnegative_integer_validator_func(value)
+
+
+def fill_selected_file_path_button_factory(text_field: Union[tk.Entry, ttk.Entry, WrappedEntry]) -> Callable:
+    """Factory function that produces a function to be used by a "Choose File" button
+    in a DataGetter pane. The returned function, when called, will pop up a file
+    opening dialog and, if a file is selected, fill its path in the TEXT_FIELD Entry
+    field. TEXT_FIELD is saved in the outer scope of the returned function.
+    """
+    def wrapped() -> None:
+        ret = filedialog.askopenfilename(title="Choose a file")
+        if ret:
+            text_field.delete(0, tk.END)
+            text_field.insert(0, ret)
+    return wrapped
+
+
+def fill_selected_directory_path_button_factory(text_field: Union[tk.Entry, ttk.Entry, WrappedEntry]) -> Callable:
+    """Factory function that produces a function to be used by a "Choose Directory"
+    button in a DataGetter pane. The returned function, when called, will pop up a
+    directory-selection dialog and, if a file is selected, fill its path in the
+    TEXT_FIELD Entry.
+    """
+    def wrapped() -> None:
+        ret = filedialog.askdirectory(title="Which directory?")
+        if ret:
+            text_field.delete(0, tk.END)
+            text_field.insert(0, ret)
+    return wrapped
+
+
+def do_get_suffix() -> str:
+    """Ask the user to enter a file suffix, which must be a string starting with a dot.
+    Keep annoying the user until we get a string starting with a dot. Whitespace is
+    automatically stripped from both ends.
+    """
+    ret = None
+    while not ret:
+        val = simpledialog.askstring(title="Extension", prompt="Enter a file extension.")
+        if is_valid_extension(val):
+            ret = val.strip()
+
+    return ret
+
+
+def none_or_str(value: Any) -> Union[str, None]:
+    """If VALUE is an empty string, after stripping whitespace, returns None; otherwise
+    returns VALUE, after stripping leading and trailing whitespace. This is handy
+    when processing user input in the Prefs dialog, which sometimes wants a None
+    value for "no entry," which a user can enter by leaving a field blank.
+    """
+    value = value if isinstance(value, str) else str(value)
+    if not value.strip():
+        return None
+    else:
+        return value.strip()
+
+
+def none_or_int(value: Any) -> Union[str, None]:
+    """If VALUE is (effectively, in the sense of none_or_str(), above) blank, returns
+    None; otherwise, tries to return an integer from VALUE. Throws ValueError if the
+    conversion cannot be made.
+    """
+    if (value if isinstance(value, str) else str(value)).strip():
+        return None
+    else:
+        return int(value)
+
+
+# Now, some compound "widgets" used for data entry in get_data_from_user(), below; some are also used elsewhere.
 class ShellQuotedParametersPane(ttk.Frame):
     """A pane that contains a few widgets allowing the user to specify a series of
     string-type parameters in manner analogous to shell-quoting syntax. For
@@ -1309,6 +1453,20 @@ class FileTaggerPane(ShellQuotedParametersPane, AbstractUnifiedWidget):
         self._set_params(tags)
 
 
+class ProcessingParameterPane(ShellQuotedParametersPane, AbstractUnifiedWidget):
+    label_text = "Parameters: "
+    note_text = "Enter parameters exactly as they will be passed to ffmpeg. Use quotes around parameters containing spaces or special characters."
+
+    def extract_params(self) -> List[str]:
+        return self._extract_quoted_params()
+
+    def _getval(self) -> List[str]:
+        return self.extract_params()
+
+    def set_params(self, params: List[str]) -> None:
+        self._set_params(params)
+
+
 class EditableListPane(ttk.Frame, AbstractUnifiedWidget):
     """A pane displaying a list of options that can be reordered, removed, and,
     optionally, added to.
@@ -1335,37 +1493,55 @@ class EditableListPane(ttk.Frame, AbstractUnifiedWidget):
         self.make_widgets(items)
 
     def make_widgets(self, items: Iterable[str]) -> None:
-        """Create the widgets composing the Pane.
+        """Create the widgets composing the Pane. The pane layout consists of either six
+        or seven rows, depending on whether an ADDFUNC is supplied (and therefore
+        whether room needs to be made for an ADD button). The listbox is in the left
+        column, with a scrollbar next to it, taking up all five (or seven) vertical
+        rows; on the right side are buttons.
+
+        Row layout:
+
+        column          with ADDFUNC        without ADDFUNC
+                        ------------        ---------------
+        0               blank               blank
+        1               up                  up
+        2               down                down
+        3               del                 blank
+        4               blank               del
+        5               add                 blank
+        6               blank
         """
-        self.listbox = WrappedListbox(self, options=items, selectmode='browse')
-        self.listbox.grid(row=0, column=0, rowspan=5, sticky=(tk.N + tk.W + tk.S + tk.E))
+        num_rows = 7 if self.addfunc else 6
+
+        self.listbox = WrappedListbox(self, options=items, selectmode='browse', height=4)
+        self.listbox.grid(row=0, column=0, rowspan=num_rows, sticky=(tk.N + tk.W + tk.S + tk.E))
         self.columnconfigure(0, weight=1)
 
         self.sbar = ttk.Scrollbar(self, orient=tk.VERTICAL, command=self.listbox.yview)
         self.listbox.configure(yscrollcommand=self.sbar.set)
         self.sbar.grid(row=0, column=1, rowspan=5, sticky=(tk.N + tk.W + tk.S + tk.E))
 
-        # Which rows the buttons go in depends on whether there is an ADDFUNC associated with the pane. If so,
-        # we use four of the five rows, with the empty row between ADD and the other three buttons; if not,
-        # we use the center three rows, with the top and bottom empty.
-
+        # Which rows the buttons go in depends on whether there is an ADDFUNC associated with the pane.
         self.upbut = ttk.Button(self, text="Move Up", command=self.do_move_up)
-        self.upbut.grid(row=0 if self.addfunc else 1, column=2, sticky=(tk.N + tk.W + tk.S + tk.E))
+        self.upbut.grid(row=1, column=2, sticky=(tk.N + tk.W + tk.S + tk.E))
 
         self.downbut = ttk.Button(self, text="Move Down", command=self.do_move_down)
-        self.downbut.grid(row=1 if self.addfunc else 2, column=2, sticky=(tk.N + tk.W + tk.S + tk.E))
+        self.downbut.grid(row=2, column=2, sticky=(tk.N + tk.W + tk.S + tk.E))
 
         self.delbut = ttk.Button(self, text="Delete", command=self.do_delete)
-        self.delbut.grid(row=2 if self.addfunc else 3, column=2, sticky=(tk.N + tk.W + tk.S + tk.E))
+        self.delbut.grid(row=3 if self.addfunc else 4, column=2, sticky=(tk.N + tk.W + tk.S + tk.E))
 
         if self.addfunc:
             self.addbut = ttk.Button(self, text="Add", command=self.do_add)
-            self.addbut.grid(row=4, column=2, sticky=(tk.N + tk.W + tk.S + tk.E))
-            self.rowconfigure(3, weight=1)
+            self.addbut.grid(row=5, column=2, sticky=(tk.N + tk.W + tk.S + tk.E))
+            self.rowconfigure(0, weight=1)
+            self.rowconfigure(4, weight=1)
+            self.rowconfigure(6, weight=1)
 
         else:
             self.rowconfigure(0, weight=1)
-            self.rowconfigure(4, weight=1)
+            self.rowconfigure(3, weight=1)
+            self.rowconfigure(5, weight=1)
 
     def do_move_up(self) -> None:
         """Move the currently selected item up one space.
@@ -1453,40 +1629,14 @@ class EditableListPane(ttk.Frame, AbstractUnifiedWidget):
         return list(self.listbox.get(0, self.listbox.size()))
 
 
-def fill_selected_file_path_button_factory(text_field: Union[tk.Entry, ttk.Entry, WrappedEntry]) -> Callable:
-    """Factory function that produces a function to be used by a "Choose File" button
-    in a DataGetter pane. The returned function, when called, will pop up a file
-    opening dialog and, if a file is selected, fill its path in the TEXT_FIELD Entry
-    field. TEXT_FIELD is saved in the outer scope of the returned function.
-    """
-    def wrapped() -> None:
-        ret = filedialog.askopenfilename(title="Choose a file")
-        if ret:
-            text_field.delete(0, tk.END)
-            text_field.insert(0, ret)
-    return wrapped
-
-
-def fill_selected_directory_path_button_factory(text_field: Union[tk.Entry, ttk.Entry, WrappedEntry]) -> Callable:
-    """Factory function that produces a function to be used by a "Choose Directory"
-    button in a DataGetter pane. The returned function, when called, will pop up a
-    directory-selection dialog and, if a file is selected, fill its path in the
-    TEXT_FIELD Entry.
-    """
-    def wrapped() -> None:
-        ret = filedialog.askdirectory(title="Which directory?")
-        if ret:
-            text_field.delete(0, tk.END)
-            text_field.insert(0, ret)
-    return wrapped
-
-
+# DataGetter is a utility class that creates panes for requesting data from the user; it is primarily used by
+# get_data_from user(), but also by the prefs dialog.
 class DataGetter(ttk.Frame, AbstractUnifiedWidget):
     """A Frame full of widgets that make up a dialog box for getting information from
     the user. Needs to be put into a dialog window, of course; get_data_from_user(),
     below, does that and handles the resulting user actions.
     """
-    def __init__(self, parent: Union[ttk.Frame, tk.Toplevel, tk.Tk],
+    def __init__(self, parent: Union[Type[ttk.Frame], Type[tk.Toplevel], Type[tk.Tk]],
                  data_needed: Dict[str, Any],
                  *pargs, **kwargs):
         """A Frame containing widgets that, together, prompt the user for the data_needed.
@@ -1549,8 +1699,6 @@ class DataGetter(ttk.Frame, AbstractUnifiedWidget):
                     focus_given = True
             elif constraints['kind'] == str:
                 right_field = WrappedEntry(grid, width=40)
-                if constraints['initial']:
-                    right_field.insert(0, constraints['initial'])
                 right_field.grid(column=1, row=row_num, sticky=(tk.W + tk.E), columnspan=2)
                 if not focus_given:
                     right_field.focus_set()
@@ -1583,7 +1731,7 @@ class DataGetter(ttk.Frame, AbstractUnifiedWidget):
             else:
                 raise RuntimeError(f"make_widgets() was requested to get data of type {constraints['kind']} for field "
                                    f"{name}; no idea how to comply!")
-            if ('initial' in constraints) and (constraints['initial']) and (not isinstance(constraints['initial'], str)):
+            if ('initial' in constraints) and (constraints['initial'] is not None):
                 if isinstance(constraints['initial'], str):
                     try:
                         _ = constraints['kind'](constraints['initial'])
@@ -1650,6 +1798,8 @@ class DataGetter(ttk.Frame, AbstractUnifiedWidget):
                 data = Path(constraints['widget']._getval())
             else:
                 data = constraints['kind'](constraints['widget']._getval())
+            if ('masseuse' in constraints) and (constraints['masseuse']):
+                data = constraints['masseuse'](data)
             ret[name] = data
         return ret
 
@@ -1768,8 +1918,14 @@ def get_data_from_user(data_needed: Dict[str, dict],
                                         # "pathdir"
               'validator': func,    # described below; None is also a valid option.
               'initial': value,     # initial value for this label. Need not be specified.
-              'addfunc': func,      # only for 'editiablelist': a function that returns a new value to add to the
-                                        # tlist after the (last) currently selected item. Specifying None is equivalent
+              'masseuse': func,     # a function that, if present, is called to "massage" the entered data as the last
+                                        # step in data extraction; useful, to override automatic type coercion that the
+                                        # DataGetter pane normally already does. (This will still happen; but the
+                                        # 'masseuse' function will have the final say in what the data looks like.)
+                                        # Not called during validation; only called when extracting values from the
+                                        # pane, when validation has already succeeded. Need not be present.
+              'addfunc': func,      # only for EditableListPane: a function that returns a new value to add to the
+                                        # list after the currently selected item. Specifying None is equivalent
                                         # to not supplying the parameter at all.
             },
           'another label':
@@ -1966,20 +2122,6 @@ def do_tag_files(which_files: Iterable[Path],
     if not data:
         return False        # User canceled!
     return data['Tags to add']
-
-
-class ProcessingParameterPane(ShellQuotedParametersPane, AbstractUnifiedWidget):
-    label_text = "Parameters: "
-    note_text = "Enter parameters exactly as they will be passed to ffmpeg. Use quotes around parameters containing spaces or special characters."
-
-    def extract_params(self) -> List[str]:
-        return self._extract_quoted_params()
-
-    def _getval(self) -> List[str]:
-        return self.extract_params()
-
-    def set_params(self, params: List[str]) -> None:
-        self._set_params(params)
 
 
 class StatusBar(ttk.Label):
@@ -2398,9 +2540,9 @@ def get_video_trim_size(parent_window: Union[Type[tk.Tk], Type[tk.Toplevel], Typ
             """
             bottom_pane = ttk.Frame(self)
             bottom_pane.pack(side=tk.BOTTOM, expand=tk.YES, fill=tk.X)
-            ttk.Button(bottom_pane, text="New thumbnail", command=self.handle_new_thumbnail).grid(column=0, row=0, sticky=(tk.W, tk.S, tk.E, tk.N))
-            ttk.Button(bottom_pane, text="Zoom in", command=not_implemented_GUI).grid(column=1, row=0, sticky=(tk.W, tk.S, tk.E, tk.N))
-            ttk.Button(bottom_pane, text="Zoom out", command=not_implemented_GUI).grid(column=2, row=0, sticky=(tk.W, tk.S, tk.E, tk.N))
+            ttk.Button(bottom_pane, text="New thumbnail", command=self.handle_new_thumbnail).grid(column=0, row=0, sticky=(tk.W + tk.S + tk.E + tk.N))
+            ttk.Button(bottom_pane, text="Zoom in", command=not_implemented_GUI).grid(column=1, row=0, sticky=(tk.W + tk.S + tk.E + tk.N))
+            ttk.Button(bottom_pane, text="Zoom out", command=not_implemented_GUI).grid(column=2, row=0, sticky=(tk.W + tk.S + tk.E + tk.N))
 
             coords = {'top': WrappedEntry(bottom_pane, width=8),
                       'left': WrappedEntry(bottom_pane, width=8),
@@ -2409,24 +2551,24 @@ def get_video_trim_size(parent_window: Union[Type[tk.Tk], Type[tk.Toplevel], Typ
             self.coords = coords
             for w in coords.values():
                 w.bind('<FocusOut>', lambda e, widg=w: self.check_coords_entry_validity(e, widg))
-            ttk.Label(bottom_pane, text="T").grid(column=10, row=0, sticky=(tk.S, tk.E, tk.N))
-            coords['top'].grid(column=11, row=0, sticky=(tk.W, tk.S, tk.N))
-            ttk.Label(bottom_pane, text="L").grid(column=12, row=0, sticky=(tk.S, tk.E, tk.N))
-            coords['left'].grid(column=13, row=0, sticky=(tk.W, tk.S, tk.N))
-            ttk.Label(bottom_pane, text="B").grid(column=14, row=0, sticky=(tk.S, tk.E, tk.N))
-            coords['bottom'].grid(column=15, row=0, sticky=(tk.W, tk.S, tk.N))
-            ttk.Label(bottom_pane, text="R").grid(column=16, row=0, sticky=(tk.S, tk.E, tk.N))
-            coords['right'].grid(column=17, row=0, sticky=(tk.W, tk.S, tk.N))
+            ttk.Label(bottom_pane, text="T").grid(column=10, row=0, sticky=(tk.S + tk.E + tk.N))
+            coords['top'].grid(column=11, row=0, sticky=(tk.W + tk.S + tk.N))
+            ttk.Label(bottom_pane, text="L").grid(column=12, row=0, sticky=(tk.S + tk.E + tk.N))
+            coords['left'].grid(column=13, row=0, sticky=(tk.W + tk.S + tk.N))
+            ttk.Label(bottom_pane, text="B").grid(column=14, row=0, sticky=(tk.S + tk.E + tk.N))
+            coords['bottom'].grid(column=15, row=0, sticky=(tk.W + tk.S + tk.N))
+            ttk.Label(bottom_pane, text="R").grid(column=16, row=0, sticky=(tk.S + tk.E + tk.N))
+            coords['right'].grid(column=17, row=0, sticky=(tk.W + tk.S + tk.N))
 
-            ttk.Label(bottom_pane, text="color: ").grid(column=18, row=0, sticky=(tk.S, tk.E, tk.N))
+            ttk.Label(bottom_pane, text="color: ").grid(column=18, row=0, sticky=(tk.S + tk.E + tk.N))
             self.current_color = 'black'
             self.current_color_widget = WrappedEntry(bottom_pane, width=12)
-            self.current_color_widget.grid(column=19, row=0, sticky=(tk.W, tk.S, tk.N))
+            self.current_color_widget.grid(column=19, row=0, sticky=(tk.W + tk.S + tk.N))
             self.current_color_widget._setval(self.current_color)
             self.current_color_widget.bind('<FocusOut>', self.validate_and_change_selection_color)
 
-            ttk.Button(bottom_pane, text="OK", command=self.handle_OK).grid(column=30, row=0, sticky=(tk.W, tk.S, tk.E, tk.N))
-            ttk.Button(bottom_pane, text="Cancel", command=self.handle_cancel).grid(column=31, row=0, sticky=(tk.W, tk.S, tk.E, tk.N))
+            ttk.Button(bottom_pane, text="OK", command=self.handle_OK).grid(column=30, row=0, sticky=(tk.W + tk.S + tk.E + tk.N))
+            ttk.Button(bottom_pane, text="Cancel", command=self.handle_cancel).grid(column=31, row=0, sticky=(tk.W + tk.S + tk.E + tk.N))
 
             for r in (10, 19):
                 bottom_pane.columnconfigure(r, weight=1)
@@ -2542,7 +2684,6 @@ def get_video_trim_size(parent_window: Union[Type[tk.Tk], Type[tk.Toplevel], Typ
     box.focus_set()
     box.grab_set()
     box.wait_window()
-
     return ret
 
 
@@ -2791,4 +2932,176 @@ def edit_database_info(main_window: 'MainWindow', event=None) -> None:
     else:
         main_window.subwindows['database info'] = DatabaseInfoWindow(which_database=main_window.displayed_database,
                                                                      parent_window=main_window)
+
+
+class PrefsWindow(tk.Toplevel):
+    """Display and interpret a Preferences window.
+
+    Currently, this is ugly, but at least it's there.   # FIXME
+    """
+    # First: this dict is used as a template to fill in DataGetter requests for individual items that use the
+    # dictionary format (as opposed to the simple string format).
+    data_point_template = {
+        'label': None,              # key in the data_requested dictionary (becomes a label in the DataGetter pane)
+        'validator': None,          # validator func (None is left as None if unspecified)
+        'kind': None,               # data type; if None, infer from current prefs
+        'initial': None,            # initial value passed to DataGetter; if None, infer from current prefs
+    }
+
+    # Next: this class-level dict indicates which pref() data bit goes in each notebook page. It maps
+    # pane name -> list of prefs keys on that pane. Items that are simple strings are filled out by inferring
+    # other information from current prefs values.
+
+    panes = {
+        'file handling':
+            ['confirm_delete_db_entry', 'delete_file_with_db_entry', 'confirm_file_deletion', 'auto-play-when-tagging',
+             'strippable_separators'],
+        'file locations':
+            [
+                {'label': 'ffmpeg_loc', 'validator': executable_file_validator,
+                 'kind': Path, 'masseuse': none_or_str},
+                {'label': 'ffprobe_loc', 'validator': executable_file_validator,
+                 'kind': Path, 'masseuse': none_or_str},
+                {'label': 'nice_loc', 'validator': blank_or_executable_file_validator,
+                 'kind': Path, 'masseuse': none_or_str},
+                {'label': 'plugins_loc', 'validator': directory_exists_validator,
+                 'kind': Path, 'masseuse': none_or_str},
+                {'label': 'media-viewer', 'validator': blank_or_executable_file_validator,
+                 'kind': Path, 'masseuse': none_or_str},
+            ],
+        "media specs":
+            [
+                {'label': 'known_video_types', 'kind': EditableListPane, 'addfunc': do_get_suffix},
+                {'label': 'known_audio_types', 'kind': EditableListPane, 'addfunc': do_get_suffix},
+                {'label': 'never_process_types', 'kind': EditableListPane, 'addfunc': do_get_suffix},
+                {'label': 'deprecated_containers', 'kind': EditableListPane, 'addfunc': do_get_suffix},
+                {'label': 'deprecated_audio_codecs', 'kind': EditableListPane, 'addfunc': do_get_suffix},
+            ],
+        'compression':
+            [
+                'max_postcomp_size_ratio', 'max_kush_gauge_leeway', 'kush_gauge_motion_prediction', 'video_size_factor',
+                'max_video_width', 'max_video_height',
+                'ffmpeg_preset', 'single_CRF_value', 'proc_file_ext',
+                'default_video_codec', 'default_audio_codec'
+            ],
+        'batch processing':
+            [
+                'num_ffmpeg_threads', 'nice_value',
+                {'label': 'max-consecutive-batch-errors', 'validator': blank_or_nonnegative_int_validator,
+                 'kind': int, 'masseuse': none_or_int},
+            ],
+        'UI':
+            [
+                'right-click-mode', 'statusbar-delay', 'filter-delay'
+            ],
+        'windows':
+            [
+                'window-geometry', 'default-vis-width', 'default-vis-height', 'max-windows-opened-unwarned',
+            ],
+        'saving and loading':
+            ['UNSAFE_use_pickle_save', 'UNSAFE_allow_pickle_load', 'UNSAFE_pickle_version'],
+        'advanced':
+            [
+                'debugging', 'allow-tearoffs',
+            ],
+    }
+
+    # These prefs are in the Prefs mapping, but not editable through the GUI.
+    undisplayed_prefs = [
+        'statusbar-font', 'output-font', 'column-weights', 'hidden-columns', 'helper-apps',
+        'title-font', 'label-font', 'small-label-font',
+
+        # Computed on startup; needs to be listed here to prevent the "all data points are accounted for" assertion
+        # below from choking.
+        'all_processable_types'
+    ]
+
+    @classmethod
+    def check_prefs_tab_validity(cls) -> None:
+        """Check to be sure that every Prefs key in utils.defaults is either assigned
+        to a tab, or in the undisplayed_prefs list.
+        """
+        known_data_points = set(cls.undisplayed_prefs)
+        for tab in cls.panes:
+            for item in cls.panes[tab]:
+                if isinstance(item, dict):
+                    known_data_points.add(item['label'])
+                else:
+                    assert isinstance(item, str)
+                    known_data_points.add(item)
+        assert known_data_points == set(utils.defaults.keys())
+
+    def __init__(self, *pargs, **kwargs):
+        self.check_prefs_tab_validity()
+        tk.Toplevel.__init__(self, *pargs, **kwargs)
+        self.protocol("WM_DELETE_WINDOW", self.handle_cancel)
+
+        buttons_pane = ttk.Frame(self)
+        ttk.Button(buttons_pane, text="OK", command=self.handle_OK).pack(side=tk.RIGHT)
+        ttk.Button(buttons_pane, text="Cancel", command=self.handle_cancel).pack(side=tk.RIGHT)
+        buttons_pane.pack(side=tk.BOTTOM, fill=tk.X, expand=tk.YES)
+
+        self.notebook, self.tabs = ttk.Notebook(self), dict()
+        for tab, datapoints in self.panes.items():
+            tab_data = dict()
+            for item in self.panes[tab]:
+                if isinstance(item, str):
+                    tab_data[item] = {'kind': type(pref(item)),
+                                      'initial': pref(item),
+                                      'validator': None}
+                else:
+                    assert isinstance(item, dict)
+                    label = item['label']
+                    tab_data[label] = dict(collections.ChainMap(item, self.data_point_template))
+                    if not tab_data[label]['kind']:
+                        tab_data[label]['kind'] = type(pref(label))
+                    if not tab_data[label]['initial']:
+                        tab_data[label]['initial'] = pref(label)
+
+            self.tabs[tab] = DataGetter(parent=self.notebook, data_needed=tab_data)
+            self.notebook.add(self.tabs[tab], text=tab)
+
+        self.notebook.pack(side=tk.BOTTOM, fill=tk.BOTH, expand=tk.YES)
+
+    def validate_data(self) -> bool:
+        """Validates that the data in the dialog is acceptable. If it is, returns True.
+        If the entered data does not validate, displays a dialog box and returns False
+
+        For data to be "acceptable" means that each DataGetter tab validates its own data as
+        acceptable.
+        """
+        for tab in self.tabs.values():
+            if not tab.validate_data():
+                # dialog box will already have been displayed, but bring relevant tab to the front
+                self.notebook.select(tab)
+                return False
+
+        return True
+
+    def extract_data(self) -> Dict[str, Any]:
+        """Extract the data encoded in the SELF window and return it. By the time this
+        function is called, the entered data has already been validated as acceptable
+        by self.validate_data().
+        """
+        return dict(collections.ChainMap(*[tab.extract_data() for tab in self.tabs.values()]))
+
+    def handle_OK(self) -> None:
+        """Validate that the in the entered preferences data is in an acceptable format; if
+        not, complain and return. If so, extract the new data, store it, and save the
+        preferences data to disk.
+        """
+        if not self.validate_data():
+            return
+
+        changed_data = {key: value for key, value in self.extract_data().items() if value != utils.prefs[key]}
+        utils.prefs.update(changed_data)
+        utils.prefs.save_preferences()
+
+        self._root().subwindows['preferences'] = None
+        self.destroy()
+
+    def handle_cancel(self) -> None:
+        self._root().subwindows['preferences'] = None
+        self.destroy()
+
 

@@ -727,6 +727,7 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         else:
             self.files_to_tag = [self.current_file] + valid_files
 
+        self.update_status_labels()
         self._root().set_window_status(f"Added {len(valid_files)} file{'s' if (len(valid_files) > 1) else ''} to front of queue! Not displacing file currently being tagged.", immediate=True)
 
 
@@ -2137,7 +2138,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         self.displayed_database = None  # Or a references to a MetadataStore.
         self.dirty = False              # True if unsaved changes have been made.
         self.subwindows = {'incremental tag': None, 'tags in database': None, 'database info': None,
-                           'files to process': None,}
+                           'files to process': None, 'preferences': None}
         self.set_title()
         self.make_top_level_menu()
         self.status_bar = gu.StatusBar(self)
@@ -2159,7 +2160,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         for w in self.subwindows:
             if self.subwindows[w]:
                 self.subwindows[w].destroy()
-                self.subswindows[w] = None
+                self.subwindows[w] = None
 
     def set_window_status(self, what_text: str,
                           immediate: bool = False,
@@ -3062,11 +3063,11 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
                                                       {'kind': gu.EditableListPane,
                                                        'validator': None,
                                                        'initial': list(self.displayed_database.settings['strip phrases']),
-                                                       'addfunc': lambda: simpledialog.askstring(title="Enter new phrase")}
+                                                       'addfunc': lambda: simpledialog.askstring(title="Add phrase", prompt="Enter new phrase: ")}
                                                   },
                                      window_title="Add/Remove Phrases to Strip")
         if data:
-            self.displayed_database.settings['strip phrases'] = sorted(data['Phrases to strip'])
+            self.displayed_database.settings['strip phrases'] = sorted(data['Phrases'])
             self.displayed_database.write_data()
 
     @gu.only_if_DB_loaded
@@ -3153,6 +3154,15 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
                                                                         parent_window=self)
         self.rebuild_list()     # FIXME: would be better to add files to list as they are added to the DB.
 
+    def do_prefs(self) -> None:
+        """Create and display a Preferences dialog box. If there already is a Preferences
+        dialog box, raise it to the top of the window stack instead of creating a new
+        one,
+        """
+        if not self.subwindows['preferences']:
+            self.subwindows['preferences'] = gu.PrefsWindow()
+        self.subwindows['preferences'].lift()
+
     @gu.only_if_DB_loaded
     @gu.trap_and_report_errors
     @gu.TextBoxRedirector
@@ -3213,10 +3223,19 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
 
         #FIXME: we need to handle platform-specific menus better: https://tkdocs.com/tutorial/menus.html#platformmenus
         """
-        top_level_menu = tk.Menu(self)
-        self.config(menu=top_level_menu)
+        menubar = tk.Menu(self)
 
-        file_menu = tk.Menu(top_level_menu, tearoff=pref('allow-tearoffs'))
+        if utils.running_under_macos():
+            # handle macOS-specific menu stuff; the ".apple" (actually, application) menu should appear first
+            apple_menu = tk.Menu(menubar, tearoff=pref('allow-tearoffs'), name="apple")
+            apple_menu.add_command(label=f'About {utils.__progname__} ...', command=gu.do_about_box)
+            apple_menu.add_command(label=utils.__progname__ + ' website ...', command=gu.open_program_website)
+            apple_menu.add_separator()
+            menubar.add_cascade(menu=apple_menu)
+
+            self.createcommand('tk::mac::ShowPreferences', self.do_prefs)
+
+        file_menu = tk.Menu(menubar, tearoff=pref('allow-tearoffs'))
         file_menu.add_command(label="New", command=self.do_new, accelerator="Ctrl+N")
         file_menu.bind_all("<Control-n>", self.do_new)
         file_menu.add_command(label="Open...", command=self.do_open, accelerator="Ctrl+O")
@@ -3258,9 +3277,9 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         file_menu.add_separator()
         file_menu.add_command(label="Quit", command=self.do_quit, accelerator="Ctrl+Q")
         file_menu.bind_all("<Control-q>", self.do_quit)
-        top_level_menu.add_cascade(label="File", menu=file_menu)
+        menubar.add_cascade(label="File", menu=file_menu)
 
-        edit_menu = tk.Menu(top_level_menu, tearoff=pref('allow-tearoffs'))
+        edit_menu = tk.Menu(menubar, tearoff=pref('allow-tearoffs'))
         copy_menu = tk.Menu(edit_menu, tearoff=pref('allow-tearoffs'))
         copy_menu.add_command(label="File name", command=self.do_copy_name)
         copy_menu.add_command(label="File name and full path", command=self.do_copy_name_and_path)
@@ -3270,10 +3289,10 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
 
         edit_menu.add_command(label="Select All", command=gu.not_implemented_GUI)
         edit_menu.add_separator()
-        edit_menu.add_command(label="Preferences ...", command=gu.not_implemented_GUI)    # FIXME: macOS handling?
-        top_level_menu.add_cascade(label="Edit", menu=edit_menu)
+        edit_menu.add_command(label="Preferences ...", command=self.do_prefs)    # FIXME: macOS handling?
+        menubar.add_cascade(label="Edit", menu=edit_menu)
 
-        tracked_dirs_menu = tk.Menu(top_level_menu, tearoff=pref('allow-tearoffs'))
+        tracked_dirs_menu = tk.Menu(menubar, tearoff=pref('allow-tearoffs'))
         tracked_dirs_menu.add_command(label="Process scheduled files", command=self.do_process_videos)
         tracked_dirs_menu.add_command(label="Show processing queue ...", command=self.show_processing_queue)
         tracked_dirs_menu.add_separator()
@@ -3281,9 +3300,9 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         tracked_dirs_menu.add_command(label="Schedule large-video downsizing ...", command=self.do_schedule_large_downsizing)
         tracked_dirs_menu.add_command(label="Schedule high-bitrate downsizing ...", command=self.do_schedule_hi_bitrate_downsizing)
         tracked_dirs_menu.add_command(label="Schedule extra stream elimination ... [#FIXME]", command=self.do_schedule_spurious_stream_elimination)
-        top_level_menu.add_cascade(label="Processing", menu=tracked_dirs_menu)
+        menubar.add_cascade(label="Processing", menu=tracked_dirs_menu)
 
-        utils_menu = tk.Menu(top_level_menu, tearoff=pref('allow-tearoffs'))
+        utils_menu = tk.Menu(menubar, tearoff=pref('allow-tearoffs'))
 
         tag_utils_menu = tk.Menu(utils_menu, tearoff=pref('allow-tearoffs'))
         tag_utils_menu.add_command(label="Incremental tagging ...", command=self.do_incremental_tag)
@@ -3313,21 +3332,35 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
 
         utils_menu.add_separator()
         utils_menu.add_cascade(label="Plug-ins", menu=plugins.init_plugins(self, utils_menu))
-        top_level_menu.add_cascade(label="Utilities", menu=utils_menu)
-
-        help_menu = tk.Menu(top_level_menu, tearoff=pref('allow-tearoffs'))
-        help_menu.add_command(label='About {} ...'.format(utils.__progname__), command=gu.do_about_box)
-        help_menu.add_command(label=utils.__progname__ + ' website ...', command=gu.open_program_website)
-        top_level_menu.add_cascade(label="Help", menu=help_menu)        # FIXME: additional handling on macOS?
+        menubar.add_cascade(label="Utilities", menu=utils_menu)
 
         if pref('debugging'):
-            debugging_menu = tk.Menu(top_level_menu, tearoff=True)
+            debugging_menu = tk.Menu(menubar, tearoff=True)
             debugging_menu.add_command(label="Force-rebuild file list", command=self.rebuild_list)
             debugging_menu.add_command(label="Show preferences ...", command=lambda: gu.redirect_prints_to_text_box(pprint.pprint, dict(
                 utils.prefs.data), indent=2))
             debugging_menu.add_separator()
             debugging_menu.add_command(label="Current test harness", command=self.do_current_debugging_command)
-            top_level_menu.add_cascade(label="Debugging", menu=debugging_menu)
+            menubar.add_cascade(label="Debugging", menu=debugging_menu)
+
+        help_menu = tk.Menu(menubar, tearoff=pref('allow-tearoffs'), name='help')
+        if not utils.running_under_macos():
+            # under macOS, these items appear under the Apple menu.
+            help_menu.add_command(label=f'About {utils.__progname__} ...', command=gu.do_about_box)
+            help_menu.add_command(label=f'{utils.__progname__} website ...', command=gu.open_program_website)
+
+        help_menu.add_command(label=f"{utils.__progname__} documentation ...", command=gu.not_implemented_GUI)  #FIXME!
+        if utils.running_under_macos():
+            menubar.add_cascade(menu=help_menu)    # FIXME: do we actually need to omit the label= parameter on macOS?
+            self.createcommand('tk::mac::ShowHelp', gu.not_implemented_GUI)     #FIXME!
+            self.createcommand('tk::mac::Quit', self.do_quit)
+
+        else:
+            menubar.add_cascade(label="Help", menu=help_menu)
+
+        # macOS requires that certain menus be added to the menubar before the menubar is attached to the window,
+        # which is why we've waited this long to attach it.
+        self.config(menu=menubar)
 
 
 def setup(main_window_datafile: Optional[Path] = None) -> MainWindow:

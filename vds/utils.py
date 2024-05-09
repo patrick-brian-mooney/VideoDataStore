@@ -16,6 +16,7 @@ import json
 import locale
 import numbers
 import os
+import platform
 import tkinter as tk
 import re
 import shutil
@@ -148,6 +149,22 @@ def running_under_windows() -> bool:
     """Return True if we're running under Microsoft Windows, False otherwise.
     """
     return os.name in ['nt', 'ce']
+
+
+def running_under_macos() -> bool:
+    """Returns True if we're running under macOS. Note that this is not the same
+    thing as determining whether we're running under the Aqua window maanger for
+    macOS, a function for which is provided in gui_utils.
+    """
+    return "darwin" in platform.system().casefold()
+
+
+def running_under_posix() -> bool:
+    """Determine whether we are running under a POSIX operating system. Note that this
+    does not necessarily mean Linux/BSD/etc. only; macOS is a POSIX OS, and
+    sometimes we need to check that case first and fall back to this check.
+    """
+    return 'posix' in os.name.casefold()
 
 
 def _flatten_list(l: Iterable[Any]) -> Generator[Any, None, None]:
@@ -472,8 +489,10 @@ class PrefsTracker(collections.abc.MutableMapping):
             self.data.maps[-1]['ffprobe_loc'] = path_of('ffprobe') or 'ffprobe'
         if not self.data['nice_loc']:
             self.data.maps[-1]['nice_loc'] = path_of('nice')
+        if self.data['media-viewer'] and not Path(self.data['media-viewer']).exists():
+            self.data.maps[-1]['media-viewer'] = path_of(self.data['media-viewer'])
 
-        # Finally, if we're passed any dict-type constructor arguments, update us.
+        # Finally, if we got passed any dict-type constructor arguments, update us.
         self.update(dict(*args, **kwargs))
         self.validate_settings()
 
