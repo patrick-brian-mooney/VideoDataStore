@@ -505,7 +505,7 @@ class FileInfoWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
     def EVENT_file_processing_parameters_change(self, which_file: Path) -> None:
         """If the file has changed on disk, we need to update the info we're displaying.
         """
-        pass        # FIXME! Update displayed values!
+        self.update_displayed_info()
 
 
 class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
@@ -1998,7 +1998,7 @@ class VideoScroller(ttk.Frame):
 
         try:
             data = list(self._entry_data(new_iid))
-        except (KeyError, Exception) as errrr:          #FIXME! More specific!
+        except (KeyError, Exception) as errrr:          #FIXME! Do we EVER catch anything other than KeyError?
             data = list(self._entry_data(old_iid))
         data[0] = Path(new_iid).name
 
@@ -3220,8 +3220,6 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
 
     def make_top_level_menu(self) -> None:
         """Set up the top-level menus, linking them to callback handlers.
-
-        #FIXME: we need to handle platform-specific menus better: https://tkdocs.com/tutorial/menus.html#platformmenus
         """
         menubar = tk.Menu(self)
 
@@ -3289,7 +3287,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
 
         edit_menu.add_command(label="Select All", command=gu.not_implemented_GUI)
         edit_menu.add_separator()
-        edit_menu.add_command(label="Preferences ...", command=self.do_prefs)    # FIXME: macOS handling?
+        edit_menu.add_command(label="Preferences ...", command=self.do_prefs)
         menubar.add_cascade(label="Edit", menu=edit_menu)
 
         tracked_dirs_menu = tk.Menu(menubar, tearoff=pref('allow-tearoffs'))

@@ -241,10 +241,6 @@ def clean_name(suggested_name: Path,
 
     If FIXES_TO_STRIP *is* None, no stripping of being/end phrases is done at all,
     not even whitespace of the contents of the STRIPPABLE_SEPARATORS constant.
-
-    #FIXME! To avoid silently overwriting existing files, we need to modify this,
-    and all code that calls it, to allow specifying the desired extension the file
-    is ultimately going to wind up with and use that when checking for preexistence.
     """
     new_name, suffix = suggested_name.stem, suggested_name.suffix
     if new_suffix:

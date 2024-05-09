@@ -278,7 +278,7 @@ def _two_pass_video_process(which_db: 'MetadataStore',
     assert isinstance(which_file, Path)
     assert isinstance(outfile, Path)
     metadata_location = which_db.file_location.parent if which_db.file_location else Path.cwd()
-    assert outfile.suffix.lower().strip() == pref('proc_file_ext')  # Currently, this assumption is baked in below. #FIXME
+    assert outfile.suffix.lower().strip() == pref('proc_file_ext')  # Currently, .mp4 is baked in below. #FIXME
 
     try:
         width, height = fu.get_video_dim_after_processing(which_db, which_file)
@@ -320,9 +320,6 @@ def _two_pass_video_process(which_db: 'MetadataStore',
                 os.utime(which_file, (st_data.st_atime, which_db[which_file]['original_mdate']))
                 _ = which_db.get_filesystem_metadata(which_file, suppress_write=True)   # Force metadata update.
                 _ = which_db.get_movie_metadata(which_file, suppress_write=True)        # Ditto.
-
-                # FIXME! If there are two files with the same name but different extensions, the already-existing .mp4
-                # file can be silently overwritten by renaming of the -processed.mp4 file!
 
                 # OK, clean up the two-pass logfiles
                 for f in (list(Path(os.getcwd()).rglob('ffmpeg2pass*.log')) + list(Path(os.getcwd()).rglob('ffmpeg2pass*log.temp')) + list(Path(os.getcwd()).rglob('ffmpeg2*log.mbtree'))):
@@ -447,7 +444,7 @@ def process_video(which_db: 'MetadataStore',
                 which_db.rename_file(which_file, new_name, suppress_write=True)
                 which_file = new_name
 
-            # record the processing history for the file    # FIXME: display processin ghistory  in GUI's file info box
+            # record the processing history for the file    # FIXME: display processing history in GUI's file info box
             which_db[which_file]['process history'] = dict(collections.ChainMap(
                 {datetime.datetime.now().isoformat(' '): initial_arguments},
                 which_db[which_file].get('process history', dict())

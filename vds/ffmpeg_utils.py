@@ -273,9 +273,12 @@ class FilterChain(collections.abc.MutableMapping):
         has the structure that FFmpeg and the rest of the VDS code expects.
 
         Modifies the filterchain in place; returns None.
+
+        # FIXME! Currently, we need to:
+          * ensure 'crop' comes before 'scale'
         """
-        pass    # FIXME! Currently, we need to:
-                # ensure 'crop' comes before 'scale'
+        pass
+
 
     def as_str(self) -> str:
         """Produce an as-string filterchain representation.
@@ -624,14 +627,14 @@ def get_video_dim_after_processing(which_db: 'MetadataStore',
     """Returns a (width, height) tuple indicating the size that the video will be after
     processing occurs. Takes resizing into account.
 
-    #FIXME: Does not take clipping into account, but it should.
+    #FIXME: Does not take planned clipping into account, but it should.
     """
     filters = get_video_filterchain(which_db[which_file]['next_processing'])
     movie_metadata = which_db[which_file]['movie_metadata']
     if frame_size_is_changing(which_db, which_file):
         if 'scale' in filters:
             return tuple(int(n.strip()) for n in filters['scale'].split(':'))
-        # FIXME: check for trimming!
+
     return (movie_metadata['frame width'], movie_metadata['frame height'])
 
 

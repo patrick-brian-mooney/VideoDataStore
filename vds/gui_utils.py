@@ -1972,7 +1972,7 @@ def get_data_from_user(data_needed: Dict[str, dict],
     DataGetter pane that is a sub-pane of the top-level pane being created. In that
     case, the 'initial' value must be a dictionary that is a valid constructor
     dictionary for the DataGetter class. That is, it must be structured in the way
-    described by this long docstring.   #FIXME! This is not yet implemented.
+    described by this long docstring.   #FIXME! This is not yet fully implemented.
 
     If 'kind' is the EditableListPane class, then a multi-selection pane will be
     created, presenting the options given in the 'initial' parameter. These
