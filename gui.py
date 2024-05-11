@@ -1667,12 +1667,7 @@ class MainTreeview(FlexibleTreeview):
         if not self._root().displayed_database:        # If we're not yet displaying a database, nothing needs to be filtered.
             return
         FlexibleTreeview.filter(self, filter_proc)
-
-        s, p = len(self.get_children()), len(self._root().displayed_database)
-        if s < p:
-            self._root().set_window_status(f"Showing {s} of {p} media in this database", True, False)
-        else:
-            self._root().set_window_status(f"Showing {p} media in this database", True, False)
+        self._root().set_default_window_status()
 
 
 class VideoFilter(ttk.Frame):
@@ -1902,6 +1897,9 @@ class VideoScroller(ttk.Frame):
         """
         the_list = MainTreeview(self)
         the_list['show'] = 'headings'
+        the_list.bind('<<TreeviewSelect>>', self.master.master.set_default_window_status)
+        the_list.bind('<<TreeviewOpen>>', self.master.master.set_default_window_status)
+        the_list.bind('<<TreeviewClose>>', self.master.master.set_default_window_status)
 
         sbar = ttk.Scrollbar(self)
         sbar.config(command=the_list.yview)

@@ -1732,7 +1732,7 @@ class DataGetter(ttk.Frame, AbstractUnifiedWidget):
                 raise RuntimeError(f"make_widgets() was requested to get data of type {constraints['kind']} for field "
                                    f"{name}; no idea how to comply!")
             if ('initial' in constraints) and (constraints['initial'] is not None):
-                if isinstance(constraints['initial'], str):
+                if isinstance(constraints['initial'], str) and (isinstance(constraints['kind'], type)) and (constraints['kind'] != str):
                     try:
                         _ = constraints['kind'](constraints['initial'])
                     except (ValueError,):
@@ -1745,9 +1745,7 @@ class DataGetter(ttk.Frame, AbstractUnifiedWidget):
                     right_field.underlying_variable.set(int(constraints['initial']))
                 elif constraints['kind'] == list:
                     right_field.current(0)
-                elif constraints['kind'] == EditableListPane:
-                    pass
-                else:
+                elif constraints['kind'] not in (EditableListPane, 'text'):
                     right_field.insert(0, str(constraints['initial']))
             constraints['widget'] = right_field                # keep a reference to the created widget
             grid.rowconfigure(row_num, weight=1)
@@ -2129,7 +2127,7 @@ class StatusBar(ttk.Label):
         ttk.Label.__init__(self, parent, *pargs, **kwargs, anchor='w', relief=tk.SUNKEN)
         self.config(font=pref('statusbar-font'))
         self.receptive = True
-        self.message_queue = collections.deque(['no file open'])
+        self.message_queue = collections.deque(['No file open.'])
         self.rotate_text_queue()
 
     def rotate_text_queue(self) -> None:
@@ -2162,9 +2160,39 @@ class StatusBar(ttk.Label):
         self.update_idletasks()
 
     def set_default_text(self, immediate=False) -> None:
-        """Set the status bar text to its default value."""
-        self.set_text(f'{len(self.master.displayed_database) if self.master.displayed_database else "No"} media files in this database.',
-                      immediate=immediate)
+        """Set the status bar text to its default value, which gives the user some stats
+        about current database size, number of currently displayed (not-filtered-out)
+        items, and number of currently selected rows.
+
+        If IMMEDIATE is True, empty the messages-to-display queue and then force the
+        default text to be displayed immediately.
+        """
+        if self.master.displayed_database and len(self.master.displayed_database):
+            cur_sel = self.master.video_list.scroller.the_list.selection()
+            len_cur_sel = len(cur_sel)
+            shown_items = len(self._root().video_list.scroller.the_list.get_children())
+            total_items = len(self._root().displayed_database)
+
+            if len_cur_sel == 1:
+                text = f'"{cur_sel[0]}" selected'
+            elif len_cur_sel > 1:
+                text = f"{len_cur_sel} files selected"
+            else:
+                text = ''
+
+            if shown_items < total_items:
+                addl_text = f'showing {shown_items} of {total_items} media files in this database'
+            else:
+                addl_text = f"{total_items} media files in this database"
+
+            if text:
+                text = f"{text} ({addl_text})."
+            else:
+                text = addl_text + '.'
+
+        else:
+            text = "No media files in this database."
+        self.set_text(text, immediate=immediate)
 
     def queue_default_text(self) -> None:
         """Convenience function: more self-documenting code.
