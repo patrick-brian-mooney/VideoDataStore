@@ -34,6 +34,8 @@ def ensure_installed(module_name: str) -> bool:
     load the module file even after all of this, returns False.
 
     Partially based on https://stackoverflow.com/a/50255019/5562328
+
+    #FIXME! We are currently installing without asking the user for consent!
     """
     try:
         m = importlib.import_module(module_name)
@@ -69,7 +71,7 @@ class BasePlugin(object, metaclass=abc.ABCMeta):
     hide = False                # Set to True to prevent plug-in from appearing in menu; useful for ABC plugins.
 
     def __init__(self) -> None:
-        """This is the standard __init__() method that all Python objects have, at least
+        """This is the standard __init__() method that all plugins have, at least
         implicitly. It will be called during the initialization of the top-level
         application, which is long, long before the user loads a database, let alone
         tries to use the plugin to process it in any way. It will never be passed any
@@ -83,7 +85,10 @@ class BasePlugin(object, metaclass=abc.ABCMeta):
         If long precessing at initialization time *really is* absolutely necessary,
         this method should spin off an additional thread to perform it and return
         quickly, then check to be sure that it's completed before doing any real
-        processing later on.
+        processing later on. It's better to do long initialization from within the
+        do_processing() method, though, which is called when the program has
+        started, a database has been loaded, and the user is actually trying to use
+        the plug-in.
         """
         pass
 

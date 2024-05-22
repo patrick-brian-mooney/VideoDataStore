@@ -670,13 +670,13 @@ def delete_tag(database: 'MetadataStore',
 
 # Mix-in class for application windows that allows them to respond to events, such as file renaming, in other windows.
 class BasicWindowMessagingMixIn(abc.ABC):
-    """Mix this class in to declare that an application window supports messaging about
-    events that occur in other windows. This class provides default methods that do
-    nothing and need to be overridden in subclasses. It also provides a useful message-
-    passing call that allows messages to be promulgated to all instances, and a central
-    list, INSTANCES, in which all instances of BasicWindowMessagingMixIn and its
-    subclasses are tracked with a WeakSet (to prevent this list from otherwise
-    preventing dead objects from being garbage collected).
+    """Mix this class in to declare that an application window supports receiving
+    messages about events that occur in other windows. This class provides default
+    methods that do nothing and need to be overridden in subclasses. It also provides
+    a useful message-passing call that allows messages to be promulgated to all
+    instances, and a central list, INSTANCES, in which all instances of
+    BasicWindowMessagingMixIn and its subclasses are tracked with a WeakSet (to prevent
+    this list from otherwise preventing dead objects from being garbage collected).
 
     It is very important that any subclass that overrides __new__() also calls back to
     the original so that the relevant instance is checked. So the message for a changed
@@ -695,6 +695,10 @@ class BasicWindowMessagingMixIn(abc.ABC):
     Nevertheless, some subclasses of BWMMixIn do respond to events for files
     relevant to them even when those files are not items in the database, if any
     cooperative code wants to issue such notifications.
+
+    Any piece of code may DISPATCH a message with cls.dispatch(); dispatching code
+    need not be in a method of an object that is a subclass of this class. Only
+    windows that want to RECEIVE messages need to be subclasses of this class.
     """
     instances = weakref.WeakSet()
 
@@ -940,6 +944,253 @@ class WrappedCombobox(ttk.Combobox, AbstractUnifiedWidget):
         self.underlying_variable.set(value if isinstance(value, str) else str(value))
 
 
+# Other combination panes and widgets used as utility classes from multiple places within the code.
+class FlexibleTreeview(ttk.Treeview):
+    """A Treeview with a set of methods to help implement flexible column behavior.
+    """
+    def __init__(self, master = None, *pargs, **kwargs):
+        ttk.Treeview.__init__(self, master=master, selectmode='extended', *pargs, **kwargs)
+        self.default_sort = None
+        self.filtered = list()
+        self.make_popups()
+
+    def get_children(self, item=None) -> Tuple[str]:
+        """Gatekeeper function, checking that we are in fact dealing with a Treeview
+        having the expected zero-depth tree-hidden structure, or at least that the
+        caller is not trying to do something incompatible with that assumption, before
+        delegating to the superclass.
+        """
+        assert item is None
+        return ttk.Treeview.get_children(self, item)
+
+    def _children(self, item = None) -> List:      # FIXME: list of what?
+        """Returns all children of the Treeview, including those currently filtered out.
+        Mimics the syntax of get_children, but makes sure the user isn't trying to get
+        the children of an individual item.
+        """
+        assert item is None
+        return list(ttk.Treeview.get_children(self, item)) + self.filtered      # FIXME: annotate types
+
+    def filter(self, filter_proc: Optional[Callable] = None) -> None:
+        """Filter this Treeview using FILTER_PROC, a function which takes the ID of a
+        row in the Treeview and returns False if the line should appear in the
+        Treeview's visible list (i.e., if if should not be filtered out), or True if
+        the Node should not appear (i.e, if it should be filtered out). Lines that are
+        filtered out are detached from the tree and saved in the FlexibleTreeView's
+        .filtered list.
+
+        This function filters the top-level list by applying FILTER_PROC to ALL items
+        in the database, including those that have previously been filtered out:
+        calling .filter() on an already-filtered list applies a new filter to the whole
+        list, not a secondary filter to a list that has already been filtered. There is
+        no need to call .filter(None) manually before re-filtering, because this
+        function already looks at all elements of the list, even if they're
+        disconnected.
+
+        If FILTER_PROC is None (the default), all lines are restored to the top level
+        of the list, i.e. the list is now entirely unfiltered.
+        """
+        for i in self.filtered:
+            try:
+                self.reattach(i, '', -1)
+            except Exception as errrrrrr:
+                print(f"Warning! Could not reattach {i}! The system said: {errrrrrr}")
+        self.filtered = list()
+
+        if not filter_proc:
+            self.re_sort_list()
+            return
+
+        # If we're actually filtering things out, start by clearing the list.
+        for i in self.get_children():
+            if filter_proc(i):
+                self.detach(i)
+                self.filtered.append(i)
+
+        self.re_sort_list()
+
+    def empty_list(self) -> None:
+        """Empty the list by deleting all the children.
+        """
+        self.delete(*self.get_children())
+
+    def re_sort_list(self, new_sort: Optional[Tuple[str, bool]] = None) -> None:
+        """Method that re-sorts the TreeView. If NEW_SORT is None, the previous default
+        sort is used again; if there has never been a previous default sort, a sensible
+        one is chosen and becomes the default sort for the future. If NEW_SORT *is*
+        specified, that sorting method is used, and it also becomes the default sort for
+        future sorts.
+
+        If specified, NEW_SORT should be a 2-tuple: (column name, True or False),
+        where the second parameter is a bool that is passed to the REVERSE parameter
+        of the underlying list's .sort() method.
+        """
+        if len(self['columns']) < 1:                # No columns? There's no data loaded, & no point sorting.
+            return
+        if new_sort:                                # If a new sort is specified, use it (and make it the default)
+            assert isinstance(new_sort, tuple)
+            assert len(new_sort) == 2
+            assert isinstance(new_sort[0], str)
+            assert isinstance(new_sort[1], bool)
+            self.sort_by_column(col=new_sort[0], reverse=new_sort[1])
+        elif self.default_sort:                     # Otherwise, use the default sort, if there is one.
+            self.sort_by_column(col=self.default_sort[0], reverse=self.default_sort[1])
+        else:                                       # Otherwise, figure out a sensible default: first displayed column.
+            try:
+                new_sort = self['displaycolumns'][0]
+            except (IndexError,):                   # Nothing displayed? Yeesh. Use first column found.
+                new_sort = self['columns'][0]
+            self.sort_by_column(col=new_sort, reverse=False)
+
+    def sort_by_column(self, col: str, reverse: bool = False) -> None:
+        """Sort the Treeview in COL order. If REVERSE is True, sort it in reversed COL
+        order. Based partly on https://stackoverflow.com/a/1967793/5562328.
+        """
+        try:
+            assert col in self['displaycolumns']
+        except AssertionError:
+            if len(self['displaycolumns']) > 0:
+                col = self['displaycolumns'][0]
+            else:
+                col = self['columns'][0]
+        self.default_sort = (col, reverse)              # Make this the new default sort for the list.
+
+        l = [(self.set(k, col), k) for k in self.get_children()]
+        if not l:           # If we're dealing with an empty database, don't bother trying to sort, which will throw errors anyway.
+            return
+        l.sort(key=lambda t: utils.default_sort(t[0]), reverse=reverse)
+
+        for index, (_, k) in enumerate(l):                                                  # rearrange items in sorted positions
+            self.move(k, '', index)
+
+        self.heading(col, command=lambda *args: self.sort_by_column(col, not reverse))      # next time, reverse sort
+
+    def move_left(self) -> None:
+        """Move the selected column to the left. Since this callback function doesn't get
+        passed the column number, it relies on that number being stuffed into the
+        Treeview widget as an attribute.
+        """
+        col_name = self.column(self._last_selected_column)['id']
+        try:
+            col_num = self['displaycolumns'].index(col_name)
+            new_columns = list(self['displaycolumns'])
+        except (ValueError,):
+            new_columns = list(self['columns'])
+            col_num = new_columns.index(col_name)
+        if not col_num:     # If we can't find it, or it's column zero, do nothing
+            return
+        new_columns[col_num], new_columns[col_num-1] = new_columns[col_num-1], new_columns[col_num]
+        self.config(displaycolumns=new_columns)
+        utils.prefs.change_column_position_weight(col_name, -1)
+
+    def move_right(self) -> None:
+        """Move the selected column to the right. Since this callback function doesn't get
+        passed the column number, it relies on that number being stuffed into the
+        Treeview widget as an attribute.
+        """
+        col_name = self.column(self._last_selected_column)['id']
+        try:
+            col_num = self['displaycolumns'].index(col_name)
+            new_columns = list(self['displaycolumns'])
+        except (ValueError,):
+            new_columns = list(self['columns'])
+            col_num = new_columns.index(col_name)
+        if col_num + 1 == len(new_columns):
+            return              # If we got None, or were at the end of the list, do nothing.
+        new_columns[col_num], new_columns[col_num+1] = new_columns[col_num+1], new_columns[col_num]
+        self.config(displaycolumns=new_columns)
+        utils.prefs.change_column_position_weight(col_name, 1)
+
+    def hide_column(self, col_name: str) -> None:
+        """Hide the column named COL_NAME. Also adjust column widths accordingly.
+        """
+        # First, get current widths of columns, and calculate total.
+        widths = {c: self.column(c, 'width') for c in self['displaycolumns']}
+        old_width = sum(widths.values())
+
+        # change which columns are displayed.
+        self['displaycolumns'] = [c for c in self['displaycolumns'] if c != col_name]
+
+        # now enlarge each column, using new auto-width of widget to calculate enlargement ratio.
+        new_width = sum([self.column(c, "width") for c in self['displaycolumns']])
+        for c in self['displaycolumns']:
+            self.column(c, width=round(widths[c] * (old_width/new_width)), stretch=True)
+        utils.prefs.change_column_visibility(col_name, False)
+
+    def show_column(self, col_name: str) -> None:
+        """Show the column named COL_NAME, and adjust widths as appropriate.
+        """
+        # First, get current widths of columns, and calculate total.
+        widths = {c: self.column(c, "width") for c in self['displaycolumns']}
+        old_width = sum(widths.values())
+        widths[col_name] = round(old_width / len(widths))
+
+        self.column(col_name, width=widths[col_name])
+
+        # change which columns are displayed
+        self['displaycolumns'] = list(self['displaycolumns']) + [col_name]
+
+        # now shrink each column, calculating shrink ratio.
+        new_width = self.winfo_width()
+        for c in self['displaycolumns']:
+            self.column(c, width=round(widths[c] / (new_width/old_width)), stretch=True)
+        utils.prefs.change_column_visibility(col_name, True)
+
+    def toggle_column_visibility(self, col_name: str) -> None:
+        """Show or hide the chosen column.
+
+        The value in the StringVar associated with the column will already have been
+        updated to indicate the current state of the menu item by the time this callback
+        is executed.
+        """
+        if (self.column_header_popup.column_status[col_name].get() == '0'):
+            self.hide_column(col_name)
+        else:
+            self.show_column(col_name)
+
+    def rebuild_column_heading_popup_menu(self) -> None:
+        """Build the varying part of the menu from the column labels in the Treeview."""
+        if self.column_header_popup.index("end") >= 3:      # If we have existing column entries, remove them.
+            self.column_header_popup.delete(3, "end")
+
+        self.column_header_popup.column_status = {}
+        for col in self['columns']:
+            colvar = tk.StringVar()
+            self.column_header_popup.column_status[col] = colvar
+            self.column_header_popup.add_checkbutton(label=col, variable=colvar, onvalue=True, offvalue=False,
+                                                     command=lambda _col=col: self.toggle_column_visibility(_col))
+            self.column_header_popup.column_status[col].set(int(col in self['displaycolumns']))
+
+    def make_popups(self) -> None:
+        """Make a popup Menu associated with the column header of the Treeview, and save
+        a reference to it in the Treeview's .column_header_popup attribute.
+
+        If other popups are needed, this method should be overridden, and the overriding
+        method should call this method to ensure that the column header popup is
+        properly built and bound to the right-button event.
+        """
+        self.column_header_popup = tk.Menu(self, tearoff=False)
+        self.column_header_popup.add_command(label="Move column left", command=self.move_left)
+        self.column_header_popup.add_command(label="Move column right", command=self.move_right)
+        self.column_header_popup.add_separator()
+        self.rebuild_column_heading_popup_menu()
+        self.column_header_popup.bind("<FocusOut>", lambda *args: self.column_header_popup.unpost())
+        right_click_bind(self, self.popup)
+
+    def popup(self, event) -> None:
+        """Handle popping up the column header menu if the click was in the column header.
+        Otherwise, do nothing. Note that un-popping the menu is a separate task handled
+        when the menu loses focus. #FIXME: we really need to test this on a non-Linux
+        system. (All of the popup menu code needs to be tested on another OS, really.)
+        """
+        region = self.identify("region", event.x, event.y)
+        if region == "heading":
+            self._last_selected_column = self.identify_column(event.x)
+            self.rebuild_column_heading_popup_menu()
+            self.column_header_popup.post(event.x_root, event.y_root)
+            self.column_header_popup.focus_set()
+
+
 # This scheduler stores and dispatches snippets of code. It's used by MainWindow to queue GUI-updating code that needs
 # to be executed from the main execution thread but needs to be queued from another thread.
 class TaskScheduler(object):
@@ -983,7 +1234,7 @@ class TaskScheduler(object):
 
             data = self.to_execute.popleft()
             data['task'](*data['pargs'], **data['kwargs'])
-            self.parent_window.after(100, self.execute_one)
+            self.parent_window.after(10, self.execute_one)
 
 
 # GUI tools for redirecting output streams to GUI widgets
@@ -1384,12 +1635,7 @@ class ShellQuotedParametersPane(ttk.Frame):
            structure as is documented in the helper function get_data_from_user(), below.
            """
         ttk.Frame.__init__(self, parent, *pargs, **kwargs)
-        self.make_widgets(suppress_label=suppress_label, suppress_note=suppress_note)
 
-    def make_widgets(self, suppress_label: bool = False,
-                     suppress_note: bool = False):
-        """Sets up the frame.
-        """
         if not suppress_label:
             self.label = ttk.Label(self, text=self.label_text)
             self.label.grid(row=0, column=0, sticky=tk.E)
@@ -1483,16 +1729,6 @@ class EditableListPane(ttk.Frame, AbstractUnifiedWidget):
                  items: Iterable[str] = (),
                  addfunc: Optional[Callable] = None,
                  **kwargs):
-        assert items, "ERROR! No items specified when trying to create an EditableListPane!"
-        assert isinstance(items, Iterable), f"ERROR! values supplied as ITEMS for an EditableListPane must be supplied as an iterable of strings, but instead {items} (type {type(items)}) was specified!!"
-        for i in items:
-            assert isinstance(i, str), f"ERROR! Item {i} specified as an option for the EditableListPane is not a string!"
-
-        ttk.Frame.__init__(self, parent, *pargs, **kwargs)
-        self.addfunc = addfunc
-        self.make_widgets(items)
-
-    def make_widgets(self, items: Iterable[str]) -> None:
         """Create the widgets composing the Pane. The pane layout consists of either six
         or seven rows, depending on whether an ADDFUNC is supplied (and therefore
         whether room needs to be made for an ADD button). The listbox is in the left
@@ -1511,6 +1747,14 @@ class EditableListPane(ttk.Frame, AbstractUnifiedWidget):
         5               add                 blank
         6               blank
         """
+        assert items, "ERROR! No items specified when trying to create an EditableListPane!"
+        assert isinstance(items, Iterable), f"ERROR! values supplied as ITEMS for an EditableListPane must be supplied as an iterable of strings, but instead {items} (type {type(items)}) was specified!!"
+        for i in items:
+            assert isinstance(i, str), f"ERROR! Item {i} specified as an option for the EditableListPane is not a string!"
+
+        ttk.Frame.__init__(self, parent, *pargs, **kwargs)
+        self.addfunc = addfunc
+
         num_rows = 7 if self.addfunc else 6
 
         self.listbox = WrappedListbox(self, options=items, selectmode='browse', height=4)
@@ -1636,23 +1880,17 @@ class DataGetter(ttk.Frame, AbstractUnifiedWidget):
     the user. Needs to be put into a dialog window, of course; get_data_from_user(),
     below, does that and handles the resulting user actions.
     """
+    defaults_template = {'validator': None, 'masseuse': None}
+
     def __init__(self, parent: Union[Type[ttk.Frame], Type[tk.Toplevel], Type[tk.Tk]],
                  data_needed: Dict[str, Any],
                  *pargs, **kwargs):
         """A Frame containing widgets that, together, prompt the user for the data_needed.
         A PARENT Frame must be passed in, and a data_needed dictionary, which has the same
         structure as is documented in the helper function get_data_from_user(), below.
-        """
-        assert data_needed, "No data requested from DataGetter.__init__()!"
-        ttk.Frame.__init__(self, parent, *pargs, **kwargs)
-        self.data_needed = data_needed
-        self.make_widgets()
 
-    def make_widgets(self) -> None:
-        """Iterates over the (key, data) pairs in self.data_needed and constructs a form
-        requesting that information. If there are at least as many options as in
-        pref('options-for-scrollbar'), a vertical scroll bar is created so that the
-        options pane can be scrolled vertically.
+        Creates the widgets by iterating over the (key, data) pairs in
+        self.data_needed and constructs a form requesting that information.
 
         # FIXME! Currently, the supplied default values are validated. This is a bad
         idea, though I'm leaving it in place during development: I want to catch any of
@@ -1661,10 +1899,17 @@ class DataGetter(ttk.Frame, AbstractUnifiedWidget):
         determine a real value, and we need the dialog-box UI to not barf at the data
         when this happens.
         """
+
+        assert data_needed, "No data requested from DataGetter.__init__()!"
+        ttk.Frame.__init__(self, parent, *pargs, **kwargs)
+        self.data_needed = data_needed
+
+        # create the widgets for the DataGetter.
         grid = ttk.Frame(self)
         grid.pack(side=tk.LEFT, fill=tk.BOTH, expand=tk.YES)
         focus_given = False
         for row_num, (name, constraints) in enumerate(self.data_needed.items()):
+            constraints = dict(collections.ChainMap(constraints, DataGetter.defaults_template))
             left_label = ttk.Label(grid, text=(name.strip() + ": " if name.strip() else name.strip()))
             left_label.grid(column=0, row=row_num, sticky=(tk.E + tk.N + tk.S))
             if constraints['kind'] != EditableListPane:
@@ -1683,7 +1928,7 @@ class DataGetter(ttk.Frame, AbstractUnifiedWidget):
                 choose_file_button = ttk.Button(grid, text="Choose ...", command=fill_selected_directory_path_button_factory(right_field))
                 choose_file_button.grid(column=2, row=row_num, sticky=(tk.W + tk.E))
             elif constraints['kind'] == list:
-                assert ('validator' not in constraints) or (constraints['validator'] is None), f"Item {name} requested from DataGetter is a ListBox, but was passed a VALIDATOR function, which is not allowed!"
+                assert constraints['validator'] is None, f"Item {name} requested from DataGetter is a ListBox, but was passed a VALIDATOR function, which is not allowed!"
                 assert isinstance(constraints['initial'], Iterable), f"Item {name} requested from DataGetter is supposed to be a Combobox, but specified Combobox options don't make sense"
                 assert len(constraints['initial']) >= 1, f"Item {name} is supposed to be a ListBox, but fewer than one option were provided to the constructor!"
                 right_field = WrappedCombobox(grid, height=min(5, len(constraints['initial'])), exportselection=False)
@@ -1706,8 +1951,6 @@ class DataGetter(ttk.Frame, AbstractUnifiedWidget):
             elif constraints['kind'] == bool:
                 right_field = WrappedCheckbutton(grid)
                 right_field.grid(column=1, row=row_num, sticky=tk.W, columnspan=2)
-                if ('initial' in constraints) and (constraints['initial']):
-                    right_field._setval(True)
             elif constraints['kind'] == ProcessingParameterPane:
                 right_field = ProcessingParameterPane(grid)
                 right_field.grid(column=1, row=row_num, sticky=(tk.W + tk.E), columnspan=2)
@@ -1729,25 +1972,26 @@ class DataGetter(ttk.Frame, AbstractUnifiedWidget):
                                                addfunc=addfunc)
                 right_field.grid(column=1, row=row_num, sticky=(tk.W + tk.S + tk.E + tk.N), columnspan=2)
             else:
-                raise RuntimeError(f"make_widgets() was requested to get data of type {constraints['kind']} for field "
+                raise RuntimeError(f"DataGetter was requested to get data of type {constraints['kind']} for field "
                                    f"{name}; no idea how to comply!")
             if ('initial' in constraints) and (constraints['initial'] is not None):
                 if isinstance(constraints['initial'], str) and (isinstance(constraints['kind'], type)) and (constraints['kind'] != str):
                     try:
                         _ = constraints['kind'](constraints['initial'])
                     except (ValueError,):
-                        raise RuntimeError(f'make_widgets() was requested to get data of type {constraints["kind"]} for '
+                        raise RuntimeError(f'DataGetter was requested to get data of type {constraints["kind"]} for '
                                            f'label {name} but passed incompatible initial value {constraints["initial"]}!')
                 if (constraints['validator']) and (not constraints['validator'](constraints['initial'])):
-                    raise RuntimeError(f"make_widgets() was passed default value {constraints['initial']} for label "
+                    raise RuntimeError(f"DataGetter was passed default value {constraints['initial']} for label "
                                        f"{name}, but that value doesn't validate!")
                 if constraints['kind'] == bool:
-                    right_field.underlying_variable.set(int(constraints['initial']))
+                    right_field._setval(bool(constraints['initial']))
                 elif constraints['kind'] == list:
                     right_field.current(0)
                 elif constraints['kind'] not in (EditableListPane, 'text'):
                     right_field.insert(0, str(constraints['initial']))
-            constraints['widget'] = right_field                # keep a reference to the created widget
+            constraints['widget'] = right_field         # keep a reference to the created widget
+            self.data_needed[name] = constraints        # we've been working with a modified copy. Copy it back.
             grid.rowconfigure(row_num, weight=1)
         grid.columnconfigure(1, weight=1)
 
@@ -1796,7 +2040,7 @@ class DataGetter(ttk.Frame, AbstractUnifiedWidget):
                 data = Path(constraints['widget']._getval())
             else:
                 data = constraints['kind'](constraints['widget']._getval())
-            if ('masseuse' in constraints) and (constraints['masseuse']):
+            if constraints['masseuse']:
                 data = constraints['masseuse'](data)
             ret[name] = data
         return ret
@@ -1959,9 +2203,11 @@ def get_data_from_user(data_needed: Dict[str, dict],
     editable label created instead of a control or text-entry field. In this case,
     'validator' must be None, and 'initial' must be the text of the label to be
     displayed. The displayed label will still have a two-column setup, like the rest
-    of the dialog box, along the form of [text of 'label']: [text of 'initial'].
-    The return value for the 'text' label will be the contents of the 'initial'
-    field.
+    of the dialog box, along the form of [text of 'label']: [text of 'initial']. (If
+    [test of "label"] is a blank or whitespace-only string, it will be omitted, and
+    so will the colon; but the resulting [text of "initial"] text will still only
+    be in the second column.)  The return value for the 'text' label will be the
+    contents of the 'initial' field.
 
     If 'kind' is the FileTaggerPane or ProcessingParameterPane types, that pane will
     be created and its relevant data will be returned.
@@ -1989,10 +2235,10 @@ def get_data_from_user(data_needed: Dict[str, dict],
     entered by the user so that the user knows how to correct the problem.
 
     If 'initial' isn't specified, the default value for the type's constructor is
-    used (zero, False, empty string). If it is, must pass validation according to
-    the 'validator' parameter. Note that 'initial' has a different meaning if 'kind'
-    is the list type: it specifies the options avilable in the combobox that is
-    presented to the user.
+    used (zero, False, empty string). If it IS specified, it must pass validation
+    according to the 'validator' parameter. Note that 'initial' has a different
+    meaning if 'kind' is the list type: it specifies the options available in the
+    combobox that is presented to the user.
     """
     assert data_needed, "No data requested in request to get_data_from_user()!"
 
@@ -2123,11 +2369,18 @@ def do_tag_files(which_files: Iterable[Path],
 
 
 class StatusBar(ttk.Label):
-    def __init__(self, parent, *pargs, **kwargs):
+    default_text = "Ready."
+
+    def __init__(self, parent: Type[tk.Widget],
+                 *pargs,
+                 initial_messages: Iterable[str] = ('No file open.',),
+                 default_text: Optional[str] = None,
+                 **kwargs):
         ttk.Label.__init__(self, parent, *pargs, **kwargs, anchor='w', relief=tk.SUNKEN)
+        self.default_text = default_text or self.default_text
         self.config(font=pref('statusbar-font'))
         self.receptive = True
-        self.message_queue = collections.deque(['No file open.'])
+        self.message_queue = collections.deque(initial_messages)
         self.rotate_text_queue()
 
     def rotate_text_queue(self) -> None:
@@ -2159,40 +2412,11 @@ class StatusBar(ttk.Label):
             self.rotate_text_queue()
         self.update_idletasks()
 
-    def set_default_text(self, immediate=False) -> None:
-        """Set the status bar text to its default value, which gives the user some stats
-        about current database size, number of currently displayed (not-filtered-out)
-        items, and number of currently selected rows.
-
-        If IMMEDIATE is True, empty the messages-to-display queue and then force the
-        default text to be displayed immediately.
+    def set_default_text(self, immediate: bool = False) -> None:
+        """The easiest way to set the default text is to specify it as a construction
+        parameter, or assign it to the relevant class-level attribute.
         """
-        if self.master.displayed_database and len(self.master.displayed_database):
-            cur_sel = self.master.video_list.scroller.the_list.selection()
-            len_cur_sel = len(cur_sel)
-            shown_items = len(self._root().video_list.scroller.the_list.get_children())
-            total_items = len(self._root().displayed_database)
-
-            if len_cur_sel == 1:
-                text = f'"{cur_sel[0]}" selected'
-            elif len_cur_sel > 1:
-                text = f"{len_cur_sel} files selected"
-            else:
-                text = ''
-
-            if shown_items < total_items:
-                addl_text = f'showing {shown_items} of {total_items} media files in this database'
-            else:
-                addl_text = f"{total_items} media files in this database"
-
-            if text:
-                text = f"{text} ({addl_text})."
-            else:
-                text = addl_text + '.'
-
-        else:
-            text = "No media files in this database."
-        self.set_text(text, immediate=immediate)
+        self.set_text(self.default_text, immediate=immediate)
 
     def queue_default_text(self) -> None:
         """Convenience function: more self-documenting code.
@@ -2725,32 +2949,8 @@ class DatabaseInfoWindow(tk.Toplevel):
         self.parent_window = parent_window
         self.which_database = which_database
         self.protocol("WM_DELETE_WINDOW", self.do_close)
-        self.make_widgets()
-        self.parent_window.subwindows['database info'] = self
-        self.lift()
-        parent_window.set_default_window_status(True)
 
-    @status_bar_announce_bracket('Analyzing database ...')
-    def update_displayed_data(self) -> None:
-        """Update the database info we're displaying. Called when the dialog box is set up,
-        and sometimes when data-changed events occur.
-        """
-        self.location_label.config(text=str(self.which_database.file_location.resolve().parent))
-        self.when_created_label.config(text=self.which_database.metadata['database created'])
-        self.num_files_tracked_label.config(text=str(len(self.which_database)))
-        self.num_to_process_label.config(text=str(self.which_database._num_videos_to_process))
-        self.tagged_files_label.config(text=f"{self.which_database._num_incrementally_tagged_files} "
-                                            f"({self.which_database._num_incrementally_skipped_files} "
-                                            f"temporarily skipped)")
-        self.num_tags_label.config(text=str(len(self.which_database.all_tags)))
-        self.tracks_videos_checkbutton._setval(self.which_database.settings['include video'])
-        self.tracks_audio_checkbutton._setval(self.which_database.settings['include audio'])
-        self.tracks_other_checkbutton._setval(self.which_database.settings['include others'])
-
-    def make_widgets(self) -> None:
-        """Set up the widgets describing the database and allowing the metadata to be
-        edited.
-        """
+        # now, make the window's widgets
         content = ttk.Frame(self, padding=5)
 
         ttk.Label(content, text="Location: ").grid(row=0, column=0, sticky=tk.E)
@@ -2805,10 +3005,31 @@ class DatabaseInfoWindow(tk.Toplevel):
         ttk.Button(content, text="OK", command=self.handle_OK).grid(row=100, column=3, sticky=tk.E)
 
         content.columnconfigure(1, weight=1)
-        content.grid(row=0, column=0, sticky=(tk.W, tk.N, tk.E, tk.S))
+        content.grid(row=0, column=0, sticky=(tk.W + tk.N + tk.E + tk.S))
         self.update_displayed_data()
         self.columnconfigure(0, weight=1)
         self.rowconfigure(0, weight=1)
+
+        self.parent_window.subwindows['database info'] = self
+        self.lift()
+        parent_window.set_default_window_status(True)
+
+    @status_bar_announce_bracket('Analyzing database ...')
+    def update_displayed_data(self) -> None:
+        """Update the database info we're displaying. Called when the dialog box is set up,
+        and sometimes when data-changed events occur.
+        """
+        self.location_label.config(text=str(self.which_database.file_location.resolve().parent))
+        self.when_created_label.config(text=self.which_database.metadata['database created'])
+        self.num_files_tracked_label.config(text=str(len(self.which_database)))
+        self.num_to_process_label.config(text=str(self.which_database._num_videos_to_process))
+        self.tagged_files_label.config(text=f"{self.which_database._num_incrementally_tagged_files} "
+                                            f"({self.which_database._num_incrementally_skipped_files} "
+                                            f"temporarily skipped)")
+        self.num_tags_label.config(text=str(len(self.which_database.all_tags)))
+        self.tracks_videos_checkbutton._setval(self.which_database.settings['include video'])
+        self.tracks_audio_checkbutton._setval(self.which_database.settings['include audio'])
+        self.tracks_other_checkbutton._setval(self.which_database.settings['include others'])
 
     def handle_OK(self) -> None:
         """Handle the OK button in the dialog box.
@@ -2914,9 +3135,8 @@ class BatchProcessingProgressWindow(tk.Toplevel):
         tk.Toplevel.__init__(self, parent, *pargs, **kwargs)
         self.actual_cancel_func = None
         self.parent = parent
-        self.make_widgets()
 
-    def make_widgets(self) -> None:
+        # make the window's widgets
         button_pane = ttk.Frame(self)
         button_pane.pack(side=tk.BOTTOM, fill=tk.X)
         self.OK_button = ttk.Button(button_pane, text="OK", command=self.destroy)
@@ -3046,7 +3266,7 @@ class PrefsWindow(tk.Toplevel):
 
     @classmethod
     def check_prefs_tab_validity(cls) -> None:
-        """Check to be sure that every Prefs key in utils.defaults is either assigned
+        """Check to be sure that every Prefs key in utils. defaults is either assigned
         to a tab, or in the undisplayed_prefs list.
         """
         known_data_points = set(cls.undisplayed_prefs)
@@ -3131,5 +3351,3 @@ class PrefsWindow(tk.Toplevel):
     def handle_cancel(self) -> None:
         self._root().subwindows['preferences'] = None
         self.destroy()
-
-

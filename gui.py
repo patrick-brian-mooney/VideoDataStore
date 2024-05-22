@@ -8,6 +8,7 @@ released under the GNU GPL, either version 3 or (at your option) any later
 version. See the file LICENSE.md for details.
 """
 
+
 try:
     import pyximport; pyximport.install()           # FIXME! decide whether we actually want to do this
 except ImportError:
@@ -27,7 +28,7 @@ import subprocess
 import sys
 import time
 
-from typing import Callable, Generator, Iterable, List, Optional, Tuple, Union
+from typing import Callable, Generator, Iterable, List, Optional, Tuple, Type, Union
 
 import tkinter as tk
 from tkinter import ttk
@@ -45,252 +46,6 @@ import vds.plugins as plugins
 
 
 # Next, definitions of tKinter-based classes used to construct the main window.
-class FlexibleTreeview(ttk.Treeview):
-    """A Treeview with a set of methods to help implement flexible column behavior.
-    """
-    def __init__(self, master = None, *pargs, **kwargs):
-        ttk.Treeview.__init__(self, master=master, selectmode='extended', *pargs, **kwargs)
-        self.default_sort = None
-        self.filtered = list()
-        self.make_popups()
-
-    def get_children(self, item=None) -> Tuple[str]:
-        """Gatekeeper function, checking that we are in fact dealing with a Treeview
-        having the expected zero-depth tree-hidden structure, or at least that the
-        caller is not trying to do something incompatible with that assumption, before
-        delegating to the superclass.
-        """
-        assert item is None
-        return ttk.Treeview.get_children(self, item)
-
-    def _children(self, item = None) -> List:      # FIXME: list of what?
-        """Returns all children of the Treeview, including those currently filtered out.
-        Mimics the syntax of get_children, but makes sure the user isn't trying to get
-        the children of an individual item.
-        """
-        assert item is None
-        return list(ttk.Treeview.get_children(self, item)) + self.filtered      # FIXME: annotate types
-
-    def filter(self, filter_proc: Optional[Callable] = None) -> None:
-        """Filter this Treeview using FILTER_PROC, a function which takes the ID of a
-        row in the Treeview and returns False if the line should appear in the
-        Treeview's visible list (i.e., if if should not be filtered out), or True if
-        the Node should not appear (i.e, if it should be filtered out). Lines that are
-        filtered out are detached from the tree and saved in the FlexibleTreeView's
-        .filtered list.
-
-        This function filters the top-level list by applying FILTER_PROC to ALL items
-        in the database, including those that have previously been filtered out:
-        calling .filter() on an already-filtered list applies a new filter to the whole
-        list, not a secondary filter to a list that has already been filtered. There is
-        no need to call .filter(None) manually before re-filtering, because this
-        function already looks at all elements of the list, even if they're
-        disconnected.
-
-        If FILTER_PROC is None (the default), all lines are restored to the top level
-        of the list, i.e. the list is now entirely unfiltered.
-        """
-        for i in self.filtered:
-            try:
-                self.reattach(i, '', -1)
-            except Exception as errrrrrr:
-                print(f"Warning! Could not reattach {i}! The system said: {errrrrrr}")
-        self.filtered = list()
-
-        if not filter_proc:
-            self.re_sort_list()
-            return
-
-        # If we're actually filtering things out, start by clearing the list.
-        for i in self.get_children():
-            if filter_proc(i):
-                self.detach(i)
-                self.filtered.append(i)
-
-        self.re_sort_list()
-
-    def empty_list(self) -> None:
-        """Empty the list by deleting all the children.
-        """
-        self.delete(*self.get_children())
-
-    def re_sort_list(self, new_sort: Optional[Tuple[str, bool]] = None) -> None:
-        """Method that re-sorts the TreeView. If NEW_SORT is None, the previous default
-        sort is used again; if there has never been a previous default sort, a sensible
-        one is chosen and becomes the default sort for the future. If NEW_SORT *is*
-        specified, that sorting method is used, and it also becomes the default sort for
-        future sorts.
-
-        If specified, NEW_SORT should be a 2-tuple: (column name, True or False),
-        where the second parameter is a bool that is passed to the REVERSE parameter
-        of the underlying list's .sort() method.
-        """
-        if len(self['columns']) < 1:                # No columns? There's no data loaded, & no point sorting.
-            return
-        if new_sort:                                # If a new sort is specified, use it (and make it the default)
-            assert isinstance(new_sort, tuple)
-            assert len(new_sort) == 2
-            assert isinstance(new_sort[0], str)
-            assert isinstance(new_sort[1], bool)
-            self.sort_by_column(col=new_sort[0], reverse=new_sort[1])
-        elif self.default_sort:                     # Otherwise, use the default sort, if there is one.
-            self.sort_by_column(col=self.default_sort[0], reverse=self.default_sort[1])
-        else:                                       # Otherwise, figure out a sensible default: first displayed column.
-            try:
-                new_sort = self['displaycolumns'][0]
-            except (IndexError,):                   # Nothing displayed? Yeesh. Use first column found.
-                new_sort = self['columns'][0]
-            self.sort_by_column(col=new_sort, reverse=False)
-
-    def sort_by_column(self, col: str, reverse: bool = False) -> None:
-        """Sort the Treeview in COL order. If REVERSE is True, sort it in reversed COL
-        order. Based partly on https://stackoverflow.com/a/1967793/5562328.
-        """
-        try:
-            assert col in self['displaycolumns']
-        except AssertionError:
-            if len(self['displaycolumns']) > 0:
-                col = self['displaycolumns'][0]
-            else:
-                col = self['columns'][0]
-        self.default_sort = (col, reverse)              # Make this the new default sort for the list.
-
-        l = [(self.set(k, col), k) for k in self.get_children()]
-        if not l:           # If we're dealing with an empty database, don't bother trying to sort, which will throw errors anyway.
-            return
-        l.sort(key=lambda t: utils.default_sort(t[0]), reverse=reverse)
-
-        for index, (_, k) in enumerate(l):                                                  # rearrange items in sorted positions
-            self.move(k, '', index)
-
-        self.heading(col, command=lambda *args: self.sort_by_column(col, not reverse))      # next time, reverse sort
-
-    def move_left(self) -> None:
-        """Move the selected column to the left. Since this callback function doesn't get
-        passed the column number, it relies on that number being stuffed into the
-        Treeview widget as an attribute.
-        """
-        col_name = self.column(self._last_selected_column)['id']
-        try:
-            col_num = self['displaycolumns'].index(col_name)
-            new_columns = list(self['displaycolumns'])
-        except (ValueError,):
-            new_columns = list(self['columns'])
-            col_num = new_columns.index(col_name)
-        if not col_num:     # If we can't find it, or it's column zero, do nothing
-            return
-        new_columns[col_num], new_columns[col_num-1] = new_columns[col_num-1], new_columns[col_num]
-        self.config(displaycolumns=new_columns)
-        utils.prefs.change_column_position_weight(col_name, -1)
-
-    def move_right(self) -> None:
-        """Move the selected column to the right. Since this callback function doesn't get
-        passed the column number, it relies on that number being stuffed into the
-        Treeview widget as an attribute.
-        """
-        col_name = self.column(self._last_selected_column)['id']
-        try:
-            col_num = self['displaycolumns'].index(col_name)
-            new_columns = list(self['displaycolumns'])
-        except (ValueError,):
-            new_columns = list(self['columns'])
-            col_num = new_columns.index(col_name)
-        if col_num + 1 == len(new_columns):
-            return              # If we got None, or were at the end of the list, do nothing.
-        new_columns[col_num], new_columns[col_num+1] = new_columns[col_num+1], new_columns[col_num]
-        self.config(displaycolumns=new_columns)
-        utils.prefs.change_column_position_weight(col_name, 1)
-
-    def hide_column(self, col_name: str) -> None:
-        """Hide the column named COL_NAME. Also adjust column widths accordingly.
-        """
-        # First, get current widths of columns, and calculate total.
-        widths = {c: self.column(c, 'width') for c in self['displaycolumns']}
-        old_width = sum(widths.values())
-
-        # change which columns are displayed.
-        self['displaycolumns'] = [c for c in self['displaycolumns'] if c != col_name]
-
-        # now enlarge each column, using new auto-width of widget to calculate enlargement ratio.
-        new_width = sum([self.column(c, "width") for c in self['displaycolumns']])
-        for c in self['displaycolumns']:
-            self.column(c, width=round(widths[c] * (old_width/new_width)), stretch=True)
-        utils.prefs.change_column_visibility(col_name, False)
-
-    def show_column(self, col_name: str) -> None:
-        """Show the column named COL_NAME, and adjust widths as appropriate.
-        """
-        # First, get current widths of columns, and calculate total.
-        widths = {c: self.column(c, "width") for c in self['displaycolumns']}
-        old_width = sum(widths.values())
-        widths[col_name] = round(old_width / len(widths))
-
-        self.column(col_name, width=widths[col_name])
-
-        # change which columns are displayed
-        self['displaycolumns'] = list(self['displaycolumns']) + [col_name]
-
-        # now shrink each column, calculating shrink ratio.
-        new_width = self.winfo_width()
-        for c in self['displaycolumns']:
-            self.column(c, width=round(widths[c] / (new_width/old_width)), stretch=True)
-        utils.prefs.change_column_visibility(col_name, True)
-
-    def toggle_column_visibility(self, col_name: str) -> None:
-        """Show or hide the chosen column.
-
-        The value in the StringVar associated with the column will already have been
-        updated to indicate the current state of the menu item by the time this callback
-        is executed.
-        """
-        if (self.column_header_popup.column_status[col_name].get() == '0'):
-            self.hide_column(col_name)
-        else:
-            self.show_column(col_name)
-
-    def rebuild_column_heading_popup_menu(self) -> None:
-        """Build the varying part of the menu from the column labels in the Treeview."""
-        if self.column_header_popup.index("end") >= 3:      # If we have existing column entries, remove them.
-            self.column_header_popup.delete(3, "end")
-
-        self.column_header_popup.column_status = {}
-        for col in self['columns']:
-            colvar = tk.StringVar()
-            self.column_header_popup.column_status[col] = colvar
-            self.column_header_popup.add_checkbutton(label=col, variable=colvar, onvalue=True, offvalue=False,
-                                                     command=lambda _col=col: self.toggle_column_visibility(_col))
-            self.column_header_popup.column_status[col].set(int(col in self['displaycolumns']))
-
-    def make_popups(self) -> None:
-        """Make a popup Menu associated with the column header of the Treeview, and save
-        a reference to it in the Treeview's .column_header_popup attribute.
-
-        If other popups are needed, this method should be overriden, and the overriding
-        method should call this method to ensure that the column header popup is
-        properly built and bound to the right-button event.
-        """
-        self.column_header_popup = tk.Menu(self, tearoff=False)
-        self.column_header_popup.add_command(label="Move column left", command=self.move_left)
-        self.column_header_popup.add_command(label="Move column right", command=self.move_right)
-        self.column_header_popup.add_separator()
-        self.rebuild_column_heading_popup_menu()
-        self.column_header_popup.bind("<FocusOut>", lambda *args: self.column_header_popup.unpost())
-        gu.right_click_bind(self, self.popup)
-
-    def popup(self, event) -> None:
-        """Handle popping up the column header menu if the click was in the column header.
-        Otherwise, do nothing. Note that un-popping the menu is a separate task handled
-        when the menu loses focus. #FIXME: we really need to test this on a non-Linux
-        system. (All of the popup menu code needs to be tested on another OS, really.)
-        """
-        region = self.identify("region", event.x, event.y)
-        if region == "heading":
-            self._last_selected_column = self.identify_column(event.x)
-            self.rebuild_column_heading_popup_menu()
-            self.column_header_popup.post(event.x_root, event.y_root)
-            self.column_header_popup.focus_set()
-
-
 class FileInfoWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
     """Window allowing for the display and editing of the info for a single file.
     """
@@ -305,38 +60,8 @@ class FileInfoWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         self.initial_tags = set(which_database.get_tags(which_file))
         self.initial_processing = which_database[which_file]['next_processing'] if 'next_processing' in which_database[which_file] else [][:]
         self.protocol("WM_DELETE_WINDOW", self.handle_cancel)
-        self.make_widgets()
 
-    def update_displayed_info(self) -> None:
-        file_info = self.which_database[self.which_file]
-
-        self.full_path_label._setval(self.which_file.resolve().parent)
-        self.originally_cached_label._setval(utils.time_str_from_timestamp(file_info['file_metadata']['cache_time']))
-        self.cached_info_updated_label._setval(utils.time_str_from_timestamp(file_info['original_mdate']))
-        self.last_modification_label._setval(utils.time_str_from_timestamp(file_info['file_metadata']['st_mtime']))
-        self.file_size_label._setval(f"{file_info['file_metadata']['st_size']} bytes")
-        self.media_playtime_label._setval(file_info['movie_metadata']['length'])
-
-        self.media_bitrate_label._setval(file_info['movie_metadata']['bitrate'])
-        self.total_num_streams._setval(len(file_info['movie_metadata']['all_streams']))
-        self.num_audio_streams._setval(file_info['movie_metadata']['audio stream count'])
-        self.audio_sample_rate_label._setval(file_info['movie_metadata']['audio sample rate'])
-        self.audio_channels_label._setval(file_info['movie_metadata']['audio channels'])
-        self.num_video_streams_label._setval(file_info['movie_metadata']['video stream count'])
-        self.vid_dimensions_label._setval(f"{file_info['movie_metadata']['frame width']} x {file_info['movie_metadata']['frame height']}")
-
-        self.recompressed_label._setval(file_info['recompressed'] if 'recompressed' in file_info else False)
-        inc_tagged_str = str(file_info['incrementally_tagged'] if 'incrementally_tagged' in file_info else False)
-        if ('incremental_temp_skip' in file_info) and (file_info['incremental_temp_skip']):
-            inc_tagged_str += " (skipped during this tagging pass)"
-        self.incremental_tag_label._setval(inc_tagged_str)
-
-        self.tags_pane.set_tags(self.which_database.get_tags(self.which_file))
-        self.params_pane.set_params(self.which_database[self.which_file]['next_processing'])
-
-        self.title(f"Details: {self.which_file.name}")
-
-    def make_widgets(self) -> None:
+        # now create widgets inside the window.
         content = ttk.Frame(self, padding=5)
 
         ttk.Label(content, text="Full path: ").grid(row=0, column=0, sticky=tk.E)
@@ -418,6 +143,35 @@ class FileInfoWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         self.columnconfigure(1, weight=1)
 
         self.update_displayed_info()
+
+    def update_displayed_info(self) -> None:
+        file_info = self.which_database[self.which_file]
+
+        self.full_path_label._setval(self.which_file.resolve().parent)
+        self.originally_cached_label._setval(utils.time_str_from_timestamp(file_info['file_metadata']['cache_time']))
+        self.cached_info_updated_label._setval(utils.time_str_from_timestamp(file_info['original_mdate']))
+        self.last_modification_label._setval(utils.time_str_from_timestamp(file_info['file_metadata']['st_mtime']))
+        self.file_size_label._setval(f"{file_info['file_metadata']['st_size']} bytes")
+        self.media_playtime_label._setval(file_info['movie_metadata']['length'])
+
+        self.media_bitrate_label._setval(file_info['movie_metadata']['bitrate'])
+        self.total_num_streams._setval(len(file_info['movie_metadata']['all_streams']))
+        self.num_audio_streams._setval(file_info['movie_metadata']['audio stream count'])
+        self.audio_sample_rate_label._setval(file_info['movie_metadata']['audio sample rate'])
+        self.audio_channels_label._setval(file_info['movie_metadata']['audio channels'])
+        self.num_video_streams_label._setval(file_info['movie_metadata']['video stream count'])
+        self.vid_dimensions_label._setval(f"{file_info['movie_metadata']['frame width']} x {file_info['movie_metadata']['frame height']}")
+
+        self.recompressed_label._setval(file_info['recompressed'] if 'recompressed' in file_info else False)
+        inc_tagged_str = str(file_info['incrementally_tagged'] if 'incrementally_tagged' in file_info else False)
+        if ('incremental_temp_skip' in file_info) and (file_info['incremental_temp_skip']):
+            inc_tagged_str += " (skipped during this tagging pass)"
+        self.incremental_tag_label._setval(inc_tagged_str)
+
+        self.tags_pane.set_tags(self.which_database.get_tags(self.which_file))
+        self.params_pane.set_params(self.which_database[self.which_file]['next_processing'])
+
+        self.title(f"Details: {self.which_file.name}")
 
     def close_window(self) -> None:
         """Handles the window-destroying moment. Does not extract and update data. Does not
@@ -540,12 +294,8 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         self.current_file = None
         self.num_already_tagged_files = num_already_tagged_files
         self.parent_window = parent_window
-        self.make_widgets()
-        self.display_next_file()
 
-    def make_widgets(self) -> None:
-        """Set up the widgets in the dialog box.
-        """
+        # now, create the dialog's widgets.
         self.make_window_menus()
         content = ttk.Frame(self, padding=5)
 
@@ -572,6 +322,8 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
 
         content.columnconfigure(0, weight=1)
         content.grid(row=0, column=0, sticky=(tk.W, tk.N, tk.E, tk.S))
+
+        self.display_next_file()
 
     def make_window_menus(self) -> None:
         """Add utility menus to the top of the dialog, so the user can do various
@@ -958,12 +710,12 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         pass        # intentionally ignore this event.
 
 
-class ProcessingTreeView(FlexibleTreeview):
+class ProcessingTreeView(gu.FlexibleTreeview):
     """A Treeview scroller used to display the list of files waiting to be processed in
     the next batch-processing run.
     """
     def __init__(self, *pargs, **kwargs):
-        FlexibleTreeview.__init__(self, *pargs, **kwargs)
+        gu.FlexibleTreeview.__init__(self, *pargs, **kwargs)
         self['show'] = 'headings'
         columns = ('file', 'parameters')
         self['columns'] = columns
@@ -984,11 +736,11 @@ class ProcessingTreeView(FlexibleTreeview):
             self.insert('', 'end', iid=f, text=f, values=(f, shlex.join(db[f]['next_processing'])))
 
 
-class TagsTreeView(FlexibleTreeview):
+class TagsTreeView(gu.FlexibleTreeview):
     """A TreeView scroller used to display the list of all tags in the database.
     """
     def __init__(self, *pargs, **kwargs) -> None:
-        FlexibleTreeview.__init__(self, *pargs, **kwargs)
+        gu.FlexibleTreeview.__init__(self, *pargs, **kwargs)
         self['show'] = 'headings'
         columns = ('tag', 'count')
         self['columns'] = columns
@@ -1067,7 +819,7 @@ class TagsTreeView(FlexibleTreeview):
         """
         region = self.identify("region", event.x, event.y)
         if region == "heading":
-            FlexibleTreeview.popup(self, event)     # headings are handled by the superclass!
+            gu.FlexibleTreeview.popup(self, event)     # headings are handled by the superclass!
         else:
             self.column_body_popup.post(event.x_root, event.y_root)
             self.column_body_popup.focus_set()
@@ -1084,9 +836,8 @@ class ProcessingQueueWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         self.displayed_database = database_to_display
         self.title(f"Files to process in {database_to_display.file_location.name}")
         self.protocol('WM_DELETE_WINDOW', self.do_close)
-        self.make_widgets()
 
-    def make_widgets(self) -> None:
+        # now, create window widgets
         content = ttk.Frame(self, padding=5)
         button_frame = ttk.Frame(content)
         self.refresh_button = ttk.Button(button_frame, text="Refresh", command=self.rebuild_processing_list)
@@ -1206,11 +957,8 @@ class TagsInDatabaseWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         self.title(f"Tags in {database_to_display.file_location.name}")
         self.displayed_database = database_to_display
         self.protocol("WM_DELETE_WINDOW", self.do_close)
-        self.make_widgets()
 
-    def make_widgets(self) -> None:
-        """Put together the widgets for the window.
-        """
+        # now, make widgets for the window
         content = ttk.Frame(self, padding=5)
         button_frame = ttk.Frame(content)
         self.refresh_button = ttk.Button(button_frame, text="Refresh", command=self.rebuild_tags_list)
@@ -1274,7 +1022,7 @@ class TagsInDatabaseWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         pass                                        # intentionally ignore this event.
 
 
-class MainTreeview(FlexibleTreeview):
+class MainTreeview(gu.FlexibleTreeview):
     """A FlexibleTreeview customized to be the main display of the video list.
     """
     columns = ['Name', 'Duration', 'Tags', 'Last Modified', 'File Size', 'Location']  # FIXME: mo' columns, mo' info
@@ -1284,11 +1032,11 @@ class MainTreeview(FlexibleTreeview):
         """Override this method to wrap it in statusbar update calls, since sorting a
         large database can take a while.
         """
-        FlexibleTreeview.re_sort_list(self, new_sort)
+        gu.FlexibleTreeview.re_sort_list(self, new_sort)
 
     @gu.status_bar_announce_bracket('Sorting data ...')
     def sort_by_column(self, col: str, reverse: bool = False) -> None:
-        FlexibleTreeview.sort_by_column(self, col=col, reverse=reverse)
+        gu.FlexibleTreeview.sort_by_column(self, col=col, reverse=reverse)
 
     def delete_video(self, which_file: Path,
                      suppress_write: bool = True) -> None:
@@ -1648,14 +1396,14 @@ class MainTreeview(FlexibleTreeview):
         menu_schedule.add_separator()
         menu_schedule.add_command(label="Clear scheduled processing ...", command=self.clear_scheduled_processing)
         self.column_body_popup.bind("<FocusOut>", lambda *args: self.column_body_popup.unpost())
-        FlexibleTreeview.make_popups(self)
+        gu.FlexibleTreeview.make_popups(self)
 
     def popup(self, event: tk.Event):
         """Pop up the popup menu.
         """
         region = self.identify("region", event.x, event.y)
         if region == "heading":
-            FlexibleTreeview.popup(self, event)     # headings are handled by the superclass!
+            gu.FlexibleTreeview.popup(self, event)     # headings are handled by the superclass!
         else:
             self.column_body_popup.post(event.x_root, event.y_root)
             self.column_body_popup.focus_set()
@@ -1666,7 +1414,7 @@ class MainTreeview(FlexibleTreeview):
         """
         if not self._root().displayed_database:        # If we're not yet displaying a database, nothing needs to be filtered.
             return
-        FlexibleTreeview.filter(self, filter_proc)
+        gu.FlexibleTreeview.filter(self, filter_proc)
         self._root().set_default_window_status()
 
 
@@ -1679,7 +1427,27 @@ class VideoFilter(ttk.Frame):
         ttk.Frame.__init__(self, parent, *pargs, **kwargs)
         # self.config(background="#eee")        # FIXME!
         self.last_keystroke = None      # Or a float from time.monotonic()
-        self.make_widgets()
+
+        # now, make widgets that occur in this Frame.
+        ttk.Label(self, text="Quick filter: ").pack(side=tk.LEFT, expand=tk.NO)
+
+        self.match_mode = gu.WrappedCombobox(self)
+        self.match_mode.filter_procs = { 'Exact phrase': self._filter_list_by_exact_phrase,
+                                         'All words': self._filter_list_by_every_word,
+                                         'Any word': self._filter_list_by_any_word,
+                                         'RegEx': self._filter_list_by_regex, }
+        self.match_mode['values'] = list(self.match_mode.filter_procs.keys())
+        self.match_mode.current(0)
+        self.match_mode.state(['readonly'])
+        self.match_mode.bind('<<ComboboxSelected>>', self.change_match_mode)
+        self.match_mode.pack(side=tk.RIGHT, expand=tk.NO)
+        ttk.Label(self, text="Match by: ").pack(side=tk.RIGHT, expand=tk.NO)
+
+        self.entry_text = gu.WrappedEntry(self)
+        self.entry_text.pack(side=tk.RIGHT, expand=tk.YES, fill=tk.X)
+        self.entry_text.bind('<Key>', func=lambda e: self.respond_to_entry_change(e))
+        self.entry_text.bind('<Escape>', func=lambda e: self.after(pref('filter-delay'), self.clear_filter, e))
+        self.pack(side=tk.TOP, expand=tk.NO, fill=tk.X)
 
     def _filter_list_by_exact_phrase(self, match_text: str,
                                      id: str) -> bool:
@@ -1832,27 +1600,6 @@ class VideoFilter(ttk.Frame):
         self.match_mode.selection_clear()
         self._apply_immediately()
 
-    def make_widgets(self):
-        ttk.Label(self, text="Quick filter: ").pack(side=tk.LEFT, expand=tk.NO)
-
-        self.match_mode = gu.WrappedCombobox(self)
-        self.match_mode.filter_procs = { 'Exact phrase': self._filter_list_by_exact_phrase,
-                                         'All words': self._filter_list_by_every_word,
-                                         'Any word': self._filter_list_by_any_word,
-                                         'RegEx': self._filter_list_by_regex, }
-        self.match_mode['values'] = list(self.match_mode.filter_procs.keys())
-        self.match_mode.current(0)
-        self.match_mode.state(['readonly'])
-        self.match_mode.bind('<<ComboboxSelected>>', self.change_match_mode)
-        self.match_mode.pack(side=tk.RIGHT, expand=tk.NO)
-        ttk.Label(self, text="Match by: ").pack(side=tk.RIGHT, expand=tk.NO)
-
-        self.entry_text = gu.WrappedEntry(self)
-        self.entry_text.pack(side=tk.RIGHT, expand=tk.YES, fill=tk.X)
-        self.entry_text.bind('<Key>', func=lambda e: self.respond_to_entry_change(e))
-        self.entry_text.bind('<Escape>', func=lambda e: self.after(pref('filter-delay'), self.clear_filter, e))
-        self.pack(side=tk.TOP, expand=tk.NO, fill=tk.X)
-
 
 class VideoScroller(ttk.Frame):
     """A Frame that implements the list of known media known in the currently displayed
@@ -1864,7 +1611,27 @@ class VideoScroller(ttk.Frame):
         ttk.Frame.__init__(self, parent, *pargs, **kwargs)
         # self.config(height=8, width=60, background="white")       # FIXME!
         self.config(height=8, width=60)
-        self.make_widgets()
+
+        # now, make widgets inside the Frame.
+        the_list = MainTreeview(self)
+        the_list['show'] = 'headings'
+        the_list.bind('<<TreeviewSelect>>', self.master.master.set_default_window_status)
+        the_list.bind('<<TreeviewOpen>>', self.master.master.set_default_window_status)
+        the_list.bind('<<TreeviewClose>>', self.master.master.set_default_window_status)
+
+        sbar = ttk.Scrollbar(self)
+        sbar.config(command=the_list.yview)
+        the_list.config(yscrollcommand=sbar.set)
+        sbar.pack(side=tk.RIGHT, fill=tk.Y)
+        sbar = ttk.Scrollbar(self, orient='horizontal')
+        sbar.config(command=the_list.xview)
+        the_list.config(xscrollcommand=sbar.set)
+        sbar.pack(side=tk.BOTTOM, fill=tk.X)
+        the_list.pack(side=tk.LEFT, expand=tk.YES, fill=tk.BOTH)
+        the_list.bind('<Double-1>', self.view_media)
+        the_list.bind('<Return>', self.view_media)
+        self.the_list = the_list
+
         self.pack(side=tk.BOTTOM, expand=tk.YES, fill=tk.BOTH)
 
     def re_sort_list(self, new_sort=None) -> None:
@@ -1890,29 +1657,6 @@ class VideoScroller(ttk.Frame):
             gu.view_media(self.master.master.entire_current_selection())
         except (IndexError,):                                   # nothing selected? nothing to do.
             pass
-
-    def make_widgets(self) -> None:
-        """Handle widget creation for the VideoScroller. Creates a Treeview and a
-        Scrollbar that's linked to it.
-        """
-        the_list = MainTreeview(self)
-        the_list['show'] = 'headings'
-        the_list.bind('<<TreeviewSelect>>', self.master.master.set_default_window_status)
-        the_list.bind('<<TreeviewOpen>>', self.master.master.set_default_window_status)
-        the_list.bind('<<TreeviewClose>>', self.master.master.set_default_window_status)
-
-        sbar = ttk.Scrollbar(self)
-        sbar.config(command=the_list.yview)
-        the_list.config(yscrollcommand=sbar.set)
-        sbar.pack(side=tk.RIGHT, fill=tk.Y)
-        sbar = ttk.Scrollbar(self, orient='horizontal')
-        sbar.config(command=the_list.xview)
-        the_list.config(xscrollcommand=sbar.set)
-        sbar.pack(side=tk.BOTTOM, fill=tk.X)
-        the_list.pack(side=tk.LEFT, expand=tk.YES, fill=tk.BOTH)
-        the_list.bind('<Double-1>', self.view_media)
-        the_list.bind('<Return>', self.view_media)
-        self.the_list = the_list
 
     def do_delete(self) -> None:
         """Pass this on to the embedded widget that handles it.
@@ -2082,12 +1826,8 @@ class VideoList(ttk.Frame):
         """
         ttk.Frame.__init__(self, parent, *pargs, **kwargs)
         self.pack(side=tk.RIGHT, expand=tk.YES, fill=tk.BOTH)
-        self.make_widgets()
 
-    def make_widgets(self) -> None:
-        """Create a subordinate Frame that handles the data display, and a subordinate
-        Frame that allows the display to be filtered.
-        """
+        # make subordinate widgets for this Frame.
         self.entry_filter = VideoFilter(self)
         self.scroller = VideoScroller(self)
 
@@ -2122,6 +1862,54 @@ class VideoList(ttk.Frame):
         self.scroller.do_delete()
 
 
+class MainWindowStatusBar(gu.StatusBar):
+    """Overriding the superclass to get more detailed default text.
+    """
+    def __init__(self, parent: Type[tk.Widget],
+                 *pargs,
+                 initial_messages: Iterable[str] = ('No file open.',),
+                 default_text: Optional[str] = None,
+                 **kwargs):
+        assert default_text is None, "Specifying DEFAULT_TEXT when creating the main window status bar is not allowed!"
+        gu.StatusBar.__init__(self, parent, *pargs, initial_messages=initial_messages,
+                              default_text=default_text, **kwargs)
+
+    def set_default_text(self, immediate: bool = False) -> None:
+        """Set the status bar text to its default value, which gives the user some stats
+        about current database size, number of currently displayed (not-filtered-out)
+        items, and number of currently selected rows.
+
+        If IMMEDIATE is True, empty the messages-to-display queue and then force the
+        default text to be displayed immediately.
+        """
+        if self.master.displayed_database and len(self.master.displayed_database):
+            cur_sel = self.master.video_list.scroller.the_list.selection()
+            len_cur_sel = len(cur_sel)
+            shown_items = len(self._root().video_list.scroller.the_list.get_children())
+            total_items = len(self._root().displayed_database)
+
+            if len_cur_sel == 1:
+                text = f'"{cur_sel[0]}" selected'
+            elif len_cur_sel > 1:
+                text = f"{len_cur_sel} files selected"
+            else:
+                text = ''
+
+            if shown_items < total_items:
+                addl_text = f'showing {shown_items} of {total_items} media files in this database'
+            else:
+                addl_text = f"{total_items} media files in this database"
+
+            if text:
+                text = f"{text} ({addl_text})."
+            else:
+                text = addl_text + '.'
+
+        else:
+            text = "No media files in this database."
+        self.set_text(text, immediate=immediate)
+
+
 class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
     """A top-level window that displays a MetadataStore object.
     """
@@ -2139,7 +1927,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
                            'files to process': None, 'preferences': None}
         self.set_title()
         self.make_top_level_menu()
-        self.status_bar = gu.StatusBar(self)
+        self.status_bar = MainWindowStatusBar(self)
         self.status_bar.pack(side=tk.BOTTOM, fill=tk.X)
         self.video_list = VideoList(self)
         self.video_list.scroller.the_list.bind("<Delete>", lambda *e: self.video_list.do_delete())

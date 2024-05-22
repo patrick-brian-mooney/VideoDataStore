@@ -279,7 +279,6 @@ class FilterChain(collections.abc.MutableMapping):
         """
         pass
 
-
     def as_str(self) -> str:
         """Produce an as-string filterchain representation.
         """

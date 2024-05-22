@@ -20,6 +20,7 @@ import vds.plugins as plugins
 
 class SamplePlugin(plugins.BasePlugin):
     plugin_name = "Sample plug-in"
+    hide = True                         # must make this False to make plug-in visible in menu
 
     def __init__(self) -> None:
         """No special initialization needed here.
@@ -28,7 +29,7 @@ class SamplePlugin(plugins.BasePlugin):
 
     def do_processing(self, database: mh.MetadataStore,
                       root_window: Optional[Type[tk.Tk]] = None
-                      ) -> Iterable[Tuple[str, tk.Toplevel]]:
+                      ) -> Iterable[Tuple[str, Type[tk.Toplevel]]]:
         """Do whatever actual processing is needed here. This sample plugin just pops up
         a stupid-looking dialog.
         """

@@ -27,7 +27,7 @@ import threading
 import time
 import uuid
 
-from typing import Any, Callable, Dict, Generator, Iterable, List, Optional, Tuple, Set, Union
+from typing import Any, Callable, Dict, Generator, Iterable, Iterator, List, Optional, Tuple, Set, Union
 
 from collections import OrderedDict
 from collections.abc import MutableMapping
@@ -35,6 +35,7 @@ from pathlib import Path
 
 from vds import ffmpeg_utils as fu
 import vds.utils as utils
+from vds.ffmpeg_utils import FilterChain
 from vds.utils import pref          # used often enough to benefit from a shorter synonym.
 
 
@@ -58,6 +59,13 @@ ERR_BAD_WIDTH_OR_HEIGHT = re.compile("invalid too big or non positive size for w
 # And also specify which codecs apply to which stream.
 known_audio_codecs, known_video_codecs, _ = fu.get_codec_list()
 
+
+def default_cmp_func(what: str) -> str:
+    """Default function to find the "comparison form" of a string. This is the default
+    function used for tag comparison if another comparison function is not supplied
+    to methods that take a CMP_FUNC parameter.
+    """
+    return what.strip().casefold()
 
 def _needs_codec_change(ffmpeg_output: str) -> Tuple[bool, bool]:
     """Given FFMPEG_OUTPUT, a string that contains the lowercased version of the
@@ -101,7 +109,7 @@ def _handle_processing_error(which_db: 'MetadataStore',
     params = which_db[which_file]['next_processing']
 
     handled = False
-    low_output = ffmpeg_output.lower()
+    low_output = ffmpeg_output.casefold()
     print('Attempting to adjust parameters to try to prevent errors for this file on next processing run ...')
 
     if (ERR_Q_TOO_SMALL in low_output):
@@ -278,7 +286,7 @@ def _two_pass_video_process(which_db: 'MetadataStore',
     assert isinstance(which_file, Path)
     assert isinstance(outfile, Path)
     metadata_location = which_db.file_location.parent if which_db.file_location else Path.cwd()
-    assert outfile.suffix.lower().strip() == pref('proc_file_ext')  # Currently, .mp4 is baked in below. #FIXME
+    assert default_cmp_func(outfile.suffix) == pref('proc_file_ext')  # Currently, .mp4 is baked in below. #FIXME
 
     try:
         width, height = fu.get_video_dim_after_processing(which_db, which_file)
@@ -377,7 +385,7 @@ def process_video(which_db: 'MetadataStore',
     try:
         outfile = utils.clean_name(which_file.parent / (which_file.stem + '-processed' + which_file.suffix),
                                    new_suffix=pref('proc_file_ext'))
-        if (outfile.suffix.lower() != pref('proc_file_ext')):
+        if default_cmp_func(outfile.suffix) != pref('proc_file_ext'):
             outfile = outfile.with_suffix(pref('proc_file_ext'))
         if pref('nice_loc') and pref('nice_value'):
             initial_arguments = [pref('nice_loc'), '-n', str(pref('nice_value'))]
@@ -460,7 +468,7 @@ def process_videos(which_db: 'MetadataStore',
                    update_proc: Optional[Callable[[numbers.Number, Union[str, Path]], None]] = None,
                    max_videos_to_process: Union[int, None] = None,
                    allotted_processing_seconds: Union[numbers.Number, None] = None,
-                   sort_proc: Callable = lambda x: str(x).casefold(),    # not just str.casefold, might be a Path
+                   sort_proc: Callable = default_cmp_func,
                    ) -> Tuple[int, int]:
     """Starts a processing run for all videos that need processing. Determines whether
     a video needs processing based on whether there is a non-empty 'next_processing'
@@ -663,7 +671,7 @@ def move_files_from_holding_dir(files_to_move: Iterable[Path],
                                 auto_rename: bool = False,
                                 parent_window: 'MainWindow' = None,
                                 max_files_moved: Optional[int] = None,
-                                sort_func: Callable = lambda x: str(x).strip().casefold(),
+                                sort_func: Callable = default_cmp_func,
                                 ) -> List[Path]:
     """A high-level interface to the 'move files from holding directory and into the
     database' functionality.
@@ -882,15 +890,15 @@ def _read_movie_metadata_from_file(which_file: Path) -> dict:
         assert "Input #" in data, "ERROR: ffprobe output does not conform to expected format!"
         data = data[data.find("Input #"):]  # Chop off the program info data at the beginning
         data = [l.strip() for l in data.split('\n')[1:]]    # Convert to list, omitting header row, stripping whitespace
-        duration_line = [l for l in data if l.lower().startswith('duration:')][0]
+        duration_line = [l for l in data if l.casefold().startswith('duration:')][0]
         d, _, br = [i.strip() for i in duration_line.split(',')]
-        ret['length'] = d.lower().lstrip("duration:").strip()
-        ret['bitrate'] = br.lower().lstrip("bitrate:").strip()
+        ret['length'] = d.casefold().lstrip("duration:").strip()
+        ret['bitrate'] = br.casefold().lstrip("bitrate:").strip()
         if ret['bitrate'].endswith('kb/s'):
             ret['bitrate'] = ret['bitrate'][:-4].strip()
 
         #   Stream #0:0(und): Video: h264 (Constrained Baseline) (avc1 / 0x31637661)
-        stream_lines = [l.strip().lower() for l in data if l.strip().lower().startswith('stream #')]
+        stream_lines = [default_cmp_func(l) for l in data if default_cmp_func(l).startswith('stream #')]
         video_streams = [l for l in stream_lines if 'video: ' in l]
         ret['video_streams'] = {l[:l.find('video: ')].strip().strip(':').strip():
                                     l[7 + l.find('video: '):]
@@ -902,24 +910,24 @@ def _read_movie_metadata_from_file(which_file: Path) -> dict:
                                 for l in audio_streams}
         ret['all_streams'] = stream_lines
         # next, video and audio stream data.
-        video_lines = [l for l in data if "stream #" in l.lower() and "video:" in l.lower()]
+        video_lines = [l for l in data if "stream #" in l.casefold() and "video:" in l.casefold()]
         ret['video stream count'] = len(video_lines)
         try:
-            ret['frame width'], ret['frame height'] = re.findall(r"""[0-9]{2,}x[0-9]{2,}""", video_lines[0])[0].lower().split('x')
+            ret['frame width'], ret['frame height'] = re.findall(r"""[0-9]{2,}x[0-9]{2,}""", video_lines[0])[0].casefold().split('x')
             ret['frame width'], ret['frame height'] = int(ret['frame width']), int(ret['frame height'])
         except IndexError:
             ret['frame width'], ret['frame height'] = "???", "???"
-        audio_lines = [l for l in data if "stream #" in l.lower() and "audio:" in l.lower()]
+        audio_lines = [l for l in data if "stream #" in l.casefold() and "audio:" in l.casefold()]
         ret['audio stream count'] = len(audio_lines)
         if audio_lines:
             try:
-                audio_data = audio_lines[0].lower()[audio_lines[0].lower().find('audio:') + len('audio:'):].strip()
+                audio_data = audio_lines[0].casefold()[audio_lines[0].casefold().find('audio:') + len('audio:'):].strip()
                 codec, samprate, channels, _, brate = audio_data.split(',')
                 ret['audio sample rate'] = int(''.join([c for c in samprate if c.isdigit()]))
                 ret['audio channels'] = utils.float_channels_from_textdesc(channels)
                 ret['audio bitrate'] = int(''.join([c for c in brate if c.isdigit()]))
             except Exception as err:
-                components = audio_data.strip().lower()
+                components = default_cmp_func(audio_data)
                 if 'audio sample rate' not in ret:
                     try:
                         which = [c for c in components if 'hz' in c][0]
@@ -928,7 +936,7 @@ def _read_movie_metadata_from_file(which_file: Path) -> dict:
                         ret['audio sample rate'] = str(err)
                 if 'audio channels' not in ret:
                     try:
-                        which = [c.strip() for c in components if c.strip().lower() in utils._channel_textual_descriptions][0]
+                        which = [c.strip() for c in components if default_cmp_func(c) in utils._channel_textual_descriptions][0]
                         ret['audio channels'] = utils.float_channels_from_textdesc(which)
                     except Exception as err:
                         ret['audio channels'] = str(err)
@@ -1161,7 +1169,7 @@ class MetadataStore(MutableMapping):
         except (AttributeError,):   # If displayed_database.writer is None, or becomes None, the writer is finished.
             pass
 
-        olddir = os.curdir
+        old_dir = os.curdir
         backup = self.__dict__.copy()           # Something to restore from if something goes wrong
         old_file_loc = self.file_location
 
@@ -1195,7 +1203,7 @@ class MetadataStore(MutableMapping):
                 old_file_loc.unlink()
         except (Exception,) as errrr:
             print(f"Unable to move database! The system said: {errrr}.")
-            os.chdir(olddir)
+            os.chdir(old_dir)
             self.__dict__ = backup
 
     @property
@@ -1243,25 +1251,25 @@ class MetadataStore(MutableMapping):
         ret = "MetadataStore"
         try:
             ret = ret.strip() + f" (for {len(self)} objects) "
-        except Exception:
+        except Exception as errr:
             pass
         try:
             ret = ret.strip() + f" (with {len(self.all_tags)} unique tags) "
-        except Exception:
+        except Exception as errr:
             pass
         try:
             ret = ret.strip() + f" (with {sum([len(self[f]['tags']) if ('tags' in self[f]) else 0 for f in self])} total tags) "
-        except Exception:
+        except Exception as errr:
             pass
         try:
             to_process = self._num_videos_to_process
             if to_process:
                 ret = ret.strip() + f" (with {to_process} videos to be processed)"
-        except Exception:
+        except Exception as errr:
             pass
         try:
             ret = ret.strip() + f" (stored at {self.file_location}) "
-        except Exception:
+        except Exception as errr:
             pass
         return "< %s >" % ret.strip()
 
@@ -1279,20 +1287,20 @@ class MetadataStore(MutableMapping):
             key = key.relative_to(self.file_location.parent)
         return str(key)
 
-    def __getitem__(self, key) -> Any:
+    def __getitem__(self, key: Union[str, Path]) -> Any:
         return self.mapping[self._normalize_index(key)]
 
-    def __delitem__(self, key) -> None:
+    def __delitem__(self, key: Union[str, Path]) -> None:
         del self.mapping[self._normalize_index(key)]
 
-    def __setitem__(self, key: str,
+    def __setitem__(self, key: Union[str, Path],
                     value: Any) -> None:
         self.mapping[self._normalize_index(key)] = value
 
-    def __iter__(self):     # Make sure we iterate over the object in alphabetical order.
+    def __iter__(self) -> Iterator:     # Make sure we iterate over the object in alphabetical order.
         return iter(sorted(self.mapping, key=str.casefold))
 
-    def __len__(self):
+    def __len__(self) -> int:
         return len(self.mapping)
 
     def validate_filesystem_metadata(self, which_file: Path,
@@ -1316,25 +1324,25 @@ class MetadataStore(MutableMapping):
                 if not isinstance(metadata['frame width'], int):
                     metadata['frame width'] = int(metadata['frame width'])
                     changed = True
-            except:
+            except Exception as errrr:
                 pass
             try:
                 if not isinstance(metadata['frame height'], int):
                     metadata['frame height'] = int(metadata['frame height'])
                     changed = True
-            except:
+            except Exception as errrr:
                 pass
             try:
                 if not isinstance(metadata['bitrate'], int):
                     metadata['bitrate'] = int(metadata['bitrate'])
                     changed = True
-            except:
+            except Exception as errrr:
                 pass
             try:
                 if not isinstance(metadata['audio sample rate'], int):
                     metadata['audio sample rate'] = int(metadata['audio sample rate'])
                     changed = True
-            except:
+            except Exception as errrr:
                 pass
             return metadata
         finally:                                # On the way out, write changes, if necessary and allowed.
@@ -1417,7 +1425,7 @@ class MetadataStore(MutableMapping):
         if p.is_file():                     # Otherwise, silently skip it.
             if p not in self:
                 self[p] = {'original_mdate': p.stat().st_mtime}
-            elif ('original_mdate' not in self[p]):
+            elif 'original_mdate' not in self[p]:
                 self[p]['original_mdate'] = p.stat().st_mtime
 
     def add_file_to_database(self, p: Path) -> None:
@@ -1495,11 +1503,11 @@ class MetadataStore(MutableMapping):
                     if not suppress_write:
                         self.write_data()
             if p.is_file():
-                if (p.suffix.lower().strip() in aud_exts) and not include_audio_files:
+                if (default_cmp_func(p.suffix) in aud_exts) and not include_audio_files:
                     continue
-                if (p.suffix.lower().strip() in vid_exts) and not include_video_files:
+                if (default_cmp_func(p.suffix) in vid_exts) and not include_video_files:
                     continue
-                if (p.suffix.lower().strip() not in vid_exts) and (p.suffix.lower() not in aud_exts):
+                if (default_cmp_func(p.suffix) not in vid_exts) and (default_cmp_func(p.suffix) not in aud_exts):
                     if not include_other_files:
                         continue
                 self.add_file_to_database(p)
@@ -1521,7 +1529,7 @@ class MetadataStore(MutableMapping):
         """Returns True if any extension listed in WHICH_EXTS occurs as the file suffix
         for any file tracked in SELF, or False otherwise.
         """
-        for e in [ext.strip().lower() for ext in self._all_tracked_file_extensions]:
+        for e in [default_cmp_func(ext) for ext in self._all_tracked_file_extensions]:
             if e in which_exts:
                 return True
         return False
@@ -1545,7 +1553,7 @@ class MetadataStore(MutableMapping):
         """Returns True if there are any non-audio, non-video files (as determined by the
         relevant prefs keys) tracked in SELF.
         """
-        for e in [ext.lower().strip() for ext in self._all_tracked_file_extensions]:
+        for e in [default_cmp_func(ext) for ext in self._all_tracked_file_extensions]:
             if (e not in pref('known_video_types')) and (e not in pref('known_audio_types')):
                 return True
         return False
@@ -1609,13 +1617,13 @@ class MetadataStore(MutableMapping):
                 del self[f]
 
     def scan_for_new_files(self) -> None:
-        """Scan for new media files in all of the directories containing media files that
+        """Scan for new media files in all the directories containing media files that
         this database knows about. Includes audio files if the database is configured to
         include them. Same for video and "other" (non-audio, non-video) files.
 
-        Descends through all of the known directories recursively. Checks first to
+        Descends through all the known directories recursively. Checks first to
         eliminate any subdirectories of directories that are already going to be
-        searched so that nothing is walked twice twice.
+        searched so that nothing is walked twice.
 
         Takes steps to ensure that no files wind up in the database that are in (at any
         level of remove) a directory we're supposed to skip scanning.
@@ -1687,14 +1695,14 @@ class MetadataStore(MutableMapping):
         """
         assert isinstance(which_file, Path) and isinstance(new_name, Path)
         if which_file.resolve() == new_name.resolve():
-            return      # Do nothing if old and new names are the same.
+            return      # Do nothing if old and new names are (effectively) the same.
 
         try:
             which_file.rename(new_name)
         except Exception as err:
             print("ERROR: unable to rename %s, because %s!" % (shlex.quote(str(which_file)), err))
             return
-        if not which_file in self:                      # If we have no mapping tracked, no more work is necessary!
+        if which_file not in self:                      # If we have no mapping tracked, no more work is necessary!
             return
         self[new_name] = self[which_file]
         del self[which_file]
@@ -1703,7 +1711,7 @@ class MetadataStore(MutableMapping):
 
     def _disk_representation(self) -> Dict[str, Union[int, float, str, dict]]:
         """Produce the on-disk representation of SELF, which is a dict that encodes the
-        data. This contains, and mostly but not entirely, consists of the SELF.mapping
+        data. This contains, and mostly but not entirely, consists of, the SELF.mapping
         underlying dictionary. It also includes a file-version number, which is not the
         same as the version of VideoDataStore.
         """
@@ -1716,15 +1724,18 @@ class MetadataStore(MutableMapping):
 
     def write_data(self, completion_notification_func: Optional[Callable] = None) -> None:
         """Write the file metadata to disk. Or, rather, serialize it using the json
-        module, and enqueue the data for writing.
+        module, or the pickle module if the user has enabled unsafe saves, and enqueue
+        the data for writing.
         """
         if self.writer:
-            self.writer.queue_for_write(data=self._disk_representation(), completion_notification_func=completion_notification_func)
-            # Avoid race conditions: if self.writer has disappeared while we're adding the data to be queued, just try again.
+            self.writer.queue_for_write(data=self._disk_representation(),
+                                        completion_notification_func=completion_notification_func)
+            # Avoid races: if self.writer has disappeared while we're adding the data to be queued, just try again.
             if not self.writer:
                 self.write_data(completion_notification_func=completion_notification_func)
         else:
-            self.writer = MetadataWriter(parent=self, data=self._disk_representation(), completion_notification_func=completion_notification_func)
+            self.writer = MetadataWriter(parent=self, data=self._disk_representation(),
+                                         completion_notification_func=completion_notification_func)
             self.writer.start()
 
     def export_metadata(self, export_location: Optional[Path] = None) -> None:
@@ -1800,8 +1811,8 @@ class MetadataStore(MutableMapping):
     def set_tags(self, which_file: Path,
                  tags: Iterable[str],
                  suppress_write: bool = False) -> None:
-        """Sets the known tags for WHICH_FILE to be exactly and precisely TAGS, erasing
-        everything else.
+        """Sets the known tags for WHICH_FILE to be exactly and precisely TAGS, losing
+        all other tags attached to WHICH_FILE that are not specified in TAGS.
         """
         assert isinstance(which_file, Path)
         assert isinstance(tags, Iterable)
@@ -1825,19 +1836,66 @@ class MetadataStore(MutableMapping):
 
         return self[which_file]['tags']
 
-    def delete_tags(self, which_file: Path) -> None:
+    def delete_all_tags(self, which_file: Path,
+                        suppress_write: bool = True) -> None:
         """Delete all tags from WHICH_FILE.
+
+        If SUPPRESS_WRITE is False, writes the database to disk. Default is True
+        because this small operation is frequently called in loops.
         """
         assert isinstance(which_file, Path)
         self[which_file]['tags'] = list()
+        if not suppress_write:
+            self.write_data()
+
+    def delete_tag_from_all(self, which_tag: str,
+                            cmp_func: Optional[Callable] = None,
+                            suppress_write: bool = False) -> None:
+        """Deletes WHICH_TAG from every single file in the database which is currently
+        tagged with it. Does not touch any other tags, or any files not currently tagged
+        with WHICH_TAG. If WHICH_TAG is not currently attached to any files, silently
+        does nothing.
+
+        If a CMP_FUNC is specified, it is passed to get_files_with_tag when tags are
+        found; if not, that function's default comparison function (which strips
+        leading/trailing whitespace and compares case-insensitively) is used.
+
+        Unless SUPRESS_WRITE is True, writes the changed database to disk.
+        """
+        cmp_func = cmp_func or default_cmp_func
+        for f in self.get_files_with_tag(which_tag, cmp_func):
+            tags = self.get_tags(f)
+            cmp_tags = [cmp_func(t) for t in tags]
+            while cmp_func(which_tag) in cmp_tags:
+                idx = cmp_tags.index(cmp_func(which_tag))
+                tags.pop(idx)
+                cmp_tags.pop(idx)
+            self.set_tags(f, tags, suppress_write=True)
+
+        if not suppress_write:
+            self.write_data()
+
+    def delete_tags_from_all(self, which_tags: Iterable[str],
+                             cmp_func: Optional[Callable] = None,
+                             suppress_write: bool = False) -> None:
+        """Convenience function: wraps delete_tags_from_all(), above, so that multiple tags
+        can be deleted with a single call. WHICH_TAGS are of course the tags to delete,
+        and CMP_FUNC is the comparison function passed along to single-tag deletions.
+
+        Writes out the changed database unless SUPPRESS_WRITE is True.
+        """
+        for t in which_tags:
+            self.delete_tag_from_all(t, cmp_func, suppress_write=True)
+        if not suppress_write:
+            self.write_data()
 
     def get_tags_starting_with(self, prefix: str) -> List[str]:
         """Get a list of all tags known by this object that begin with the string
         PREFIX. This tag-searching comparison is performed without regard to case and
         after all strings involved have leading and trailing whitespace stripped.
         """
-        prefix = prefix.strip().lower()
-        return [t for t in self.all_tags if t.strip().lower().startswith(prefix)]
+        prefix = default_cmp_func(prefix)
+        return [t for t in self.all_tags if default_cmp_func(t).startswith(prefix)]
 
     def auto_tag_by_file_name(self, directory_path: Path,
                               tag_name: str,
@@ -1852,7 +1910,7 @@ class MetadataStore(MutableMapping):
         for f in directory_path.glob('*'):
             if f.is_file():
                 for w in words_in_file_name:
-                    if w.lower() in str(f).lower():
+                    if default_cmp_func(w) in default_cmp_func(str(f)):
                         self.add_tag(f, tag_name, suppress_write=True)
         self.write_data()
 
@@ -1861,19 +1919,12 @@ class MetadataStore(MutableMapping):
         """Given a tag, return a list of all files known by the MetadataStore that have that
         tag associated with them. Comparisons on tags are performed without regard to
         case, unless a different CMP_FUNC is specified, in which case it does the string
-        normalization
+        normalization.
         """
-        def default_cmp_func(what: str) -> str:
-            """Default function to find the "comparison form" of a string. This is the default
-            function used for finding this information if none is supplied in the CMP_FUNC
-            parameter.
-            """
-            return what.strip().lower()
-
         cmp_func = cmp_func or default_cmp_func
 
         ret = list()
-        which_tag = which_tag.strip().lower()
+        which_tag = cmp_func(which_tag)
         for f in self:
             if 'tags' in self[f]:
                 if which_tag in [cmp_func(t) for t in self[f]['tags']]:
@@ -1957,7 +2008,7 @@ class MetadataStore(MutableMapping):
 
         Unless suppress_write is True (the default), writes the database to disk after
         the change is made. Because this is a small operation and the method is often
-        called quite often, the default for SUPPRESS_WRITE, unusually, is True.
+        called repeatedly, the default for SUPPRESS_WRITE, unusually, is True.
 
         GUI code calling this should dispatch EVENT_file_processing_parameters_change.
         """
@@ -1969,7 +2020,7 @@ class MetadataStore(MutableMapping):
         if not suppress_write:
             self.write_data()
 
-    def vf_filterchain_as_dict(self, which_file: Path) -> Union[OrderedDict, dict]:
+    def vf_filterchain_as_dict(self, which_file: Path) -> FilterChain:
         """Get an OrderedDict representing the filterchain for the currently specified
         -vf options for WHICH_FILE, or an empty dictionary if none are currently
         specified.
@@ -1978,7 +2029,7 @@ class MetadataStore(MutableMapping):
         self._ensure_next_processing(which_file)
         return fu.get_video_filterchain(self[which_file]['next_processing'])
 
-    def af_filterchain_as_dict(self, which_file: Path) -> Union[OrderedDict, dict]:
+    def af_filterchain_as_dict(self, which_file: Path) -> FilterChain:
         """Get an OrderedDict representing the filterchain for the currently specified
         -af options for WHICH_FILE, or an empty dictionary if none are currently
         specified.
@@ -2196,7 +2247,7 @@ class MetadataStore(MutableMapping):
         cause the WHICH_FILE's audio track to be removed when the next movie-processing
         run happens.
 
-        Like all of the other schedule_* functions, this does not actually remove the audio
+        Like all the other schedule_* functions, this does not actually remove the audio
         on its own; it just schedules audio removal for when a processing run occurs.
         """
         assert isinstance(which_file, Path)
@@ -2372,7 +2423,7 @@ class MetadataStore(MutableMapping):
         processing run. Unless SUPPRESS_WRITE is True, writes the changed metadata file
         to disk when finished.
         """
-        if (not horizontal and not vertical):       # Nothing to do? Bail out.
+        if (not horizontal) and (not vertical):       # Nothing to do? Bail out.
             return
         if horizontal:
             self.set_noarg_vf_option(which_file, 'hflip', suppress_write=suppress_write)
@@ -2382,7 +2433,7 @@ class MetadataStore(MutableMapping):
             self.write_data()
 
     @property
-    def _raw_incrementally_tagged_list(self) -> List:
+    def _raw_incrementally_tagged_list(self) -> List[str]:
         """Convenience function for the next two properties: gets the raw list of indexable
         keys corresponding to files that have been incrementally tagged. Used primarily
         by other properties that massage the data it returns.
@@ -2390,7 +2441,7 @@ class MetadataStore(MutableMapping):
         return [f for f in self if ('incrementally_tagged' in self[f] and (self[f]['incrementally_tagged']))]
 
     @property
-    def _videos_that_have_been_incrementally_tagged(self) -> List:
+    def _videos_that_have_been_incrementally_tagged(self) -> List[str]:
         """Returns the list of videos that have been incrementally tagged.
         """
         return [Path(f) for f in self._raw_incrementally_tagged_list]
@@ -2411,7 +2462,7 @@ class MetadataStore(MutableMapping):
         return [f for f in self if ('incremental_temp_skip' in self[f] and self[f]['incremental_temp_skip'])]
 
     @property
-    def _videos_skipped_in_incremental_tagging(self) -> List:
+    def _videos_skipped_in_incremental_tagging(self) -> List[Path]:
         """Returns the list of videos that have been skipped during incremental tagging.
         """
         return [Path(f) for f in self._raw_incrementally_skipped_list]
@@ -2431,7 +2482,7 @@ class MetadataStore(MutableMapping):
         MAY_NOT_INCLUDE_ANY_OF_THESE_TAGS. If MUST_INCLUDE_ONE_OF_THESE_TAGS is not
         empty, then all files specified must be tagged with at least one of those tags.
         (Otherwise, the returned file set includes all files in the database, excluding
-        those excluded by the MAY_NOT_INCLUDE_ ... parameter.) If bother iterables are
+        those excluded by the MAY_NOT_INCLUDE_ ... parameter.) If both iterables are
         empty, the function returns every file in the database.
 
         If INFER_TAGS_FROM_FILENAMES is True, then any chunk of a filename that is also
@@ -2453,7 +2504,7 @@ class MetadataStore(MutableMapping):
         def cmp_form(w: Union[str, Path]) -> str:
             if not isinstance(w, str):
                 w = str(w)
-            return w.strip().casefold()
+            return default_cmp_func(w)
 
         must_include_one_of_these_tags = set(must_include_one_of_these_tags)
         may_not_include_any_of_these_tags = set(may_not_include_any_of_these_tags )
@@ -2613,14 +2664,15 @@ def schedule_deprecated_recontainerizing(which_store: MetadataStore,
     if that doesn't work a second pass with re-encoding will be scheduled.
     """
     @functools.lru_cache(maxsize=None)
-    def decide_if_deprecated(extension: str) -> bool:
+    def decide_if_deprecated(extension: str,
+                             cmp_func: Optional[Callable] = None) -> bool:
         """Utility function: decide, based on extension, if this file needs to be
         recontainerized.
         """
-        extension = extension.strip().lstrip('.').strip().lower()
+        extension = default_cmp_func(extension.strip().lstrip('.'))
         if len(extension) > 7:
             return True
-        return extension.lower().strip() in [c.lower().strip() for c in pref('deprecated_containers')]
+        return default_cmp_func(extension) in [default_cmp_func(c) for c in pref('deprecated_containers')]
 
     total = 0
     for p in which_store:
@@ -2741,7 +2793,7 @@ def cli_stream_chooser(header_phrase: str,
     print(f"\n{header_phrase}")
     for s in streams:
         print(s)
-    if input("Keep just first two? ").strip().lower().startswith('y'):
+    if default_cmp_func(input("Keep just first two? ")).startswith('y'):
         keepers = "0, 1"
     else:
         while not done:
