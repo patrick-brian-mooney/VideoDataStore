@@ -1234,7 +1234,7 @@ class TaskScheduler(object):
 
             data = self.to_execute.popleft()
             data['task'](*data['pargs'], **data['kwargs'])
-            self.parent_window.after(10, self.execute_one)
+            self.parent_window.after(5, self.execute_one)
 
 
 # GUI tools for redirecting output streams to GUI widgets
