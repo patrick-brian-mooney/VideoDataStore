@@ -128,21 +128,6 @@ class URLResultsWindow(tk.Toplevel):
         else:
             return str(result)
 
-    def add_valid_result(self, url: str,
-                         result: int) -> None:
-        """Add a URL to the list of URLs that were successfully tested. Like
-        add_invalid_result(), below, we take a RESULT parameter; unlike the function for
-        handling invalid results, this is always an integer; i.e., is always an HTTP
-        response code, not an error message, because adding it to this pane means we
-        successfully retrieved the headers and interpreted the result as satisfactory.
-
-        # FIXME! We should be inserting in sorted order
-        """
-        self.results_pane.valid_results.url_list.insert('', tk.END, iid=url, text=url,
-                                                        values=(url, self.informative_http_status(result)))
-        self.results_pane.valid_results.update_summary()
-        self.update_idletasks()
-
     def add_result_to_pane(self, which_pane: Type['ResultsPane'],
                            url: str,
                            result: Union[int, Type[BaseException]]) -> None:
@@ -269,6 +254,12 @@ class URLResultsWindow(tk.Toplevel):
             self.rowconfigure(3, weight=1)
             self.columnconfigure(0, weight=1)
 
+        @abc.abstractmethod
+        def update_summary(self) -> None:
+            """Each subclass is responsible for implementing this routine to update the
+            summary label after changes are made to the list.
+            """
+
         def do_rename_tag(self) -> None:
             """Perform a (non-exact) rename of a tag. This means that any tags anywhere in the
             database that have tags matching the text of the old tag, either in whole or in
@@ -329,6 +320,7 @@ class URLResultsWindow(tk.Toplevel):
                 gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_tags_change', which_file=Path(f))
 
             self.parent.parent.status_bar.set_default_text()
+            self.update_summary()
             database.write_data()
 
         def do_exact_rename_tag(self) -> None:
@@ -353,6 +345,7 @@ class URLResultsWindow(tk.Toplevel):
 
                 self.parent.parent.db.delete_tag_from_all(tag_to_del, suppress_write=True)
                 self.parent.parent.status_bar.set_text(f"Deleted tag {tag_to_del} from all files.", immediate=True)
+            self.update_summary()
             self.parent.parent.db.write_data()
 
         def do_export_list(self) -> None:
