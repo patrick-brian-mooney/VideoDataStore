@@ -191,6 +191,13 @@ class FileInfoWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
 
         self.which_database.set_tags(self.which_file, tags)
         self.which_database[self.which_file]['next_processing'] = params
+
+        if tags != self.initial_tags:
+            self.dispatch(message='EVENT_file_tags_change', which_file=self.which_file,
+                          exception_windows=(self,))
+        if params != self.initial_processing:
+            self.dispatch(message='EVENT_file_processing_parameters_change', which_file=self.which_file,
+                          exception_windows=(self,))
         self.close_window()
 
     def _needs_confirm_to_close(self) -> bool:
@@ -2118,8 +2125,8 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
 
     def open_file_info_window(self, which_file: Path) -> None:
         """Open a FileInfoWindow displaying information about WHICH_FILE. Unless one
-        already exists, in which case just have the user's window manager lift it up
-        to the top.
+        already exists, in which case just have the window manager lift it up to the
+        top.
         """
         assert isinstance(which_file, Path)
         which_file = utils.relative_to_with_name(self.displayed_database.file_location, which_file)

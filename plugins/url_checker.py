@@ -30,6 +30,7 @@ import threading
 import time
 import urllib.parse
 import urllib3
+import webbrowser
 
 import tkinter as tk
 import tkinter.ttk as ttk
@@ -113,37 +114,62 @@ class URLResultsWindow(tk.Toplevel):
         self.results_pane = URLResultsWindow.ResultsDataDisplay(self)
         self.results_pane.pack(side=tk.BOTTOM, expand=tk.YES, fill=tk.BOTH)
 
-    def add_valid_result(self, url: str) -> None:
-        """Add a URL to the list of URLs that were successfully tested.
+    @staticmethod
+    def informative_http_status(result: Union[int, Type[BaseException]]) -> str:
+        """Given either an integral HTTP status code or an error received while trying to
+        get one, produce a suitable-for-display string version to put into a status
+        display.
+        """
+        if isinstance(result, int):
+            try:
+                return f'{result} ({http.client.responses[result]})'
+            except KeyError:
+                return f'{result} (unknown response code)'
+        else:
+            return str(result)
+
+    def add_valid_result(self, url: str,
+                         result: int) -> None:
+        """Add a URL to the list of URLs that were successfully tested. Like
+        add_invalid_result(), below, we take a RESULT parameter; unlike the function for
+        handling invalid results, this is always an integer; i.e., is always an HTTP
+        response code, not an error message, because adding it to this pane means we
+        successfully retrieved the headers and interpreted the result as satisfactory.
 
         # FIXME! We should be inserting in sorted order
         """
         self.results_pane.valid_results.url_list.insert('', tk.END, iid=url, text=url,
-                                                        values=(url,))
+                                                        values=(url, self.informative_http_status(result)))
         self.results_pane.valid_results.update_summary()
         self.update_idletasks()
 
-    def add_invalid_result(self, url: str,
+    def add_result_to_pane(self, which_pane: Type['ResultsPane'],
+                           url: str,
                            result: Union[int, Type[BaseException]]) -> None:
-        """Add a URL to the list of URLs that did not test successfully.
+        """Add a URL to the list of URLs that did (or did not) test successfully. Also
+        add its corresponding HTTP status code to the pane or, if we were unable to
+        successfully download HTTP headers, a textual description of the problem we
+        encountered when trying to do so.
 
         # FIXME! We should be inserting in sorted order.
-
-        # FIXME! str(Type[BaseException]) is pretty ugly and rather long.
         """
-        if isinstance(result, int):
-            try:
-                display_code = f'{result} ({http.client.responses[result]})'
-            except KeyError:
-                display_code = f'{result} (unknown response code)'
-        else:
-            display_code = str(result)      # FIXME!
-        self.results_pane.invalid_results.url_list.insert('', tk.END, iid=url, text=url,
-                                                          values=(url, display_code))
-        self.results_pane.invalid_results.update_summary()
+        which_pane.url_list.insert('', tk.END, iid=url, text=url, values=(url, self.informative_http_status(result)))
+        which_pane.update_summary()
         self.update_idletasks()
 
     class NoColumnHeaderPopupsTreeView(gu.FlexibleTreeview):
+        def __init__(self, master=None, *pargs, **kwargs):
+            gu.FlexibleTreeview.__init__(self, master=master, *pargs, **kwargs)
+            self.bind("<Double-1>", self.do_double_click)
+
+        def do_double_click(self, event) -> None:
+            """Handle a double click on the content of the list by opening the clicked URL(s)
+            in a web browser.
+            """
+            if self.identify("region", event.x, event.y) in ('tree', 'cell'):
+                for url in self.selection():
+                    webbrowser.open(url)
+
         def do_select_items_with_tag(self) -> None:
             """Find all items in the database that have a specified tag and select them in the
             main window's items list, unselecting any items that are already selected.
@@ -203,14 +229,8 @@ class URLResultsWindow(tk.Toplevel):
         allowed_export_types = [('JSON', '*.json'), ('plain text', '*.txt'), ('HTML', '*.html'), ('CSV', '*.csv')]
 
         def __init__(self, parent: Type[tk.Misc],
-                     heading: str,
-                     columns: Iterable[str],
                      *pargs, **kwargs):
-            assert isinstance(heading, str)
-            assert isinstance(columns, Iterable)
-            assert 0 < len(columns) < 3, "ERROR! A ResultsPane can only have one or two columns in it!"
-            assert all([isinstance(i, str) for i in columns])
-
+            heading = self.validity_text + " URLs:"
             self.parent = parent
             ttk.LabelFrame.__init__(self, parent, *pargs, text=heading, **kwargs)
 
@@ -221,6 +241,7 @@ class URLResultsWindow(tk.Toplevel):
             self.url_list = URLResultsWindow.NoColumnHeaderPopupsTreeView(self, yscrollcommand=self.vscrollbar.set)
             self.vscrollbar.config(command=self.url_list.yview)
 
+            columns = ('URL', 'status')
             self.url_list['show'] = 'headings'
             self.url_list['columns'] = columns
             self.url_list['displaycolumns'] = columns
@@ -335,8 +356,9 @@ class URLResultsWindow(tk.Toplevel):
             self.parent.parent.db.write_data()
 
         def do_export_list(self) -> None:
-            out_file = tk_filedialog.asksaveasfilename(filetypes=self.allowed_export_types, initialfile='results',
-                                                       parent=self.parent.parent, title="Export to ...")
+            out_file = tk_filedialog.asksaveasfilename(filetypes=self.allowed_export_types, title="Export to ...",
+                                                       initialfile=f'{self.validity_text} results',
+                                                       parent=self.parent.parent)
             if not out_file:
                 self.parent.parent.status_bar.set_text("Export canceled.", immediate=True)
                 return
@@ -354,44 +376,6 @@ class URLResultsWindow(tk.Toplevel):
             else:
                 gu.error_message_box(f"Could not determine file type from extension! Extension must be one of: {self.allowed_export_types}.")
 
-        @abc.abstractmethod
-        def do_export_json(self, which_file: Path):
-            """Export the results to JSON format.
-            """
-            pass
-
-        @abc.abstractmethod
-        def do_export_text(self, which_file: Path):
-            """Export the results to plain text format.
-            """
-            pass
-
-        @abc.abstractmethod
-        def do_export_html(self, which_file: Path):
-            """Export the results to HTML format.
-            """
-            pass
-
-        @abc.abstractmethod
-        def do_export_csv(self, which_file: Path):
-            """Export the results to .csv format.
-            """
-            pass
-
-    class InvalidResultsPane(ResultsPane):
-        def __init__(self, parent, *pargs, **kwargs):
-            URLResultsWindow.ResultsPane.__init__(self, parent, heading="Invalid URLs:", columns=('URL', 'status'),
-                                                  *pargs, **kwargs)
-
-        def update_summary(self) -> None:
-            """Update the summary information displayed in the summary label.
-
-            #FIXME: also display most common error!
-            """
-            num_urls = len(self.url_list.get_children())
-            self.summary_label['text'] = f"{num_urls} invalid URL{'' if num_urls == 1 else 's'}"
-            self.update_idletasks()
-
         def do_export_json(self, which_file: Path):
             data = dict()
             for url in self.url_list.get_children():
@@ -402,16 +386,16 @@ class URLResultsWindow(tk.Toplevel):
 
         def do_export_text(self, which_file: Path):
             with open(which_file, mode='w', encoding='utf-8') as text_file:
-                text_file.write(f"Invalid URLs\n(Report generated on {datetime.datetime.now().isoformat(' ')}\n\n")
+                text_file.write(f"{self.validity_text} URLs\n(Report generated on {datetime.datetime.now().isoformat(' ')}\n\n")
                 for url in self.url_list.get_children():
                     data = self.url_list.set(url)
                     text_file.write(f"{url}:\t\t{data['status']}\n")
 
         def do_export_html(self, which_file: Path):
             with open(which_file, mode='w', encoding='utf-8') as html_file:
-                html_file.write('<!doctype html>\n<head>\n<title>Validation Results</title>\n')
+                html_file.write(f'<!doctype html>\n<head>\n<title>{self.validity_text} URLs</title>\n')
                 html_file.write(f'  <meta name="generator" content="{utils.__progname__} ({utils.__version__})" />\n')
-                html_file.write(f"""<  meta name="date" content="{datetime.datetime.now().isoformat('T')}" />\n""")
+                html_file.write(f"""  <meta name="date" content="{datetime.datetime.now().isoformat('T')}" />\n""")
                 html_file.write("</head>\n<body>\n<ul>\n")
                 for url in self.url_list.get_children():
                     data = self.url_list.set(url)
@@ -426,10 +410,26 @@ class URLResultsWindow(tk.Toplevel):
                     data = self.url_list.set(url)
                     writer.writerow({'url': url, 'status': data['status']})
 
-    class ValidResultsPane(ResultsPane):
+    class InvalidResultsPane(ResultsPane):
+        validity_text = "Invalid"
+
         def __init__(self, parent, *pargs, **kwargs):
-            URLResultsWindow.ResultsPane.__init__(self, parent, heading="Valid URLs:", columns=('URL',),
-                                                  *pargs, **kwargs)
+            URLResultsWindow.ResultsPane.__init__(self, parent,*pargs, **kwargs)
+
+        def update_summary(self) -> None:
+            """Update the summary information displayed in the summary label.
+
+            #FIXME: also display most common error!
+            """
+            num_urls = len(self.url_list.get_children())
+            self.summary_label['text'] = f"{num_urls} invalid URL{'' if num_urls == 1 else 's'}"
+            self.update_idletasks()
+
+    class ValidResultsPane(ResultsPane):
+        validity_text = "Valid"
+
+        def __init__(self, parent, *pargs, **kwargs):
+            URLResultsWindow.ResultsPane.__init__(self, parent,*pargs, **kwargs)
 
         def update_summary(self) -> None:
             """Update the summary information displayed in the summary label.
@@ -437,18 +437,6 @@ class URLResultsWindow(tk.Toplevel):
             num_urls = len(self.url_list.get_children())
             self.summary_label['text'] = f"{num_urls} valid URL{'' if num_urls == 1 else 's'}"
             self.update_idletasks()
-
-        def do_export_json(self, which_file: Path):
-            raise NotImplementedError
-
-        def do_export_text(self, which_file: Path):
-            raise NotImplementedError
-
-        def do_export_html(self, which_file: Path):
-            raise NotImplementedError
-
-        def do_export_csv(self, which_file: Path):
-            raise NotImplementedError
 
     class ResultsDataDisplay(ttk.Frame):
         def __init__(self, parent: Type[tk.Widget], *pargs, **kwargs):
@@ -544,18 +532,21 @@ class URLValidatorPlugin(plugins.BasePlugin):
                 except (requests.exceptions.RequestException, urllib3.exceptions.LocationParseError) as errrr:
                     with self.plugin.invalid_urls_lock:
                         self.plugin.invalid_urls[url] = errrr
-                    self.scheduler.queue_task(self.results_window.add_invalid_result, url, errrr)
+                    self.scheduler.queue_task(self.results_window.add_result_to_pane,
+                                              self.results_window.results_pane.invalid_results, url, errrr)
                     return
 
                 when = time.monotonic()
 
                 if header.status_code == 200:
                     self.plugin.valid_urls.append(url)  # No Lock needed with a deque.
-                    self.scheduler.queue_task(self.results_window.add_valid_result, url)
+                    self.scheduler.queue_task(self.results_window.add_result_to_pane,
+                                              self.results_window.results_pane.valid_results, url, header.status_code)
                 else:
                     with self.plugin.invalid_urls_lock:
                         self.plugin.invalid_urls[url] = header
-                    self.scheduler.queue_task(self.results_window.add_invalid_result, url, header.status_code)
+                    self.scheduler.queue_task(self.results_window.add_result_to_pane,
+                                              self.results_window.results_pane.invalid_results, url, header.status_code)
 
                 domain = domain_of(url)
                 with self.plugin.last_check_lock:
@@ -569,9 +560,9 @@ class URLValidatorPlugin(plugins.BasePlugin):
                 num_to_check = len(self.plugin.urls_to_check)
 
                 total_urls = num_valid + num_to_check + num_invalid
-                two_percent = round(total_urls * 0.02)
+                half_percent = round(total_urls * 0.005)
 
-                if ((num_valid + num_invalid) % two_percent == 0) or ((total_urls - (num_valid + num_invalid)) <= 10):
+                if ((num_valid + num_invalid) % half_percent == 0) or ((total_urls - (num_valid + num_invalid)) <= 10):
                     self.plugin.root_window.scheduler.queue_task(self.results_window.status_bar.set_text,
                                                                  f"{num_valid} valid URLs, {num_invalid} invalid; {num_to_check} remaining.",
                                                                  immediate=True)
@@ -647,9 +638,9 @@ class URLValidatorPlugin(plugins.BasePlugin):
             'seconds between same-domain checks': {'kind': float, 'initial': self.same_domain_delay,
                                                    'validator': gu.nonnegative_number_validator_func},
             'timeout (seconds)': {'kind': float, 'initial': self.request_timeout,
-                                  'validator': gu.nonnegative_integer_validator_func},
+                                  'validator': gu.nonnegative_number_validator_func},
             'treat redirects as valid': {'kind': bool, 'initial': self.allow_redirects},
-            'max threads': {'kind': int, 'initial': self.max_threads, 'validator': gu.positive_number_validator_func}
+            'max threads': {'kind': int, 'initial': self.max_threads, 'validator': gu.nonnegative_number_validator_func}
         }, window_title="URL validation options")
 
         if not opts:
