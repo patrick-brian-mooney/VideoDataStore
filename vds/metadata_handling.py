@@ -1915,14 +1915,12 @@ class MetadataStore(MutableMapping):
         self.write_data()
 
     def get_files_with_tag(self, which_tag: str,
-                           cmp_func: Optional[Callable] = None) -> List[Path]:
+                           cmp_func: Optional[Callable] = default_cmp_func) -> List[Path]:
         """Given a tag, return a list of all files known by the MetadataStore that have that
         tag associated with them. Comparisons on tags are performed without regard to
         case, unless a different CMP_FUNC is specified, in which case it does the string
         normalization.
         """
-        cmp_func = cmp_func or default_cmp_func
-
         ret = list()
         which_tag = cmp_func(which_tag)
         for f in self:

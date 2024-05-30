@@ -242,11 +242,11 @@ class URLResultsWindow(tk.Toplevel):
 
             # FIXME! Double-click to open URL!
 
-            ren = self.do_exact_rename_tag if self.parent.parent.exact_rename else self.do_rename_tag
+            ren = self.do_exact_rename_tag if self.parent.parent.exact_rename else self.do_rename_tags_from_stem
             ttk.Button(self, text='Change tagged URL', command=ren).grid(row=1, column=2)
             ttk.Button(self, text='Delete tagged URL', command=self.do_delete_tag).grid(row=2, column=2)
 
-            self.summary_label = ttk.Label(self, text="calculating ...")
+            self.summary_label = ttk.Label(self, text="working ...")
             self.summary_label.config(font=pref('statusbar-font'))
             self.summary_label.grid(row=4, column=0, columnspan=2, sticky=(tk.W + tk.E))
 
@@ -260,7 +260,7 @@ class URLResultsWindow(tk.Toplevel):
             summary label after changes are made to the list.
             """
 
-        def do_rename_tag(self) -> None:
+        def do_rename_tags_from_stem(self) -> None:
             """Perform a (non-exact) rename of a tag. This means that any tags anywhere in the
             database that have tags matching the text of the old tag, either in whole or in
             part, will have those tags changed such that the old tag is replaced with user-
@@ -282,7 +282,7 @@ class URLResultsWindow(tk.Toplevel):
                 old_tag = f"{self.parent.parent.plugin.prefix.strip(':')}:{url}"
 
                 resp = gu.get_data_from_user(data_needed={
-                    f'Change tags with': {'initial': old_tag, 'kind': str},
+                    f'Change tags with': {'initial': old_tag, 'kind': 'text'},
                     'new tag': {'initial': old_tag, 'kind': str, 'validator': None},
                     '': {'initial': 'existing tags are always matched case-insensitively', 'kind': 'text'},
                 }, window_title="Change URL in tags")
@@ -301,8 +301,8 @@ class URLResultsWindow(tk.Toplevel):
                 rename_to = resp['new tag'].strip()
 
                 for to_rename in (t.strip().casefold() for t in database.get_tags_starting_with(old_tag)):
-                    if to_rename == rename_to.strip().casefold():
-                        continue
+                    if to_rename == rename_to.strip().casefold():   # don't loop endlessly!
+                        continue                                    # just skip non-change changes.
                     for f in database.get_files_with_tag(to_rename):
                         while to_rename in {s.strip().casefold() for s in database.get_tags(f)}:
                             f_tags = database.get_tags(f)
@@ -324,7 +324,55 @@ class URLResultsWindow(tk.Toplevel):
             database.write_data()
 
         def do_exact_rename_tag(self) -> None:
-            pass        # FIXME!
+            """For each item in the current selection, change it (exactly, and not fuzzily, it)
+            to another tag, for which the function prompts the user. Unlike
+            do_rename_tags_from_stem(), above, this does exact matching for the tag(s) being
+            replaced, not fuzzy matching based on the beginning of the tag string. (However,
+            this "exact" matching still strips whitespace for a comparison that it does in
+            casefold case).
+            """
+            num_sel_tags = len(self.url_list.selection())
+            changed_files = set()
+            database = self.parent.parent.db
+
+            for url in self.url_list.selection():
+                old_tag = f"{self.parent.parent.plugin.prefix.strip(':')}:{url}"
+
+                resp = gu.get_data_from_user(data_needed={
+                    f'Change tag': {'initial': old_tag, 'kind': 'text'},
+                    'to': {'initial': old_tag, 'kind': str, 'validator': None},
+                    '': {'initial': 'existing tags are always matched case-insensitively', 'kind': 'text'},
+                }, window_title="Change URL in tags")
+
+                if not resp:
+                    if num_sel_tags == 1:  # User canceled the single rename operation?
+                        return  # We're done!
+
+                    if "yes" == tk_msgbox.askquestion(message="Cancel the entire rest of the renaming operation? "
+                                                              "('No' just skips this single URL.)"):
+                        return
+                    else:
+                        continue
+
+                to_rename = resp['Change tag'].strip().casefold()
+                rename_to = resp['to'].strip()
+
+                for f in database.get_files_with_tag(to_rename):
+                    while to_rename in {s.strip().casefold() for s in database.get_tags(f)}:
+                        f_tags = database.get_tags(f)
+                        comp_tags = [t.strip().casefold() for t in f_tags]
+                        where = comp_tags.index(to_rename)
+                        database[f]['tags'][where] = rename_to
+                        database.set_tags(f, collections.OrderedDict.fromkeys(database[f]['tags']).keys())
+                        changed_files.add(f)
+                self.url_list.delete(url)
+
+            for f in changed_files:
+                gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_tags_change', which_file=Path(f))
+
+            self.parent.parent.status_bar.set_default_text()
+            self.update_summary()
+            database.write_data()
 
         def do_delete_tag(self) -> None:
             """For each tag selected in the URL list, confirm that the user really wants to
@@ -625,6 +673,8 @@ class URLValidatorPlugin(plugins.BasePlugin):
         self.last_check_time = dict()   # mapping domain -> monotonic time() of last response
         self.workers = list()           # of threads
 
+        # FIXME: should we allow configuring the UserAgent string here? What is the Requests default, anyway?
+        # See: https://requests.readthedocs.io/en/latest/user/quickstart/#custom-headers
         opts = gu.get_data_from_user(data_needed={
             'tag prefix': {'kind': str, 'initial': 'url:'},
             'only domain names': {'kind': bool, 'initial': True},
