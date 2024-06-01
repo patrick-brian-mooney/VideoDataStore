@@ -19,6 +19,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import textwrap
 import threading
 import uuid
 import weakref
@@ -1606,7 +1607,7 @@ def none_or_str(value: Any) -> Union[str, None]:
         return value.strip()
 
 
-def none_or_int(value: Any) -> Union[str, None]:
+def none_or_int(value: Any) -> Union[int, None]:
     """If VALUE is (effectively, in the sense of none_or_str(), above) blank, returns
     None; otherwise, tries to return an integer from VALUE. Throws ValueError if the
     conversion cannot be made.
@@ -1615,6 +1616,37 @@ def none_or_int(value: Any) -> Union[str, None]:
         return None
     else:
         return int(value)
+
+
+class Tooltip:
+    """A tooltip is an abstract object (not a widget) that encloses a widget and is
+    attached to a widget, and causes the attached tooltip to pop up when the mouse
+    pointer hovers over the widget it's attached to.
+
+    Based on https://blog.finxter.com/5-best-ways-to-display-a-message-when-hovering-over-something-with-mouse-cursor-in-tkinter-python/
+    """
+    def __init__(self, widget, text):
+        self.widget = widget
+        self.text = text
+        self.widget.bind("<Enter>", self.enter)
+        self.widget.bind("<Leave>", self.leave)
+        self.tooltip_window = None
+
+    def enter(self, event=None):
+        x, y, cx, cy = self.widget.bbox("insert")
+        x += self.widget.winfo_rootx() + 25
+        y += self.widget.winfo_rooty() + 20
+        self.tooltip_window = tk.Toplevel(self.widget)
+        self.tooltip_window.wm_overrideredirect(True)
+        self.tooltip_window.wm_geometry("+%d+%d" % (x, y))
+        label = tk.Label(self.tooltip_window, text=self.text, justify='left',
+                         background='#ffffff', relief='solid', borderwidth=1,
+                         font=pref('tooltip-font'))
+        label.pack(ipadx=1)
+
+    def leave(self, event=None):
+        if self.tooltip_window:
+            self.tooltip_window.destroy()
 
 
 # Now, some compound "widgets" used for data entry in get_data_from_user(), below; some are also used elsewhere.
@@ -1717,13 +1749,6 @@ class EditableListPane(ttk.Frame, AbstractUnifiedWidget):
     """A pane displaying a list of options that can be reordered, removed, and,
     optionally, added to.
     """
-    listbox = None
-    sbar = None
-    upbut = None
-    downbut = None
-    delbut = None
-    addbut = None
-
     def __init__(self, *pargs,
                  parent: Optional[Union[ttk.Frame, tk.Toplevel, tk.Tk]] = None,
                  items: Iterable[str] = (),
@@ -1880,24 +1905,26 @@ class DataGetter(ttk.Frame, AbstractUnifiedWidget):
     the user. Needs to be put into a dialog window, of course; get_data_from_user(),
     below, does that and handles the resulting user actions.
     """
-    defaults_template = {'validator': None, 'masseuse': None}
+    defaults_template = {'validator': None, 'masseuse': None, 'tooltip': None}
 
     def __init__(self, parent: Union[Type[ttk.Frame], Type[tk.Toplevel], Type[tk.Tk]],
                  data_needed: Dict[str, Any],
-                 *pargs, **kwargs):
+                 *pargs,
+                 do_validate_defaults: bool = True,
+                 **kwargs):
         """A Frame containing widgets that, together, prompt the user for the data_needed.
-        A PARENT Frame must be passed in, and a data_needed dictionary, which has the same
-        structure as is documented in the helper function get_data_from_user(), below.
+        A PARENT Frame must be passed in, and a data_needed dictionary, which has the
+        same structure as is documented in the helper function get_data_from_user(),
+        below.
 
         Creates the widgets by iterating over the (key, data) pairs in
         self.data_needed and constructs a form requesting that information.
 
-        # FIXME! Currently, the supplied default values are validated. This is a bad
-        idea, though I'm leaving it in place during development: I want to catch any of
-        my own errors in this regard. But there are times when the database stores, for
-        instance, "???" instead of an integer because ffmpeg or os.stat() can't
-        determine a real value, and we need the dialog-box UI to not barf at the data
-        when this happens.
+        The supplied default values are validated iff DO_VALIDATE_DEFAULTS is True.
+        This is a bad idea in general because there are times when the database
+        stores, for instance, "???" instead of an integer because ffmpeg or
+        os.stat() can't determine a real value, and we need the dialog-box UI to not
+        barf at the data when this happens.
         """
 
         assert data_needed, "No data requested from DataGetter.__init__()!"
@@ -1912,6 +1939,9 @@ class DataGetter(ttk.Frame, AbstractUnifiedWidget):
             constraints = dict(collections.ChainMap(constraints, DataGetter.defaults_template))
             left_label = ttk.Label(grid, text=(name.strip() + ": " if name.strip() else name.strip()))
             left_label.grid(column=0, row=row_num, sticky=(tk.E + tk.N + tk.S))
+            if constraints['tooltip']:
+                assert isinstance(constraints['tooltip'], str)
+                constraints['tooltip'] = '\n'.join(textwrap.wrap(constraints['tooltip'], width=pref('tooltip-width')))
             if constraints['kind'] != EditableListPane:
                 assert 'addfunc' not in constraints, f"ERROR! An addfunc parameter was specified to the DataGetter constructor for the prompt '{name}', but this prompt is supposed to be of type {constraints['kind']}, not type EditableListPane!"
             if constraints['kind'] == 'text':
@@ -1974,6 +2004,8 @@ class DataGetter(ttk.Frame, AbstractUnifiedWidget):
             else:
                 raise RuntimeError(f"DataGetter was requested to get data of type {constraints['kind']} for field "
                                    f"{name}; no idea how to comply!")
+            if constraints['tooltip']:
+                constraints['tooltip'] = Tooltip(right_field, constraints['tooltip'])
             if ('initial' in constraints) and (constraints['initial'] is not None):
                 if isinstance(constraints['initial'], str) and (isinstance(constraints['kind'], type)) and (constraints['kind'] != str):
                     try:
@@ -1981,9 +2013,10 @@ class DataGetter(ttk.Frame, AbstractUnifiedWidget):
                     except (ValueError,):
                         raise RuntimeError(f'DataGetter was requested to get data of type {constraints["kind"]} for '
                                            f'label {name} but passed incompatible initial value {constraints["initial"]}!')
-                if (constraints['validator']) and (not constraints['validator'](constraints['initial'])):
-                    raise RuntimeError(f"DataGetter was passed default value {constraints['initial']} for label "
-                                       f"{name}, but that value doesn't validate!")
+                if do_validate_defaults:
+                    if (constraints['validator']) and (not constraints['validator'](constraints['initial'])):
+                        raise RuntimeError(f"DataGetter was passed default value {constraints['initial']} for label "
+                                           f"{name}, but that value doesn't validate!")
                 if constraints['kind'] == bool:
                     right_field._setval(bool(constraints['initial']))
                 elif constraints['kind'] == list:
@@ -3240,7 +3273,7 @@ class PrefsWindow(tk.Toplevel):
             ],
         'UI':
             [
-                'right-click-mode', 'statusbar-delay', 'filter-delay'
+                'right-click-mode', 'statusbar-delay', 'filter-delay', 'tooltip-width',
             ],
         'windows':
             [
@@ -3257,10 +3290,10 @@ class PrefsWindow(tk.Toplevel):
     # These prefs are in the Prefs mapping, but not editable through the GUI.
     undisplayed_prefs = [
         'statusbar-font', 'output-font', 'column-weights', 'hidden-columns', 'helper-apps',
-        'title-font', 'label-font', 'small-label-font',
-
-        # Computed on startup; needs to be listed here to prevent the "all data points are accounted for" assertion
-        # below from choking.
+        'title-font', 'label-font', 'small-label-font', 'tooltip-font'
+    
+        # This particular key is computed during startup and is not manually listed in the dict; needs to be listed
+        # here to prevent the "all data points are accounted for" assertion below from choking.
         'all_processable_types'
     ]
 

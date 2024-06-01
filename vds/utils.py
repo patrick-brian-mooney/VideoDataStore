@@ -96,6 +96,8 @@ defaults = {
     'title-font': ('system', 14, 'bold'),  # Font for graphically significant titles, e.g. in about box.
     'label-font': ('system', 10, 'bold'),  # Font info for GUI labels.
     'small-label-font': ('system', 8, 'italic'),  # Font info for GUI labels.
+    'tooltip-font': ('system', 8, 'italic'),  # Font info for GUI labels.
+    'tooltip-width': 70,                    # characters
 
     'default-vis-width': 800,
     'default-vis-height': 600,
@@ -656,12 +658,12 @@ def produce_playlist(which_files: List[Path],
 
     if absolute_paths:
         which_files = [p.resolve() for p in which_files]
-
-    which_files = [f"{str(p).strip()}\n" for p in which_files]
+    else:
+        which_files = [relative_to_with_name(playlist_location, p) for p in which_files]
 
     file_encoding = 'utf-8' if (format == 'm3u8') else locale.getpreferredencoding()
     with open(playlist_location, 'wt', encoding=file_encoding) as playlist_file:
-        playlist_file.writelines(which_files)
+        playlist_file.writelines([f"{str(p).strip()}\n" for p in which_files])
 
 
 def run_process(arguments: List[str], *args,
@@ -689,6 +691,8 @@ def run_process(arguments: List[str], *args,
     captured, after the subprocess.run() call is returned.
 
     #FIXME: ultimately we want to spawn this off to a separate process using the multiprocessing module.
+
+    #FIXME: assuming this only used for batch processing is no longer true! Docstring needs a rewrite!
     """
     ret = subprocess.run(arguments, *args, stderr=stderr, stdout=stdout, **kwargs)
     # Next, convert ret.stdout from bytes to str, using our best guess as to encoding

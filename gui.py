@@ -1108,7 +1108,9 @@ class MainTreeview(gu.FlexibleTreeview):
             'Playlist type': {'kind': list,
                                'validator': None,
                                'initial': ['.m3u, relative', '.m3u, absolute', '.m3u8, relative', '.m3u8, absolute']},
-            'Open playlist in default player': {'kind': bool, 'validator': None, 'initial': False},
+            'Open playlist in default player': {
+                'kind': bool, 'validator': None, 'initial': False,
+                'tooltip': 'If checked, the default media player will be used to open the created playlist'},
         }
         if pref('helper-apps'):
             data_requested['Open playlist in helper app'] = {'kind': bool, 'validator': None, 'initial': False}
@@ -1163,7 +1165,6 @@ class MainTreeview(gu.FlexibleTreeview):
         if tags:
             for f in sel:
                 db.add_tags(f, tags, suppress_write=True)
-                db.write_data()
                 self.master.rebuild_single_list_item(f, db)
                 gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_tags_change', which_file=f, exception_windows=(self.master,))
             self.master.master.master.displayed_database.write_data()

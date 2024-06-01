@@ -1798,7 +1798,7 @@ class MetadataStore(MutableMapping):
                  suppress_write: bool = False) -> None:
         """Adds all tags in TAGS to the database entry for WHICH_FILE.
 
-        Writes the database to disk, unless SUPPRESS_WRITE is False.
+        Writes the database to disk, unless SUPPRESS_WRITE is True.
         """
         assert isinstance(which_file, Path)
         which_file = which_file.resolve()
