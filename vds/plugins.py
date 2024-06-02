@@ -128,7 +128,7 @@ class BasePlugin(object, metaclass=abc.ABCMeta):
         application may need to modify the returned identifier.
 
         The class object will be held in memory between runs and can be used to store
-        data if necessary.
+        data (e.g., default parameters) if necessary.
         """
         raise NotImplementedError
 
@@ -151,30 +151,32 @@ def get_plugin(f: Path) -> Union[Type[BasePlugin], None]:
         plugin_module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(plugin_module)
 
-        try:
-            the_class = getattr(plugin_module, '__PLUGIN_CLASS__')
-            if issubclass(the_class, BasePlugin):
-                return the_class()
-            else:
-                print(f"Plug-in misconfiguration in {f}! Specified __PLUGIN_CLASS__ is not a subclass of BasePlugin.")
-                return None
-        except (AttributeError,):
-            print(f"WARNING! Plug-in misconfiguration in {f}! No __PLUGIN_CLASS__ specified in plugin.")
-            print("Attempting to guess at internal configuration. This may fail and SHOULD NOT BE RELIED ON!")
-            potential_plugins = [p for _, p in inspect.getmembers(plugin_module) if issubclass(p, BasePlugin)]
-            if not potential_plugins:
-                print("    Unable to find any plug-ins!")
-                return None
-            elif len(potential_plugins) > 1:
-                print("    Too many potential plug-ins in file! Declining to guess.")
-                return None
-            print("    One potential plug-in found. Using it. The plug-in file is still misconfigured!")
-            return potential_plugins[0]()
     except (ImportError,) as errrr:
         print(f"Cannot import {f} as a Python module! The system said: {errrr}.")
         return None
     except (IOError,) as errrr:
         print(f"Cannot load module {f} due to I/O error! The system said: {errrr}.")
+        return None
+
+    try:
+        the_class = getattr(plugin_module, '__PLUGIN_CLASS__')
+    except (AttributeError,):
+        print(f"WARNING! Plug-in misconfiguration in {f}! No __PLUGIN_CLASS__ specified in plugin.")
+        print("Attempting to guess at internal configuration. This may fail and SHOULD NOT BE RELIED ON!")
+        potential_plugins = [p for _, p in inspect.getmembers(plugin_module) if issubclass(p, BasePlugin)]
+        if not potential_plugins:
+            print("    Unable to find any plug-ins!")
+            return None
+        elif len(potential_plugins) > 1:
+            print("    Too many potential plug-ins in file! Declining to guess.")
+            return None
+        print("    One potential plug-in found. Using it. The plug-in file is still misconfigured!")
+        return potential_plugins[0]()
+
+    if issubclass(the_class, BasePlugin):
+        return the_class()
+    else:
+        print(f"Plug-in misconfiguration in {f}! Specified __PLUGIN_CLASS__ is not a subclass of BasePlugin.")
         return None
 
 
@@ -206,7 +208,8 @@ def call_plugin(main_window: 'MainWindow',
     #FXIME: we should allow the user to say "Always" to "Allow write access?".
     """
     if plugin.needs_write_access:
-        if not gu.ask_yes_or_no(f"The plug-in {plugin_name} wants write access to the database. Allow?", title="Allow write access?"):
+        if not gu.ask_yes_or_no(f"The plug-in {plugin_name} wants write access to the database. Allow?",
+                                title="Allow write access?"):
             return
         data = main_window.displayed_database
     else:
@@ -240,8 +243,8 @@ def init_plugins(main_window: 'MainWindow',
     "About Plug-ins" menu item was created, or else None, if there are no plugins
     and the "About" item was not created.
 
-    This function should only be called by initialization code, not by plugins
-    themselves.
+    This function should only be called by program-initialization code, not by
+    plugins themselves.
     """
     if not current_folder:
         return init_plugins(main_window, parent_menu, Path(pref('plugins_loc')))
@@ -260,10 +263,13 @@ def init_plugins(main_window: 'MainWindow',
             ret.add_cascade(label=fold.name, menu=m)
             added_folders = True
 
-    for plug_file in sorted(f for f in current_folder.glob("*py") if f.is_file()):
-        p = get_plugin(plug_file)
+    filenames_by_plugin = {get_plugin(f): f for f in sorted(current_folder.glob('*py')) if f.is_file()}
+    plugins_by_name = {p.plugin_name: p for p in filenames_by_plugin.keys()}
+    for plug_name in sorted(plugins_by_name.keys()):
+        p = plugins_by_name[plug_name]
+        plug_file = filenames_by_plugin[p]
         if p and not p.hide:
-            if (ret.index(tk.END) is not None) and (added_folders) and (not added_separator):
+            if (ret.index(tk.END) is not None) and added_folders and (not added_separator):
                 ret.add_separator()
                 added_separator = True
             ret.add_command(label=p.plugin_name, command=lambda plug=p, name=plug_file: call_plugin(main_window=main_window, plugin=plug, plugin_name=str(name)))
