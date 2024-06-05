@@ -464,9 +464,9 @@ def process_video(which_db: 'MetadataStore',
 def process_videos(which_db: 'MetadataStore',
                    setup_proc: Optional[Callable[[Callable], Any]] = None,
                    teardown_proc: Optional[Callable] = None,
-                   update_proc: Optional[Callable[[numbers.Number, Union[str, Path]], None]] = None,
+                   update_proc: Optional[Callable[[numbers.Real, Union[str, Path]], None]] = None,
                    max_videos_to_process: Union[int, None] = None,
-                   allotted_processing_seconds: Union[numbers.Number, None] = None,
+                   allotted_processing_seconds: Union[numbers.Real, None] = None,
                    sort_proc: Callable = default_cmp_func,
                    ) -> Tuple[int, int]:
     """Starts a processing run for all videos that need processing. Determines whether
@@ -527,7 +527,7 @@ def process_videos(which_db: 'MetadataStore',
         assert isinstance(max_videos_to_process, int)
         assert max_videos_to_process > 0, f"ERROR! Cannot process videos, because MAX_VIDEOS_TO_PROCESS is {max_videos_to_process}, not a positive integer!"
     if allotted_processing_seconds:
-        assert isinstance(allotted_processing_seconds, numbers.Number)
+        assert isinstance(allotted_processing_seconds, numbers.Real)
         assert allotted_processing_seconds > 0, (f"ERROR! Attempt to allot {allotted_processing_seconds} for processing"
                                                  f" videos, and that is not a positive number!")
 
@@ -601,7 +601,7 @@ class BatchProcessingThread(threading.Thread):
     def __init__(self, parent: 'MainWindow',
                  setup_proc: Optional[Callable] = None,
                  teardown_proc: Optional[Callable] = None,
-                 update_proc: Optional[Callable[[numbers.Number, Union[str, Path]], None]] = None):
+                 update_proc: Optional[Callable[[numbers.Real, Union[str, Path]], None]] = None):
         threading.Thread.__init__(self)
         self.parent = parent
         self.setup_proc = setup_proc
@@ -623,7 +623,7 @@ def process_videos_in_separate_thread(main_window: 'MainWindow',
                                       batch_window: Optional['BatchProcessingProgressWindow'] = None,
                                       setup_proc: Optional[Callable] = None,
                                       teardown_proc: Optional[Callable] = None,
-                                      update_proc: Optional[Callable[[numbers.Number, Union[str, Path]], None]] = None,
+                                      update_proc: Optional[Callable[[numbers.Real, Union[str, Path]], None]] = None,
                                       ) -> None:
     """Run process_videos(), but spin it off to a separate thread. This is really only
     useful from the GUI, and therefore we want to be careful about how it might

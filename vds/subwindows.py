@@ -116,10 +116,10 @@ class GraphicDisplayWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
     def on_size_to_display_height(self, event: tk.Event) -> None:
         """Resize, fitting to the computed new height of the embedded canvas.
         """
-        def scaleHigh(scrwide: numbers.Number,
-                      scrhigh: numbers.Number,
-                      imgwide: numbers.Number,
-                      imghigh: numbers.Number) -> Tuple[numbers.Number, numbers.Number]:
+        def scaleHigh(scrwide: numbers.Real,
+                      scrhigh: numbers.Real,
+                      imgwide: numbers.Real,
+                      imghigh: numbers.Real) -> Tuple[numbers.Real, numbers.Real]:
             newhigh = scrhigh
             newwide = int(scrhigh * (imgwide / imghigh))
             return (newwide, newhigh)
@@ -129,10 +129,10 @@ class GraphicDisplayWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
     def on_size_to_display_width(self, event: tk.Event) -> None:
         """Resize, fitting ot the computed new width of the embedded canvas.
         """
-        def scaleWide(scrwide: numbers.Number,
-                      scrhigh: numbers.Number,
-                      imgwide: numbers.Number,
-                      imghigh: numbers.Number) -> Tuple[numbers.Number, numbers.Number]:
+        def scaleWide(scrwide: numbers.Real,
+                      scrhigh: numbers.Real,
+                      imgwide: numbers.Real,
+                      imghigh: numbers.Real) -> Tuple[numbers.Real, numbers.Real]:
             newwide = scrwide
             newhigh = int(scrwide * (imghigh / imgwide))
             return (newwide, newhigh)

@@ -763,7 +763,7 @@ class Rect(object):
         """
         return Rect(Point(left, top), Point(right, bottom))
 
-    def as_tlbr(self) -> Tuple[numbers.Number, numbers.Number, numbers.Number, numbers.Number]:
+    def as_tlbr(self) -> Tuple[numbers.Real, numbers.Real, numbers.Real, numbers.Real]:
         """Convenience function: decompose an instance into a (top, left, bottom, right)
         tuple.
         """
