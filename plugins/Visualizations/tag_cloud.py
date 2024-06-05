@@ -21,7 +21,8 @@ import uuid
 import tkinter as tk
 from tkinter import filedialog as filedialog
 
-
+import vds.get_data
+import vds.subwindows
 from vds.utils import pref
 from vds import gui_utils as gu, metadata_handling as mh, plugins
 
@@ -29,7 +30,7 @@ from vds import gui_utils as gu, metadata_handling as mh, plugins
 class WordCloudVisualizer(plugins.BasePlugin):
     plugin_name = "Tag Cloud"
 
-    @gu.TextBoxRedirector
+    @gu.textbox_redirector
     def __init__(self) -> None:
         """No special initialization needed here.
         """
@@ -44,13 +45,13 @@ class WordCloudVisualizer(plugins.BasePlugin):
         """
         import wordcloud
 
-        params = gu.get_data_from_user({
-            'width': {'kind': int, 'validator': gu.positive_integer_validator_func, 'initial': pref('default-vis-width')},
-            'height': {'kind': int, 'validator': gu.positive_integer_validator_func, 'initial': pref('default-vis-height')},
-            'scale': {'kind': float, 'validator': gu.positive_number_validator_func, 'initial': 1.0},
+        params = vds.get_data.get_data_from_user({
+            'width': {'kind': int, 'validator': vds.get_data.positive_integer_validator_func, 'initial': pref('default-vis-width')},
+            'height': {'kind': int, 'validator': vds.get_data.positive_integer_validator_func, 'initial': pref('default-vis-height')},
+            'scale': {'kind': float, 'validator': vds.get_data.positive_number_validator_func, 'initial': 1.0},
             'save to disk': {'kind': bool, 'validator': None, 'initial': False},
             'display in window': {'kind': bool, 'validator': None, 'initial': True},
-            'maximum tags in cloud': {'kind': int, 'validator': gu.positive_integer_validator_func, 'initial': 200}
+            'maximum tags in cloud': {'kind': int, 'validator': vds.get_data.positive_integer_validator_func, 'initial': 200}
         })
 
         if not params:
@@ -63,7 +64,7 @@ class WordCloudVisualizer(plugins.BasePlugin):
         counts = database.all_tags_with_counts()
         wc = wordcloud.WordCloud(width=params['width'], height=params['height'], scale=params['scale'],
                                  max_words=params['maximum tags in cloud'])
-        wc.generate_from_frequencies({phrase: float(frequency) for phrase, frequency in counts.items()})        # not sure if we NEED to convert int to float here, but the documentation syas "float," so it gets floats
+        wc.generate_from_frequencies({phrase: float(frequency) for phrase, frequency in counts.items()})        # not sure if we NEED to convert int to float here, but the documentation says "float," so it gets floats
 
         if params['display in window']:
             tempdir = Path(tempfile.gettempdir())
@@ -72,8 +73,8 @@ class WordCloudVisualizer(plugins.BasePlugin):
                 new_path = tempdir / str(Path(str(uuid.uuid4())).with_suffix('.png'))
                 if not new_path.exists():
                     rendered_image_path = new_path
-            wc.to_file(rendered_image_path)
-            new_window = gu.GraphicDisplayWindow(None, rendered_image_path, 'Tag Cloud Visualization')
+            wc.to_file(str(rendered_image_path))
+            new_window = vds.subwindows.GraphicDisplayWindow(None, rendered_image_path, 'Tag Cloud Visualization')
         else:
             rendered_image_path, new_window = None, None
 

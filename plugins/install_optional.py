@@ -12,13 +12,13 @@ version. See the file LICENSE.md for details.
 
 import collections
 import os
-from pathlib import Path
 import re
 import tkinter as tk
 
+from pathlib import Path
 from typing import Iterable, Optional, Tuple, Type
 
-from vds import metadata_handling as mh
+import vds.metadata_handling as mh
 import vds.plugins as plugins
 import vds.utils as utils
 
@@ -37,17 +37,17 @@ class InstallOptionalModules(plugins.BasePlugin):
                       root_window: Optional[Type[tk.Tk]] = None
                       ) -> Iterable[Tuple[str, tk.Toplevel]]:
         """Go through each Python file that makes up the program, line by line, and
-        find all of the `import` statements. Parse them to see which modules are
+        find all the `import` statements. Parse them to see which modules are
         being imported, and try to load those modules. If that's not possible, try
         to install those modules.
         """
         python_files, import_lines, module_names = set(), set(), set()
 
-        # First, find all of the Python files in the project, aside from those in excluded directories.
+        # First, find all the Python files in the project, aside from those in excluded directories.
         for dirpath, dirnames, filenames in os.walk(utils.__program_loc__):
             excluded = False
-            for dir in self.exclude_from_search:
-                if dir in dirpath.lower():
+            for d in self.exclude_from_search:
+                if d in dirpath.lower():
                     excluded = True
                     break
             if not excluded:
@@ -81,7 +81,8 @@ class InstallOptionalModules(plugins.BasePlugin):
         for l in import_lines:
             for regex in (self.STATEMENT_imp_from_as, self.STATEMENT_imp_from,
                           self.STATEMENT_imp_as, self.STATEMENT_imp_simple):
-                if (match := regex.findall(l)):
+                match = regex.findall(l)
+                if match:
                     for data in match:              # Conveniently, module name is always the 1st element in the tuple
                         module_names.add(data[0] if isinstance(data, tuple) else data)
                     break

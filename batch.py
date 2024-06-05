@@ -19,10 +19,11 @@ version. See the file LICENSE.md for details.
 
 import argparse
 import time
-from pathlib import Path
 import sys
 
+from pathlib import Path
 from typing import List
+
 
 import vds.metadata_handling as mh
 import vds.utils as utils

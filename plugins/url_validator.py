@@ -18,6 +18,7 @@ released under the GNU GPL, either version 3 or (at your option) any later
 version. See the file LICENSE.md for details.
 """
 
+
 import abc
 import bisect
 import collections
@@ -34,8 +35,8 @@ import webbrowser
 
 import tkinter as tk
 import tkinter.ttk as ttk
-from tkinter import messagebox as tk_msgbox
-from tkinter import filedialog as tk_filedialog
+import tkinter.messagebox as tk_msgbox
+import tkinter.filedialog as tk_filedialog
 
 from pathlib import Path
 from typing import Iterable, List, Optional, Tuple, Type, Union
@@ -43,9 +44,12 @@ from typing import Iterable, List, Optional, Tuple, Type, Union
 
 import requests                     # https://pypi.org/project/requests/
 
-from vds import gui_utils as gu
+
+import vds.get_data as gd
+import vds.gui_utils as gu
 import vds.metadata_handling as mh
 import vds.plugins as plugins
+
 import vds.utils as utils
 from vds.utils import pref
 
@@ -281,7 +285,7 @@ class URLResultsWindow(tk.Toplevel):
             for url in self.url_list.selection():
                 old_tag = f"{self.parent.parent.plugin.prefix.strip(':')}:{url}"
 
-                resp = gu.get_data_from_user(data_needed={
+                resp = gd.get_data_from_user(data_needed={
                     f'Change tags with': {'initial': old_tag, 'kind': 'text'},
                     'new tag': {'initial': old_tag, 'kind': str, 'validator': None},
                     '': {'initial': 'existing tags are always matched case-insensitively', 'kind': 'text'},
@@ -338,7 +342,7 @@ class URLResultsWindow(tk.Toplevel):
             for url in self.url_list.selection():
                 old_tag = f"{self.parent.parent.plugin.prefix.strip(':')}:{url}"
 
-                resp = gu.get_data_from_user(data_needed={
+                resp = gd.get_data_from_user(data_needed={
                     f'Change tag': {'initial': old_tag, 'kind': 'text'},
                     'to': {'initial': old_tag, 'kind': str, 'validator': None},
                     '': {'initial': 'existing tags are always matched case-insensitively', 'kind': 'text'},
@@ -455,7 +459,7 @@ class URLResultsWindow(tk.Toplevel):
         validity_text = "Invalid"
 
         def __init__(self, parent, *pargs, **kwargs):
-            URLResultsWindow.ResultsPane.__init__(self, parent,*pargs, **kwargs)
+            URLResultsWindow.ResultsPane.__init__(self, parent, *pargs, **kwargs)
 
         def update_summary(self) -> None:
             """Update the summary information displayed in the summary label.
@@ -470,7 +474,7 @@ class URLResultsWindow(tk.Toplevel):
         validity_text = "Valid"
 
         def __init__(self, parent, *pargs, **kwargs):
-            URLResultsWindow.ResultsPane.__init__(self, parent,*pargs, **kwargs)
+            URLResultsWindow.ResultsPane.__init__(self, parent, *pargs, **kwargs)
 
         def update_summary(self) -> None:
             """Update the summary information displayed in the summary label.
@@ -480,7 +484,7 @@ class URLResultsWindow(tk.Toplevel):
             self.update_idletasks()
 
     class ResultsDataDisplay(ttk.Frame):
-        def __init__(self, parent: Type[tk.Widget], *pargs, **kwargs):
+        def __init__(self, parent: Union[Type[tk.Widget], Type[tk.Toplevel], Type[tk.Tk]], *pargs, **kwargs):
             ttk.Frame.__init__(self, parent, *pargs, **kwargs)
             self.parent = parent
 
@@ -508,6 +512,7 @@ class URLValidatorPlugin(plugins.BasePlugin):
     same_domain_delay = 5       # in seconds
     request_timeout = 3         # in seconds
     allow_redirects = True
+    prefix = 'url:'
 
     urls_to_check, valid_urls, invalid_urls = None, None, None
     last_check_time, workers, root_window = None, None, None
@@ -619,7 +624,7 @@ class URLValidatorPlugin(plugins.BasePlugin):
                     with self.plugin.url_check_lock:
                         if not self.plugin.urls_to_check:
                             self.plugin.root_window.scheduler.queue_task(self.results_window.status_bar.set_text,
-                                                                     "All URLs checked!", immediate=True)
+                                                                         "All URLs checked!", immediate=True)
                             return  # all done!
 
                     # since we maintain this list in sorted order, we need only check the first item.
@@ -675,15 +680,15 @@ class URLValidatorPlugin(plugins.BasePlugin):
 
         # FIXME: should we allow configuring the UserAgent string here? What is the Requests default, anyway?
         # See: https://requests.readthedocs.io/en/latest/user/quickstart/#custom-headers
-        opts = gu.get_data_from_user(data_needed={
-            'tag prefix': {'kind': str, 'initial': 'url:'},
+        opts = gd.get_data_from_user(data_needed={
+            'tag prefix': {'kind': str, 'initial': self.prefix},
             'only domain names': {'kind': bool, 'initial': True},
             'seconds between same-domain checks': {'kind': float, 'initial': self.same_domain_delay,
-                                                   'validator': gu.nonnegative_number_validator_func},
+                                                   'validator': gd.nonnegative_number_validator_func},
             'timeout (seconds)': {'kind': float, 'initial': self.request_timeout,
-                                  'validator': gu.nonnegative_number_validator_func},
+                                  'validator': gd.nonnegative_number_validator_func},
             'treat redirects as valid': {'kind': bool, 'initial': self.allow_redirects},
-            'max threads': {'kind': int, 'initial': self.max_threads, 'validator': gu.nonnegative_number_validator_func}
+            'max threads': {'kind': int, 'initial': self.max_threads, 'validator': gd.nonnegative_number_validator_func}
         }, window_title="URL validation options")
 
         if not opts:
@@ -744,40 +749,40 @@ if __name__ == "__main__":
     db = mh.MetadataStore(Path("/media/patrick/b42ae87d-c564-4aaf-957d-23f0072ac43d/.oubliette/.metadata.dat"))
     print("   ... opened!\n\n")
 
-    p = URLValidatorPlugin()
+    p_in = URLValidatorPlugin()
 
     # option 1: open a results window.
     if True:
         import sys
-        w = URLResultsWindow(root, db, p)
-        w.protocol("WM_DELETE_WINDOW", sys.exit)
-        w.mainloop()
+        win = URLResultsWindow(root, db, p_in, False)
+        win.protocol("WM_DELETE_WINDOW", sys.exit)
+        win.mainloop()
 
     # option 2: run checking code in non-threaded mode.
     else:
-        p.root_window = None
+        p_in.root_window = None
 
-        p.valid_urls = collections.deque()
-        p.invalid_urls = dict()
-        p.last_check_time = dict()
-        p.workers = list()
+        p_in.valid_urls = collections.deque()
+        p_in.invalid_urls = dict()
+        p_in.last_check_time = dict()
+        p_in.workers = list()
 
-        p.max_threads = 1
-        p.same_domain_delay = 5
+        p_in.max_threads = 1
+        p_in.same_domain_delay = 5
 
         prefix = "url:"
-        urls = db.get_tags_starting_with(prefix)
-        urls = [u[len(prefix):] for u in urls]
-        urls = domains_only(urls)
+        to_check = db.get_tags_starting_with(prefix)
+        to_check = [u[len(prefix):] for u in to_check]
+        to_check = domains_only(to_check)
 
         now = time.monotonic()
-        p.urls_to_check = collections.deque([(now, url) for url in urls])   # at the beginning, all URLs are OK to check.
+        p_in.urls_to_check = collections.deque([(now, url) for url in to_check])   # at the beginning, all URLs are OK to check.
 
-        worker = p.Worker(plugin=p)
-        p.workers = [worker,]
+        single_worker = p_in.Worker(plugin=p_in)
+        p_in.workers = [single_worker, ]
 
-        worker.run()
+        single_worker.run()
 
         print('\n\nRESULTS')
-        print(f'\nValid domains: {len(p.valid_urls)}')
-        print(f'Invalid domains: {len(p.invalid_urls)}\n\n')
+        print(f'\nValid domains: {len(p_in.valid_urls)}')
+        print(f'Invalid domains: {len(p_in.invalid_urls)}\n\n')

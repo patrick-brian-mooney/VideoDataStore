@@ -25,7 +25,7 @@ import tkinter as tk
 
 from typing import Iterable, Optional, Tuple, Type
 
-from vds import gui_utils as gu
+import vds.gui_utils as gu
 import vds.metadata_handling as mh
 import vds.plugins as plugins
 
@@ -61,7 +61,7 @@ class ValidateFileNamesPlugin(plugins.BasePlugin):
             return True
         except (json.JSONDecodeError,):
             return False
-        except Exception as errrr:
+        except BaseException as errrr:      # really just a place for a breakpost so I can see what's going on here.
             return False
 
     def do_processing(self, database: mh.MetadataStore,

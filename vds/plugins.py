@@ -24,6 +24,7 @@ import tkinter as tk
 
 import vds.gui_utils as gu
 import vds.metadata_handling as mh
+
 from vds.utils import pref
 
 
@@ -216,7 +217,7 @@ def call_plugin(main_window: 'MainWindow',
         main_window.set_window_status(f"Preparing data for plug-in {plugin_name} ...", immediate=True)
         data = copy.deepcopy(main_window.displayed_database)
     main_window.set_window_status(f"Running plug-in {plugin_name} ...", immediate=True)
-    window_data = plugin.do_processing(data, main_window if (plugin.needs_write_access) else None)
+    window_data = plugin.do_processing(data, main_window if plugin.needs_write_access else None)
     main_window.set_window_status(f"Plug-in {plugin_name} finished!", immediate=True)
     if plugin.needs_write_access:
         main_window.rebuild_list()
@@ -279,4 +280,3 @@ def init_plugins(main_window: 'MainWindow',
         return ret
     else:
         return None
-

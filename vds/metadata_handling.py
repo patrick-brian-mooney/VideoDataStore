@@ -29,13 +29,11 @@ import uuid
 
 from typing import Any, Callable, Dict, Generator, Iterable, Iterator, List, Optional, Tuple, Set, Union
 
-from collections import OrderedDict
-from collections.abc import MutableMapping
 from pathlib import Path
 
-from vds import ffmpeg_utils as fu
+import vds.ffmpeg_utils as fu
+
 import vds.utils as utils
-from vds.ffmpeg_utils import FilterChain
 from vds.utils import pref          # used often enough to benefit from a shorter synonym.
 
 
@@ -49,11 +47,11 @@ class StopProcessingThisFile(Exception):
 ERR_Q_TOO_SMALL = "too many packets buffered for output stream"
 ERR_EXPERIMENTAL_CODEC_USAGE = re.compile("(.*) in (.*) support is experimental")           # codec, container
 ERR_TAG_NOT_FOUND = re.compile("could not find tag for codec (.*) in stream")               # codec
-ERR_NONSTANDARD_MUXING = re.compile("muxing (.*) at (\d*)hz is not standard" )              # container, audio bitrate
+ERR_NONSTANDARD_MUXING = re.compile(r"muxing (.*) at (\d*)hz is not standard")              # container, audio bitrate
 ERR_BAD_HEIGHT = 'height not divisible by'
 ERR_CANNOT_FILTER_WHEN_COPYING = "filtering and streamcopy cannot be used together"
 ERR_NO_OUTPUT_FORMAT_FOUND = "unable to find a suitable output format"
-ERR_BAD_WIDTH_OR_HEIGHT = re.compile("invalid too big or non positive size for width '(\d*)' or height '(\d*)'")
+ERR_BAD_WIDTH_OR_HEIGHT = re.compile(r"invalid too big or non positive size for width '(\d*)' or height '(\d*)'")
 
 
 # And also specify which codecs apply to which stream.
@@ -66,6 +64,7 @@ def default_cmp_func(what: str) -> str:
     to methods that take a CMP_FUNC parameter.
     """
     return what.strip().casefold()
+
 
 def _needs_codec_change(ffmpeg_output: str) -> Tuple[bool, bool]:
     """Given FFMPEG_OUTPUT, a string that contains the lowercased version of the
@@ -91,7 +90,7 @@ def _needs_codec_change(ffmpeg_output: str) -> Tuple[bool, bool]:
         elif codec in known_video_codecs:
             ret_video = True
         else:
-            print(f"WARNING! Cannot determine whether codec '{codec}' stores audio or video information! Assming 'neither' ...")
+            print(f"WARNING! Cannot determine whether codec '{codec}' stores audio or video information! Assuming 'neither' ...")
     return ret_video, ret_audio
 
 
@@ -350,7 +349,7 @@ def _two_pass_video_process(which_db: 'MetadataStore',
         try:
             if outfile.exists():
                 outfile.unlink()
-        except Exception:
+        except Exception as errrr:
             pass
         return False
 
@@ -402,7 +401,7 @@ def process_video(which_db: 'MetadataStore',
                 initial_arguments.extend(['-vcodec', pref('default_video_codec')])
             else:
                 initial_arguments.extend(['-vcodec', 'copy'])
-        if ('-acodec' not in initial_arguments):
+        if '-acodec' not in initial_arguments:
             if ('-ab' in initial_arguments) or ('-af' in initial_arguments):    # FIXME! this detection is fragile!
                 initial_arguments.extend(['-acodec', pref('default_audio_codec')])
             else:
@@ -426,7 +425,7 @@ def process_video(which_db: 'MetadataStore',
             if old_size >= new_size:
                 print("Re-encoding saved %d bytes, or %.3f%%" % ((old_size - new_size), 100 * ((old_size - new_size) / old_size)))
             else:
-                print("Re-encoding used an additional %d bytes, or %.3f%%\n" %((new_size - old_size), 100 * ((new_size - old_size) / old_size)))
+                print("Re-encoding used an additional %d bytes, or %.3f%%\n" % ((new_size - old_size), 100 * ((new_size - old_size) / old_size)))
             success = True
             return True
         else:
@@ -487,7 +486,7 @@ def process_videos(which_db: 'MetadataStore',
     processing run has completed.
 
     UPDATE_PROC, if not None, is called after every video is processed and passed
-    the total number of videos processed so far, which is useful if, for isntance,
+    the total number of videos processed so far, which is useful if, for instance,
     updating a status bar.
 
     If MAX_VIDEOS_TO_PROCESS is not None, it specifies the maximum number of videos
@@ -504,7 +503,7 @@ def process_videos(which_db: 'MetadataStore',
     individual file cannot be accurately predicted.)
 
     If SORT_PROC is specified, it will be used as a key function when sorting the
-    list of files waiting to be processed. If it is not specified, a case-insenstive
+    list of files waiting to be processed. If it is not specified, a case-insensitive
     stringification of the files' path will be used to sort.
 
     Returns a 2-tuple:
@@ -517,16 +516,20 @@ def process_videos(which_db: 'MetadataStore',
     """
     assert isinstance(which_db, MetadataStore)
 
-    if setup_proc: assert isinstance(setup_proc, Callable)
-    if teardown_proc: assert isinstance(teardown_proc, Callable)
-    if update_proc: assert isinstance(update_proc, Callable)
+    if setup_proc:
+        assert isinstance(setup_proc, Callable)
+    if teardown_proc:
+        assert isinstance(teardown_proc, Callable)
+    if update_proc:
+        assert isinstance(update_proc, Callable)
 
     if max_videos_to_process:
         assert isinstance(max_videos_to_process, int)
         assert max_videos_to_process > 0, f"ERROR! Cannot process videos, because MAX_VIDEOS_TO_PROCESS is {max_videos_to_process}, not a positive integer!"
     if allotted_processing_seconds:
         assert isinstance(allotted_processing_seconds, numbers.Number)
-        assert allotted_processing_seconds > 0, f"ERROR! Attempt to allot {allotted_processing_seconds} for processing videos, and that is not a positive number!"
+        assert allotted_processing_seconds > 0, (f"ERROR! Attempt to allot {allotted_processing_seconds} for processing"
+                                                 f" videos, and that is not a positive number!")
 
     consecutive_errors, total_successes, total_errors = 0, 0, 0
     cancel = False
@@ -654,8 +657,8 @@ def just_choose_clean_name_renaming_proc(dir_to_move_files_to: Path,
                                          current_file: Path,
                                          strip_phrases: Iterable[str],
                                          auto_rename: bool,
-                                         parent_window = None) -> Path:
-    """A renaming procedure that ust calls utils.clean_name to pruduce a suggested name
+                                         parent_window=None) -> Path:
+    """A renaming procedure that ust calls utils.clean_name to produce a suggested name
     to use when renaming files.
     """
     return utils.clean_name(suggested_name=dir_to_move_files_to / current_file.name,
@@ -692,7 +695,7 @@ def move_files_from_holding_dir(files_to_move: Iterable[Path],
     operation.
 
     AUTO_RENAME is a parameter passed to RENAMING_PROC that tells that function
-    whether to generate a unique filename or allow an file to overwrite an existing
+    whether to generate a unique filename or allow a file to overwrite an existing
     file.
 
     PARENT_WINDOW should be specified if this function is called from a GUI, and
@@ -740,7 +743,7 @@ def move_files_from_holding_dir(files_to_move: Iterable[Path],
 
 
 # Some file-handling utilities
-def _update_version_zero_to_version_one(data: Dict) -> Dict:
+def _update_version_zero_to_version_one(db_data: Dict) -> Dict:
     """Update a version-zero VideoDataStore file to a version-one file. Version-zero
     files were never produced by publicly released versions of VideoDataStore, so
     this is unlikely ever to be needed, but the safety net is there if that
@@ -754,7 +757,7 @@ def _update_version_zero_to_version_one(data: Dict) -> Dict:
     return {
         'version': 1,
         'metadata': utils.blank_metadata_template(),
-        'data': data,
+        'data': db_data,
         'settings': utils.blank_settings_template(),
     }
 
@@ -780,7 +783,7 @@ def _unpack_database(f: Path) -> dict:
             raise RuntimeError("File cannot be unpickled!")
 
 
-def read_and_validate_database(from_where: Path) -> MutableMapping:
+def read_and_validate_database(from_where: Path) -> collections.abc.MutableMapping:
     """Read in a stored database file and make sure that it passes basic sanity checks.
     Returns the stored structure that was created by the MetaDataStore's
     _disk_representation() method. Note that this includes not only data stored in
@@ -945,14 +948,14 @@ def _read_movie_metadata_from_file(which_file: Path) -> dict:
         else:
             ret['audio sample rate'], ret['audio channels'], ret['audio bitrate'] = None, None, None
     except Exception as err:
-        print("WARNING: unable to analyze file %s fully because: %s" % (shlex.quote(which_file), err))
+        print("WARNING: unable to analyze file %s fully because: %s" % (shlex.quote(str(which_file)), err))
     finally:
         return ret
 
 
 def _read_filesystem_metadata(from_where: Path) -> dict:
     """Stat the file and return some filesystem metadata in a dictionary with defined
-    fieldnames. This call does not interact with the cached data in a MetadadaStore
+    fieldnames. This call does not interact with the cached data in a MetadataStore
     in any way at all; it just reads the data from the file and returns it.
 
     The following fields are currently tracked and returned:
@@ -1093,7 +1096,7 @@ class MetadataWriter(threading.Thread):
 #   'incremental_temp_skip' : datetime: when file was temporarily skipped in the incremental tagging process.
 
 
-class MetadataStore(MutableMapping):
+class MetadataStore(collections.abc.MutableMapping):
     """Object to store metadata about video files. It must be initialized with a
     path to a specific metadata-file location; it then reads this file and remembers
     the location.
@@ -1537,14 +1540,14 @@ class MetadataStore(MutableMapping):
     @property
     def _tracks_audio_files(self) -> bool:
         """Returns True if there are any audio files (as determined by the prefs key
-        'known_audio_types' tracked in SELF, or False if there are not.
+        'known_audio_types') tracked in SELF, or False if there are not.
         """
         return self._any_extension_occurs(pref('known_audio_types'))
 
     @property
     def _tracks_video_files(self) -> bool:
         """Returns True if there are any video files (as determined by the prefs key
-        'known_audio_types' tracked in SELF, or False if there are not.
+        'known_audio_types') tracked in SELF, or False if there are not.
         """
         return self._any_extension_occurs(pref('known_video_types'))
 
@@ -2018,7 +2021,7 @@ class MetadataStore(MutableMapping):
         if not suppress_write:
             self.write_data()
 
-    def vf_filterchain_as_dict(self, which_file: Path) -> FilterChain:
+    def vf_filterchain_as_dict(self, which_file: Path) -> fu.FilterChain:
         """Get an OrderedDict representing the filterchain for the currently specified
         -vf options for WHICH_FILE, or an empty dictionary if none are currently
         specified.
@@ -2027,7 +2030,7 @@ class MetadataStore(MutableMapping):
         self._ensure_next_processing(which_file)
         return fu.get_video_filterchain(self[which_file]['next_processing'])
 
-    def af_filterchain_as_dict(self, which_file: Path) -> FilterChain:
+    def af_filterchain_as_dict(self, which_file: Path) -> fu.FilterChain:
         """Get an OrderedDict representing the filterchain for the currently specified
         -af options for WHICH_FILE, or an empty dictionary if none are currently
         specified.
@@ -2153,7 +2156,7 @@ class MetadataStore(MutableMapping):
     def set_af_option(self, which_file: Path,
                       af_key: str,
                       af_value: Union[str, None],
-                      suppress_write: bool=False):
+                      suppress_write: bool = False):
         """Sets a filterchain option for the -af switch for WHICH_FILE, which will be
         used on the next processing run. Operates on the same principles and according
         to the same caveats as set_vf_option, except of course that -af is used (to
@@ -2240,7 +2243,7 @@ class MetadataStore(MutableMapping):
             self._ensure_next_processing(which_file)
 
     def schedule_audio_removal(self, which_file: Path,
-                               suppress_write: bool=False):
+                               suppress_write: bool = False):
         """Adds some parameters to the 'next_processing' list for WHICH_FILE that will
         cause the WHICH_FILE's audio track to be removed when the next movie-processing
         run happens.
@@ -2439,7 +2442,7 @@ class MetadataStore(MutableMapping):
         return [f for f in self if ('incrementally_tagged' in self[f] and (self[f]['incrementally_tagged']))]
 
     @property
-    def _videos_that_have_been_incrementally_tagged(self) -> List[str]:
+    def _videos_that_have_been_incrementally_tagged(self) -> List[Path]:
         """Returns the list of videos that have been incrementally tagged.
         """
         return [Path(f) for f in self._raw_incrementally_tagged_list]
@@ -2505,7 +2508,7 @@ class MetadataStore(MutableMapping):
             return default_cmp_func(w)
 
         must_include_one_of_these_tags = set(must_include_one_of_these_tags)
-        may_not_include_any_of_these_tags = set(may_not_include_any_of_these_tags )
+        may_not_include_any_of_these_tags = set(may_not_include_any_of_these_tags)
 
         if infer_tags_from_filenames:
             all_tags_in_db = set(self.all_tags)
@@ -2527,7 +2530,7 @@ class MetadataStore(MutableMapping):
                         break
 
             if (not must_include_one_of_these_tags) or found_in_name or tag_overlap:
-                if (not may_not_include_any_of_these_tags):
+                if not may_not_include_any_of_these_tags:
                     yield p
                 else:
                     found_in_name = False
@@ -2707,7 +2710,7 @@ def schedule_large_downsizing(which_store: MetadataStore,
     EVEN_IF_SIZE_INCREASE is True.
 
     If ADD_CALLBACK is specified, it must be a function that takes a single
-    parameter -- the path to a file -- and which will be calld with the path to
+    parameter -- the path to a file -- and which will be called with the path to
     every file added to the to-process list.
     """
     if not max_width:
@@ -2740,7 +2743,7 @@ def schedule_hi_bitrate_downsizing(which_store: MetadataStore,
     that use a high bitrate for downsampling on the next processing run.
 
     If ADD_CALLBACK is specified, it must be a function that takes a single
-    parameter -- the path to a file -- and which will be calld with the path to
+    parameter -- the path to a file -- and which will be called with the path to
     every file added to the to-process list.
     """
     def find_hi_bitrate(p: Path, rec: dict) -> bool:
@@ -2871,7 +2874,7 @@ def schedule_audio_recompression(which_store: MetadataStore) -> None:
         try:
             if (rec['audio bitrate'] / rec['audio channels']) > 96:  # Chances are, we've already caught this with the tests above, but check anyway.
                 return True
-        except(KeyError, TypeError, ValueError):
+        except (KeyError, TypeError, ValueError):
             pass
         return False
 
@@ -2888,24 +2891,23 @@ def schedule_audio_recompression(which_store: MetadataStore) -> None:
     which_store.write_data()
 
 
-
 if __name__ == "__main__":
     force_test = False
     if force_test:
         import sys
         sys.exit()
     if False:
-        data = MetadataStore(file_location=Path("""a file location"""))
+        this_db = MetadataStore(file_location=Path("""a file location"""))
         move_files_from_holding_dir(files_to_move=list(Path("""directory location""").glob('*.mp4')),
                                     dir_to_move_files_to=Path("""directory location"""),
-                                    strip_phrases=data.settings['strip phrases'],
+                                    strip_phrases=this_db.settings['strip phrases'],
                                     auto_rename=True,
                                     max_files_moved=1000,
-                                    which_database=data)
-        data.write_data()
-        if data.writer:
+                                    which_database=this_db)
+        this_db.write_data()
+        if this_db.writer:
             try:
-                data.writer.join()
+                this_db.writer.join()
             except AttributeError:
                 pass
         import sys
@@ -2913,8 +2915,8 @@ if __name__ == "__main__":
     if False:
         import sys
         from pprint import pprint
-        ret = utils.run_process(['ls', '-la'])
-        pprint(ret.__dict__)
+        p_data = utils.run_process(['ls', '-la'])
+        pprint(p_data.__dict__)
         sys.exit()
     if False:
         import sys

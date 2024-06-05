@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-""""Namespace for utilities used throughout the VideoDataStore code.
+"""Namespace for utilities used throughout the VideoDataStore code.
 
 This module is part of VideoDataStore, a video database/processing utility.
 VideoDataStore is copyright 2022 by Patrick Mooney. It is free software
@@ -155,7 +155,7 @@ def running_under_windows() -> bool:
 
 def running_under_macos() -> bool:
     """Returns True if we're running under macOS. Note that this is not the same
-    thing as determining whether we're running under the Aqua window maanger for
+    thing as determining whether we're running under the Aqua window mananger for
     macOS, a function for which is provided in gui_utils.
     """
     return "darwin" in platform.system().casefold()
@@ -170,7 +170,7 @@ def running_under_posix() -> bool:
 
 
 def _flatten_list(l: Iterable[Any]) -> Generator[Any, None, None]:
-    """Regardless of how deep the list 9r other iterable) L is, yield the non- list (or
+    """Regardless of how deep the list (or other iterable) L is, yield the non-list (or
     other iterable) atoms that compose L (and its sub-iterables, if any, to any
     depth). No matter how deeply nested L is, the yielded elements list will not
     contain any lists, tuples, or other iterables, but only the atoms of those lists.
@@ -213,7 +213,7 @@ def jsonify(what: Any, *,
 
 
 def clean_name(suggested_name: Path,
-               fixes_to_strip: Optional[List[str]] = None,
+               fixes_to_strip: Optional[Iterable[str]] = None,
                auto_rename: bool = True,
                new_suffix: Optional[str] = None) -> Path:
     """Cleans up SUGGESTED_NAME so that it meets the criteria specified in the
@@ -227,7 +227,7 @@ def clean_name(suggested_name: Path,
     SUGGESTED_NAME.
 
     If AUTO_RENAME is False, then the returned name is not necessarily unique in its
-    directory..
+    directory.
 
     If NEW_SUFFIX is not None, then the new filename returned has the specified new
     suffix instead of the old file's suffix, and the uniqueness calculation is
@@ -316,19 +316,19 @@ def unicode_of(what: Union[str, bytes]) -> str:
     """
     try:
         what = what.decode()
-    except Exception:
+    except Exception as errrr:
         try:
             what = what.decode('utf-8')
-        except Exception:
+        except Exception as errrr:
             try:
                 from bs4 import UnicodeDammit       # https://www.crummy.com/software/BeautifulSoup/bs4/doc/
                 return UnicodeDammit(what).unicode_markup
-            except Exception:
+            except Exception as errrr:
                 try:
                     import chardet
                     char_info = chardet.detect(what)
                     what = what.decode(char_info['encoding'])
-                except Exception:
+                except Exception as errrr:
                     what = what.decode('latin-1')
     return what
 
@@ -471,7 +471,7 @@ class PrefsTracker(collections.abc.MutableMapping):
         # on-disk files.)
 
         for key, value in self.data.items():
-            if isinstance (value, (dict, list)):
+            if isinstance(value, (dict, list)):
                 self.changed_data[key] = value
 
         self.writeable_prefs_dir = None             # Or a Path, once we discover one.
@@ -479,7 +479,7 @@ class PrefsTracker(collections.abc.MutableMapping):
         # Next, write some summary data to the backmost map in the chain, so it's not written out in a prefs file
         # (and therefore -- intentionally -- has to be recalculated on every run).
         all_known_types = self['known_video_types'] + self['known_audio_types']
-        all_processable_types = [i for i in all_known_types if not i in self['never_process_types']]
+        all_processable_types = [i for i in all_known_types if i not in self['never_process_types']]
         self.data.maps[-1].update({'all_processable_types': all_processable_types})
         if not self.data['ffmpeg_loc']:
             self.data.maps[-1]['ffmpeg_loc'] = path_of('ffmpeg') or 'ffmpeg'
@@ -531,17 +531,17 @@ class PrefsTracker(collections.abc.MutableMapping):
         dirs_to_check = ([self.writeable_prefs_dir] if self.writeable_prefs_dir else [][:]) + config_directories[::-1]
 
         while not saved and dirs_to_check:
-            dir = dirs_to_check.pop(0)
-            if not dir:
+            d = dirs_to_check.pop(0)
+            if not d:
                 continue  # Skip everything else if dir is None, i.e. doesn't exist on this machine.
-            if not dir.exists():                    # If the directory doesn't exist on this system, try to create it.
+            if not d.exists():                    # If the directory doesn't exist on this system, try to create it.
                 try:
-                    dir.mkdir(parents=True)
+                    d.mkdir(parents=True)
                 except (OSError,):                  # Trap errors, including the frequent PermissionError.
                     continue
-            if not dir.exists():                    # If we didn't manage to create it, move along.
+            if not d.exists():                    # If we didn't manage to create it, move along.
                 continue
-            p = dir / prefs_file_name
+            p = d / prefs_file_name
             old_data = dict()
             if p.exists():
                 try:
@@ -552,7 +552,7 @@ class PrefsTracker(collections.abc.MutableMapping):
                 data_to_write = dict(collections.ChainMap(self.changed_data, old_data))
                 p.write_text(jsonify(data_to_write, default=repr), encoding='utf-8')
                 saved = True
-                self.writeable_prefs_dir = dir      # Keep track of where we last saved prefs.
+                self.writeable_prefs_dir = d      # Keep track of where we last saved prefs.
 
             except (IOError,):
                 pass
@@ -636,7 +636,7 @@ prefs_path = Path(os.getcwd())
 
 def produce_playlist(which_files: List[Path],
                      playlist_location: Path,
-                     format: str ,
+                     fmt: str,
                      absolute_paths: bool) -> None:
     """Produce a playlist consisting of WHICH_FILES, in one of the recognized formats.
     The resulting playlist will be created in PLAYLIST_LOCATION. FORMAT must be a
@@ -654,14 +654,14 @@ def produce_playlist(which_files: List[Path],
     assert isinstance(playlist_location, Path)
     for p in which_files:
         assert isinstance(p, Path)
-    assert format in ['m3u', 'm3u8'], f"ERROR! Unknown playlist format '{format}' passed to produce_playlist!"
+    assert fmt in ['m3u', 'm3u8'], f"ERROR! Unknown playlist format '{fmt}' passed to produce_playlist!"
 
     if absolute_paths:
         which_files = [p.resolve() for p in which_files]
     else:
         which_files = [relative_to_with_name(playlist_location, p) for p in which_files]
 
-    file_encoding = 'utf-8' if (format == 'm3u8') else locale.getpreferredencoding()
+    file_encoding = 'utf-8' if (fmt == 'm3u8') else locale.getpreferredencoding()
     with open(playlist_location, 'wt', encoding=file_encoding) as playlist_file:
         playlist_file.writelines([f"{str(p).strip()}\n" for p in which_files])
 
@@ -781,7 +781,7 @@ class Rect(object):
         return Rect(Point(left, top), Point(left+width, top+height))
 
     def as_colon_delim(self) -> str:
-        """Generate a colon-separated width:height:x:y string, for using as a paramter
+        """Generate a colon-separated width:height:x:y string, for using as a parameter
         string to ffmpeg -vf crop.
         """
         return f"{self.width}:{self.height}:{self.left}:{self.top}"
@@ -798,7 +798,11 @@ class Rect(object):
         SELF should already (largely) be within BOUNDS, because all this function does
         is limit SELF to the overlap of (pre-modification) SELF and BOUNDS.
         """
-        if self.top < bounds.top: self.top = bounds.top
-        if self.left < bounds.left: self.left = bounds.left
-        if self.bottom > bounds.bottom: self.bottom = bounds.bottom
-        if self.right > bounds.right: self.right = bounds.right
+        if self.top < bounds.top:
+            self.top = bounds.top
+        if self.left < bounds.left:
+            self.left = bounds.left
+        if self.bottom > bounds.bottom:
+            self.bottom = bounds.bottom
+        if self.right > bounds.right:
+            self.right = bounds.right

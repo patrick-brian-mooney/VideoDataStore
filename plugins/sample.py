@@ -13,7 +13,7 @@ import tkinter as tk
 
 from typing import Iterable, Optional, Tuple, Type
 
-from vds import gui_utils as gu
+import vds.gui_utils as gu
 import vds.metadata_handling as mh
 import vds.plugins as plugins
 

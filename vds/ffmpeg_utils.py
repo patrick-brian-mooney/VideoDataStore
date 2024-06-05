@@ -12,7 +12,7 @@ import collections
 import subprocess
 
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Set, Tuple, Type, Union
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple, Type, Union
 
 
 import vds.utils as utils
@@ -54,7 +54,7 @@ def get_argument_parameter(arguments: List[str],
 
 def set_argument_parameter(arguments: List[str],
                            which_argument: str,
-                           argument_value: Union[str, None]) -> List[str]:
+                           argument_value: Any) -> List[str]:
     """Given ARGUMENTS, a list of command-line arguments to be passed to ffmpeg,
     sets the "parameter" for the argument in the list. The "parameter" for a
     command-line argument is the argument following it. For instance, in
@@ -322,14 +322,14 @@ class FilterChain(collections.abc.MutableMapping):
               does not return any information about their positions, except insofar as
               their ordering relative to each other is preserved).
           * otherwise, if KEY appears as a flag-type option:
-            * if KEY only appears once, or if ONLY_FRIST is True, returns True.
+            * if KEY only appears once, or if ONLY_FIRST is True, returns True.
             * if KEY appears multiple times, and ONLY_FIRST is False, returns a list of
               the value True, appearing as many times as the flag does in the
               FilterChain's underlying representation.
 
         If ONLY_FIRST is False, it is possible in theory for the list to contain both
         values extracted from key-value pairs and the boolean value True, signifying
-        that the underlying filterchain both uses the flag as a equals-separated
+        that the underlying filterchain both uses the flag as an equals-separated
         key-value pair and as a flag with no options. This function makes no effort
         to avoid this situation, even though the underlying filterchain is probably
         faulty from FFmpeg's point of view. The Right Thing To Do here is not to
@@ -641,8 +641,8 @@ def video_duration_from_ffprobe(which_video: Union[Path, str]) -> Union[float, T
     """Use ffprobe to get the duration of the movie in seconds.
     """
     assert which_video
-    cmd = [pref('ffprobe_loc'), "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1"]
-    cmd.append(str(which_video))
+    cmd = [pref('ffprobe_loc'), "-v", "error", "-show_entries", "format=duration", "-of",
+           "default=noprint_wrappers=1:nokey=1", str(which_video)]
     try:
         res = subprocess.run(cmd, stderr=subprocess.STDOUT, stdout=subprocess.PIPE, universal_newlines=True)
         if res.returncode:

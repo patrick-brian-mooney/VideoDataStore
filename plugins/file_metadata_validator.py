@@ -20,13 +20,14 @@ import tkinter as tk
 
 from typing import Iterable, Optional, Tuple, Type
 
-
-from vds import gui_utils as gu
-from vds import utils
-from vds.utils import pref
-
+import vds.subwindows
+import vds.gui_utils as gu
 import vds.metadata_handling as mh
 import vds.plugins as plugins
+
+import vds.utils as utils
+from vds.utils import pref
+
 
 
 class ValidateFileNamesPlugin(plugins.BasePlugin):
@@ -60,14 +61,12 @@ class ValidateFileNamesPlugin(plugins.BasePlugin):
 
     def do_processing(self, database: mh.MetadataStore,
                       root_window: Optional[Type[tk.Tk]] = None
-                      ) -> Iterable[Tuple[str, tk.Toplevel]]:
+                      ) -> Iterable[Tuple[str, Type[tk.Toplevel]]]:
         """Try encoding file metadata as JSON. Keep a list of files where this can't
         be done. If there is a ROOT_WINDOW supplied, and if there are few of these or
         if the user approves opening many, open a file-info-editing window for each.
         Otherwise, print a list of non-conforming files in a new text output window.
         """
-        import gui       # Not at top level to prevent cyclical import problems.
-
         invalid_data_files = list()
 
         for i, f in enumerate(database, start=1):
@@ -79,7 +78,7 @@ class ValidateFileNamesPlugin(plugins.BasePlugin):
                 gu.redirect_prints_to_text_box(self._print_invalid_filenames, *invalid_data_files)
                 return list()
 
-        return [(str(p), gui.FileInfoWindow(p, database, root_window)) for p in invalid_data_files]
+        return [(str(p), vds.subwindows.FileInfoWindow(p, database, root_window)) for p in invalid_data_files]
 
 
 __PLUGIN_CLASS__ = ValidateFileNamesPlugin
