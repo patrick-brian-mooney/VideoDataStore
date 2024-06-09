@@ -30,12 +30,12 @@ from vds import gui_utils as gu, metadata_handling as mh, plugins
 class WordCloudVisualizer(plugins.BasePlugin):
     plugin_name = "Tag Cloud"
 
-    @gu.textbox_redirector
     def __init__(self) -> None:
         """No special initialization needed here.
         """
         for mod in ['wordcloud', 'matplotlib', 'matplotlib.pyplot', 'PIL', 'numpy']:
-            if not plugins.ensure_installed(mod):
+            if not gu.redirect_prints_to_text_box(plugins.ensure_installed, mod,
+                                                  window_title='Checking requirements ...'):
                 self.hide = True
 
     def do_processing(self, database: mh.MetadataStore,

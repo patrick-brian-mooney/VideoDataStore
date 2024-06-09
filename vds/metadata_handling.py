@@ -55,7 +55,7 @@ ERR_BAD_WIDTH_OR_HEIGHT = re.compile(r"invalid too big or non positive size for 
 
 
 # And also specify which codecs apply to which stream.
-known_audio_codecs, known_video_codecs, _ = fu.get_codec_list()
+known_audio_codecs, known_video_codecs, _ = fu.get_codec_lists()
 
 
 def default_cmp_func(what: str) -> str:

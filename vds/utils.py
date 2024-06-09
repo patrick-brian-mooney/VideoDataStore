@@ -82,7 +82,8 @@ defaults = {
     'right-click-mode': 0,              # 0 for auto-detect, 1 for X11/Windows, 2 for macOS/Aqua.
     'statusbar-delay': 10,              # seconds that a message will be displayed in the GUI status bar before rotating to the next queued message, if there is one.
     'statusbar-font': ('system', 8, 'italic'),                          # Font info for the status bar label.
-    'output-font': ('courier', 9, 'normal'),                            # Font info for functions printing to a text output window.
+    'output-font': 'TkFixedFont',                                       # Bug with TkFixedFont prevents also specifying size and style.
+    # 'output-font': ('courier', 9, 'normal'),                            # Font info for functions printing to a text output window.
     'column-weights': {'Name': -100, 'Tags': 0, 'Location': 100},       # Each column's affinity for the RIGHT side of the display.
     'hidden-columns': [],               # columns to hide by default.
     'media-viewer': 'vlc',              # viewer to open from GUI to view media.
@@ -610,7 +611,11 @@ class PrefsTracker(collections.abc.MutableMapping):
         """
         try:
             if self['UNSAFE_use_pickle_save'] and not self['UNSAFE_allow_pickle_load']:
-                raise ValueError("Unsafe pickle files are set to be used to save data, but the program is not allowed to load them!")
+                raise ValueError("Unsafe pickle files are set to be used to save data, but the program is not allowed "
+                                 "to load them!")
+            if not self['plugins_loc']:
+                raise ValueError("Plugins directory is not specified in Preferences!")
+            self['plugins_loc'] = str(Path(self['plugins_loc']).resolve())
         except ValueError as errrr:
             if raise_error:
                 raise errrr
@@ -806,3 +811,30 @@ class Rect(object):
             self.bottom = bounds.bottom
         if self.right > bounds.right:
             self.right = bounds.right
+
+
+def oxford_comma_list_of(what: Iterable[str],
+                         conjunction: str = "and",
+                         quote_char: Optional[str] = None) -> str:
+    """Assemble a textual list of the elements of WHAT, separated by commas according
+    to the Oxford-comma convention if WHAT has more than two elements. The
+    conjunction before the final element can be specified with the CONJUNCTION
+    parameter. If QUOTE_CHAR is specified, it is used as both the beginning and
+    ending quotation mark surrounding each element and (except for the last element)
+    its comma.
+    """
+    assert isinstance(what, Iterable)
+    assert all([isinstance(elem, str) for elem in what])
+
+    ret = ''
+    for i, elem in enumerate(what, start=1):
+        word = elem if (i == len(what)) else f"{elem},"
+        if quote_char:
+            word = f"{quote_char}{word}{quote_char}"
+        ret += f"{word}{'' if (i == len(what)) else ' '}"
+
+        if i == (len(what) - 1):
+            ret += f"{conjunction} "
+
+    return ret
+

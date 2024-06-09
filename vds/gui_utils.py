@@ -115,7 +115,7 @@ def status_bar_announce_bracket(message: str) -> Callable:
 
 
 # small and medium utility functions next: first, dialog boxes
-def error_message_box(explanatory_text: str, system_error: Optional[Exception] = None) -> None:
+def error_message_box(explanatory_text: str, system_error: Optional[Union[Type[BaseException], str]] = None) -> None:
     """Show an error message box, reporting the system error as well.
     #FIXME: ugly dialog box.
     """
@@ -1217,15 +1217,17 @@ class TextBoxStreamRedirector(object):
     """Wraps a Tkinter ScrolledText object to manage output from a function printing to
     stdout/stderr.
     """
-    def __init__(self, parent: Optional[Union[tk.Toplevel, ttk.Frame]] = None):
+    def __init__(self, window_title: Optional[str] = None):
         self.text = None
-        if parent:
-            self.popupnow(parent)
+        self.window_title = window_title
 
-    def popupnow(self, parent: Optional[Union[tk.Tk, tk.Toplevel, ttk.Frame]] = None) -> None:
+    def popupnow(self) -> None:
         if self.text:
             return
-        self.text = ScrolledText(parent or tk.Toplevel())
+        parent = tk.Toplevel()
+        if self.window_title:
+            parent.title(self.window_title)
+        self.text = ScrolledText(parent)
         self.text.config(font=pref('output-font'))
         self.text.pack(expand=True, fill=tk.BOTH)
 
@@ -1241,6 +1243,7 @@ class TextBoxStreamRedirector(object):
 
 def redirect_prints_to_text_box(func: Callable,
                                 *pargs,
+                                window_title: Optional[str] = 'output',
                                 stream_redirector_class: Callable = TextBoxStreamRedirector,
                                 **kwargs) -> Any:
     """Call a function, re-routing stdout and stderr to a TextBoxStreamRedirector
@@ -1249,22 +1252,23 @@ def redirect_prints_to_text_box(func: Callable,
     """
     save_streams = sys.stdout, sys.stderr
     try:
-        sys.stdout = stream_redirector_class()
+        sys.stdout = stream_redirector_class(window_title=window_title)
         sys.stderr = sys.stdout
         return func(*pargs, **kwargs)
     finally:
         sys.stdout, sys.stderr = save_streams
 
 
-def textbox_redirector(func: Callable) -> Callable:
+def textbox_redirector(window_title: Optional[str] = 'output') -> Callable:
     """Wraps the function redirect_prints_to_text_box in a decorator so it can easily
     be used to wrap functions and methods and director their text output to a pop-up
     window.
     """
-    def on_call(*args, **kwargs):
-        return redirect_prints_to_text_box(func, *args, **kwargs)
-    return on_call
-
+    def decorator(func: Callable) -> Callable:
+        def wrapper(*args, **kwargs):
+            return redirect_prints_to_text_box(func, *args, window_title=window_title, **kwargs)
+        return wrapper
+    return decorator
 
 # This next class is a version of TextBoxStreamRedirector that is safe to use from a thread other than the main
 # GUI thread. It's followed by a convenience function that uses it to safely call redirect_prints_to_text_box from

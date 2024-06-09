@@ -9,10 +9,11 @@ version. See the file LICENSE.md for details.
 
 
 import collections
+import functools
 import subprocess
 
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Set, Tuple, Type, Union
+from typing import Any, Dict, Iterable, List, Literal, Optional, Set, Tuple, Type, Union
 
 
 import vds.utils as utils
@@ -653,39 +654,102 @@ def video_duration_from_ffprobe(which_video: Union[Path, str]) -> Union[float, T
         return errrr
 
 
-def get_codec_list() -> Tuple[Set[str], Set[str], Set[str]]:
-    """Calls FFmpeg and determines what codecs the current build supports. Returns
-    three lists, each containing the internal codec names of different types of
-    codecs. In order, the lists returned represent audio, video, and subtitles
-    codecs. FFmpeg seems to have an additional codec category, with type D in the
-    info output (which is not defined); I just group these under "misc" and do
-    nothing, not even return the set, because I never need it.
-
-    Parses FFmpeg output directly and is therefore rather fragile. #FIXME
+@functools.lru_cache()
+def _get_codec_list_text() -> List[str]:
+    """Get the formatted list of codecs supported by FFmpeg, split it into lines, and
+    return it. The call to FFmpeg takes time and the results are unlikely to change
+    during a single run, so we cache the results.
     """
-    audio, video, subtitle, misc = set(), set(), set(), set()
     data = utils.run_process(['ffmpeg', '-codecs'], print_output=False)
     lines = data.stdout.split('\n')
     sep = [l for l in lines if "-------" in l.lower()]
     begin = 1 + lines.index(sep[0])
-    codecs = lines[begin:]
-    for c in codecs:
-        try:
-            flags, identifier = c[:8].strip(), c[8:29].strip()      # actually c[29:] is the textual name of the codec, but we don't need this.
-            if flags[2] == 'V':
-                video.add(identifier)
-            elif flags[2] == 'A':
-                audio.add(identifier)
-            elif flags[2] == 'S':
-                subtitle.add(identifier)
-            elif flags[2] == "D":
-                misc.add(identifier)
-            else:
-                print(f"WARNING! Unable to identify codec type {flags[2]} for codec {identifier}! Ignoring ...")
-        except (IndexError,):       # Skip any blank lines that FFmpeg throws at us.
-            continue
+    return [l for l in lines[begin:] if l.strip()]
 
-    return audio, video, subtitle
+
+@functools.lru_cache
+def get_codecs(kind: Literal['audio', 'video', 'subtitle', 'all'],
+               direction: Literal['encode', 'decode', 'all']) -> List[Tuple[str]]:
+    """Get a list of all codecs of the user-specified types.
+
+    Parses FFmpeg output directly and is therefore rather fragile. #FIXME
+    """
+    selectors = {
+        'audio': lambda flags: flags[2] == 'A',
+        'video': lambda flags: flags[2] == 'V',
+        'subtitle': lambda flags: flags[2] == 'S',
+        'encode': lambda flags: flags[1] == 'E',
+        'decode': lambda flags: flags[0] == 'D',
+        'all': lambda flags: True,
+    }
+
+    t_sel, d_sel = selectors[kind], selectors[direction]
+    codecs = list()
+
+    for c in _get_codec_list_text():
+        try:
+            if c.strip():
+                flags, identifier, text_name = c[:8].strip(), c[8:29].strip(), c[29:].strip()
+        except (IndexError,):
+            continue
+        else:
+            if (flags and identifier and text_name):
+                codecs += [(flags, identifier, text_name)]
+
+    return [c for c in codecs if (t_sel(c[0]) and d_sel(c[0]))]
+
+
+def get_codec_lists() -> Tuple[Set[str], Set[str], Set[str]]:
+    """Determines what audio, video, and subtitle codecs the current FFmpeg supports.
+    Returns three lists, each containing the internal codec names the relevant codec
+    type. FFmpeg seems to have an additional codec category, with type D in the
+    info output (which is not defined); this function does nothing about these, not
+    even return the set, because VDS never needs it.
+
+    Does not make any attempt to distinguish between codecs for encoding and
+    codecs for decoding.
+    """
+    return ({c[1] for c in get_codecs('audio', 'all')},
+            {c[1] for c in get_codecs('video', 'all')},
+            {c[1] for c in get_codecs('subtitle', 'all')})
+
+
+@functools.lru_cache(maxsize=None)
+def get_ffmpeg_presets() -> List[str]:
+    """Return a list of available encoding presets that the currently installed FFmpeg
+    supports. Construct this list by running FFmpeg and parsing its output.
+
+    We cache the results the first time this function is called because the results
+    are highly unlikely to change on a particular run.
+
+    # FIXME! This is rather fragile, and the call to ffmpeg might keep it from
+    working on Windows.
+    """
+    data = utils.run_process(['ffmpeg', '-hide_banner', '-f', 'lavfi', '-i', 'nullsrc', '-c:v', 'libx264',
+                              '-preset', 'help', '-f', 'mp4', '-'], print_output=False)
+    output = data.stdout.strip().casefold()
+    lines = [l.strip() for l in output.split('\n') if l.strip()]
+    relevant_lines = [l for l in lines if "possible presets:" in l]
+    if not relevant_lines:
+        return list()
+    line = relevant_lines[0]
+    return line[line.index('possible presets:') + len('possible presets:'):].strip().split(' ')
+
+
+@functools.lru_cache
+def get_audio_codec_encoding_sample_rates(codec: str) -> Tuple[int]:
+    """Get the list of sample rates that a particular audio codec supports using during
+    encoding. CODEC is the formal name of the codec to be used.
+
+    Parses FFmpeg output directly and therefore is rather fragile. #FIXME
+    """
+    assert codec in {i[1] for i in get_codecs('audio', 'encode')}, f"ERROR! {codec.strip().upper()} is not a codec that can be used for audio encoding!"
+    data = utils.run_process(['ffmpeg', '-h', f'encoder={codec}'], print_output=False).stdout.strip()
+    output_lines = [l.strip().casefold() for l in data.split('\n') if l.strip()]
+    relevant_line = [l for l in output_lines if l.startswith('supported sample rates:')][0]
+    rates = [int(r) for r in relevant_line[len('supported sample rates:'):].strip().split(' ')]
+    return tuple(sorted(rates))
+
 
 if __name__ == "__main__":
     print("Running self-test code")

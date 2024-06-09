@@ -26,9 +26,10 @@ import shlex
 import shutil
 import subprocess
 import sys
+import textwrap
 import time
 
-from typing import Callable, Generator, Iterable, List, Optional, Tuple, Type, Union
+from typing import Callable, Generator, Iterable, List, Literal, Optional, Tuple, Type, Union
 
 import tkinter as tk
 from tkinter import ttk
@@ -36,11 +37,11 @@ import tkinter.filedialog as filedialog
 import tkinter.simpledialog as simpledialog
 from tkinter.dialog import Dialog
 
+import vds.ffmpeg_utils as fu
 import vds.get_data as gd
 import vds.gui_utils as gu
 import vds.metadata_handling as mh
 import vds.plugins as plugins
-
 import vds.subwindows as subwindows
 
 import vds.utils as utils
@@ -1364,7 +1365,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
 
     @gu.only_if_DB_loaded
     @gu.trap_and_report_errors
-    @gu.textbox_redirector
+    @gu.textbox_redirector()
     def do_schedule_large_downsizing(self) -> None:
         """Schedule resizing of known videos that exceed the prefs-configured maximum
         size.
@@ -1395,7 +1396,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
 
     @gu.only_if_DB_loaded
     @gu.trap_and_report_errors
-    @gu.textbox_redirector
+    @gu.textbox_redirector()
     def do_schedule_hi_bitrate_downsizing(self) -> None:
         """Schedule re-encoding of "high bitrate" videos, a determination made based on
         the Kush-gauge characteristics defined in the preferences.
@@ -1410,12 +1411,38 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
 
     @gu.only_if_DB_loaded
     @gu.trap_and_report_errors
-    @gu.textbox_redirector
+    @gu.textbox_redirector()
     def do_schedule_spurious_stream_elimination(self) -> None:
         """Find videos with more streams than expected and check with the user to see which
         streams to keep when the next processing run happens.
         """
         mh.schedule_spurious_stream_elimination(self.displayed_database)
+
+    @gu.trap_and_report_errors
+    @gu.textbox_redirector(window_title='Codec information')
+    def do_display_codec_info(self, kind: Literal['audio', 'video', 'subtitle', 'all'],
+                              direction: Literal['encode', 'decode', 'all']) -> None:
+        """Display information about which codecs the currently installed version of
+        FFmpeg can handle.
+        """
+        c_data = fu.get_codecs(kind=kind, direction=direction)
+
+        # we are unconcerned with column zero, which we do not display to the user.
+        # we are prepping a two-column layout no more than 80 characters wide, with two spaces between columns.
+        col1_width = min(max(len(c[1]) for c in c_data), 20)
+        col2_width = min(max(len(c[2]) for c in c_data), 78 - col1_width)
+
+        for c in c_data:
+            c1 = f"{c[1]}{' ' * (col1_width - len(c[1]))}"
+            col2 = textwrap.wrap(c[2], width=col2_width, replace_whitespace=False, expand_tabs=False,
+                                 drop_whitespace=False)
+            printed_c1 = False
+            for c2_line in col2:
+                if not printed_c1:
+                    print(f"{c1}  {c2_line}")
+                    printed_c1 = True
+                else:
+                    print(f"{' ' * (2 + col1_width)}{c2_line}")
 
     @gu.only_if_DB_loaded
     @gu.trap_and_report_errors
@@ -1756,7 +1783,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
     @gu.only_if_DB_loaded
     @gu.trap_and_report_errors
     @gu.status_bar_announce_bracket("Pruning missing files from database ...")
-    @gu.textbox_redirector
+    @gu.textbox_redirector()
     def do_prune_missing_files(self) -> None:
         """Go ahead and prune files that have disappeared from the database. Also remove
         files in the database that are beneath any ignore directories.
@@ -1769,7 +1796,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
 
     @gu.only_if_DB_loaded
     @gu.trap_and_report_errors
-    @gu.textbox_redirector
+    @gu.textbox_redirector()
     def do_force_update_file_status(self) -> None:
         """Force all the data in the database to match what's on disk in the same-named
         files, except for the file mtime, which is forced to match the file mtime that's
@@ -1981,7 +2008,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
 
     @gu.only_if_DB_loaded
     @gu.trap_and_report_errors
-    @gu.textbox_redirector
+    @gu.textbox_redirector()
     def do_scan_new_directory(self) -> None:
         """Ask the user for a directory to scan recursively for files, then scan it
         recursively, adding files found to the database.
@@ -2026,7 +2053,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
             self.set_window_status_to_canceled(immediate=True)
 
     @gu.trap_and_report_errors
-    @gu.textbox_redirector
+    @gu.textbox_redirector(window_title='Debug output')
     def do_current_debugging_command(self) -> None:
         """A frequently rewritten harness that just calls whatever code is needed to help
         debug whatever's currently being debugged.
@@ -2061,32 +2088,42 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         file_menu.add_command(label="Export metadata as JSON ...", command=self.do_export_JSON)
         file_menu.add_command(label="Merge exported metadata ...", command=self.do_merge_exported_JSON)
         file_menu.add_separator()
-        file_menu.add_command(label="Re-scan known directories for new files ...", command=self.do_scan_for_new_files)
+        file_menu.add_command(label="Re-scan known directories for new files ...",
+                              command=self.do_scan_for_new_files)
         file_menu.add_command(label="Prune missing files from database ...", command=self.do_prune_missing_files)
-        file_menu.add_command(label="Force-update database info to current file status ...", command = self.do_force_update_file_status)
+        file_menu.add_command(label="Force-update database info to current file status ...",
+                              command = self.do_force_update_file_status)
         file_menu.add_separator()
 
         tracked_dirs_menu = tk.Menu(file_menu, tearoff=pref('allow-tearoffs'))
-        tracked_dirs_menu.add_command(label="Track new directory, adding files ...", command=self.do_scan_new_directory)
+        tracked_dirs_menu.add_command(label="Track new directory, adding files ...",
+                                      command=self.do_scan_new_directory)
         tracked_dirs_menu.add_separator()
-        tracked_dirs_menu.add_command(label="Add/remove directories to ignore ...", command=self.do_edit_ignore_directories)
+        tracked_dirs_menu.add_command(label="Add/remove directories to ignore ...",
+                                      command=self.do_edit_ignore_directories)
         file_menu.add_cascade(label="Track/ignore directories ...", menu=tracked_dirs_menu)
         file_menu.add_separator()
 
         holding_directory_menu = tk.Menu(file_menu, tearoff=pref('allow-tearoffs'))
-        holding_directory_menu.add_command(label="Specify holding directory ...", command=self.do_specify_holding_directory)
-        holding_directory_menu.add_command(label="Forget holding directory ...", command=self.do_forget_holding_directory)
+        holding_directory_menu.add_command(label="Specify holding directory ...",
+                                           command=self.do_specify_holding_directory)
+        holding_directory_menu.add_command(label="Forget holding directory ...",
+                                           command=self.do_forget_holding_directory)
         holding_directory_menu.add_separator()
-        holding_directory_menu.add_command(label="Add/remove phrases to strip from imported files ...", command=self.do_edit_strip_phrases)
-        holding_directory_menu.add_command(label="Import phrases to strip from text file ...", command=self.do_import_strip_phrases_from_file)
+        holding_directory_menu.add_command(label="Add/remove phrases to strip from imported files ...",
+                                           command=self.do_edit_strip_phrases)
+        holding_directory_menu.add_command(label="Import phrases to strip from text file ...",
+                                           command=self.do_import_strip_phrases_from_file)
         holding_directory_menu.add_separator()
-        holding_directory_menu.add_command(label="Move files from holding directory to ...", command=self.do_move_files_from_holding_directory)
+        holding_directory_menu.add_command(label="Move files from holding directory to ...",
+                                           command=self.do_move_files_from_holding_directory)
         file_menu.add_cascade(label="Import from holding directory ...", menu=holding_directory_menu)
         file_menu.add_separator()
 
         file_menu.add_command(label="Move database ...", command=self.do_move_database)
 
-        file_menu.add_command(label='Database info ...', command=lambda *e: subwindows.edit_database_info(self), accelerator='Ctrl+I')
+        file_menu.add_command(label='Database info ...',
+                              command=lambda *e: subwindows.edit_database_info(self), accelerator='Ctrl+I')
         file_menu.bind_all('<Control-i>', lambda *e: subwindows.edit_database_info(self))
         file_menu.add_separator()
         file_menu.add_command(label="Quit", command=self.do_quit, accelerator="Ctrl+Q")
@@ -2106,15 +2143,31 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         edit_menu.add_command(label="Preferences ...", command=self.do_prefs)
         menubar.add_cascade(label="Edit", menu=edit_menu)
 
-        tracked_dirs_menu = tk.Menu(menubar, tearoff=pref('allow-tearoffs'))
-        tracked_dirs_menu.add_command(label="Process scheduled files", command=self.do_process_videos)
-        tracked_dirs_menu.add_command(label="Show processing queue ...", command=self.show_processing_queue)
-        tracked_dirs_menu.add_separator()
-        tracked_dirs_menu.add_command(label="Re-containerize deprecated formats ...", command=self.do_recontainerize_deprecated)
-        tracked_dirs_menu.add_command(label="Schedule large-video downsizing ...", command=self.do_schedule_large_downsizing)
-        tracked_dirs_menu.add_command(label="Schedule high-bitrate downsizing ...", command=self.do_schedule_hi_bitrate_downsizing)
-        tracked_dirs_menu.add_command(label="Schedule extra stream elimination ... [#FIXME]", command=self.do_schedule_spurious_stream_elimination)
-        menubar.add_cascade(label="Processing", menu=tracked_dirs_menu)
+        processing_menu = tk.Menu(menubar, tearoff=pref('allow-tearoffs'))
+        processing_menu.add_command(label="Process scheduled files", command=self.do_process_videos)
+        processing_menu.add_command(label="Show processing queue ...", command=self.show_processing_queue)
+        processing_menu.add_separator()
+        processing_menu.add_command(label="Re-containerize deprecated formats ...",
+                                    command=self.do_recontainerize_deprecated)
+        processing_menu.add_command(label="Schedule large-video downsizing ...",
+                                    command=self.do_schedule_large_downsizing)
+        processing_menu.add_command(label="Schedule high-bitrate downsizing ...",
+                                    command=self.do_schedule_hi_bitrate_downsizing)
+        processing_menu.add_command(label="Schedule extra stream elimination ... [#FIXME]",
+                                    command=self.do_schedule_spurious_stream_elimination)
+        processing_menu.add_separator()
+
+        codec_info_menu = tk.Menu(edit_menu, tearoff=pref('allow-tearoffs'))
+        codec_info_menu.add_command(label="Video codecs (for decoding)",
+                                    command=lambda: self.do_display_codec_info('video', 'decode'))
+        codec_info_menu.add_command(label="Video codecs (for encoding)",
+                                    command=lambda: self.do_display_codec_info('video', 'encode'))
+        codec_info_menu.add_command(label="Audio codecs (for decoding)",
+                                    command=lambda: self.do_display_codec_info('audio', 'decode'))
+        codec_info_menu.add_command(label="Audio codecs (for encoding)",
+                                    command=lambda: self.do_display_codec_info('audio', 'encode'))
+        processing_menu.add_cascade(label="FFmpeg codec info", menu=codec_info_menu)
+        menubar.add_cascade(label="Processing", menu=processing_menu)
 
         utils_menu = tk.Menu(menubar, tearoff=pref('allow-tearoffs'))
 
@@ -2124,17 +2177,22 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         tag_utils_menu.add_separator()
 
         tag_utils_marking_menu = tk.Menu(tag_utils_menu, tearoff=pref('allow-tearoffs'))
-        tag_utils_marking_menu.add_command(label="... all files as incrementally tagged", command=self.do_mark_all_inc_tagged)
-        tag_utils_marking_menu.add_command(label="... all files as not incrementally tagged", command=self.do_mark_all_not_inc_tagged)
+        tag_utils_marking_menu.add_command(label="... all files as incrementally tagged",
+                                           command=self.do_mark_all_inc_tagged)
+        tag_utils_marking_menu.add_command(label="... all files as not incrementally tagged",
+                                           command=self.do_mark_all_not_inc_tagged)
         tag_utils_marking_menu.add_separator()
-        tag_utils_marking_menu.add_command(label="... all files with any tags as incrementally tagged", command=self.do_mark_any_tagged_as_inc_tagged)
-        tag_utils_marking_menu.add_command(label="... all files without any tags as not incrementally tagged", command=self.do_mark_untagged_as_not_inc_tagged)
+        tag_utils_marking_menu.add_command(label="... all files with any tags as incrementally tagged",
+                                           command=self.do_mark_any_tagged_as_inc_tagged)
+        tag_utils_marking_menu.add_command(label="... all files without any tags as not incrementally tagged",
+                                           command=self.do_mark_untagged_as_not_inc_tagged)
         tag_utils_menu.add_cascade(label="Mark files ...", menu=tag_utils_marking_menu)
         utils_menu.add_cascade(label="Tagging utilities", menu=tag_utils_menu)
 
         selective_copy_menu = tk.Menu(utils_menu, tearoff=pref('allow-tearoffs'))
         selective_copy_menu.add_command(label="Copy selected files to ...", command=self.do_selective_copy)
-        selective_copy_menu.add_command(label="Create symlinks to selected files ...", command=self.do_create_selected_symlinks)
+        selective_copy_menu.add_command(label="Create symlinks to selected files ...",
+                                        command=self.do_create_selected_symlinks)
         selective_copy_menu.add_separator()
 
         copy_script_menu = tk.Menu(selective_copy_menu, tearoff=pref('allow-tearoffs'))
@@ -2151,7 +2209,8 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         if pref('debugging'):
             debugging_menu = tk.Menu(menubar, tearoff=True)
             debugging_menu.add_command(label="Force-rebuild file list", command=self.rebuild_list)
-            debugging_menu.add_command(label="Show preferences ...", command=lambda: gu.redirect_prints_to_text_box(pprint.pprint, dict(
+            debugging_menu.add_command(label="Show preferences ...",
+                                       command=lambda: gu.redirect_prints_to_text_box(pprint.pprint, dict(
                 utils.prefs.data), indent=2))
             debugging_menu.add_separator()
             debugging_menu.add_command(label="Current test harness", command=self.do_current_debugging_command)
