@@ -42,6 +42,7 @@ import vds.get_data as gd
 import vds.gui_utils as gu
 import vds.metadata_handling as mh
 import vds.plugins as plugins
+import vds.prefswindow as pwin
 import vds.subwindows as subwindows
 
 import vds.utils as utils
@@ -2003,7 +2004,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         one,
         """
         if not self.subwindows['preferences']:
-            self.subwindows['preferences'] = gd.PrefsWindow()
+            self.subwindows['preferences'] = pwin.PrefsWindow()
         self.subwindows['preferences'].lift()
 
     @gu.only_if_DB_loaded

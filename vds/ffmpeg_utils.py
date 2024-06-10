@@ -655,14 +655,14 @@ def video_duration_from_ffprobe(which_video: Union[Path, str]) -> Union[float, T
 
 
 @functools.lru_cache()
-def _get_codec_list_text() -> List[str]:
+def _get_codec_list_text(direction: Literal['encode', 'decode']) -> List[str]:
     """Get the formatted list of codecs supported by FFmpeg, split it into lines, and
     return it. The call to FFmpeg takes time and the results are unlikely to change
     during a single run, so we cache the results.
     """
-    data = utils.run_process(['ffmpeg', '-codecs'], print_output=False)
+    data = utils.run_process(['ffmpeg', f'-{direction}rs'], print_output=False)
     lines = data.stdout.split('\n')
-    sep = [l for l in lines if "-------" in l.lower()]
+    sep = [l for l in lines if "------" in l]
     begin = 1 + lines.index(sep[0])
     return [l for l in lines[begin:] if l.strip()]
 
@@ -675,18 +675,20 @@ def get_codecs(kind: Literal['audio', 'video', 'subtitle', 'all'],
     Parses FFmpeg output directly and is therefore rather fragile. #FIXME
     """
     selectors = {
-        'audio': lambda flags: flags[2] == 'A',
-        'video': lambda flags: flags[2] == 'V',
-        'subtitle': lambda flags: flags[2] == 'S',
-        'encode': lambda flags: flags[1] == 'E',
-        'decode': lambda flags: flags[0] == 'D',
+        'audio': lambda flags: flags[0] == 'A',
+        'video': lambda flags: flags[0] == 'V',
+        'subtitle': lambda flags: flags[0] == 'S',
         'all': lambda flags: True,
     }
 
-    t_sel, d_sel = selectors[kind], selectors[direction]
+    t_sel = selectors[kind]
     codecs = list()
 
-    for c in _get_codec_list_text():
+    if direction == 'all':
+        codec_text = _get_codec_list_text('encode') + _get_codec_list_text('decode')
+    else:
+        codec_text = _get_codec_list_text(direction)
+    for c in codec_text:
         try:
             if c.strip():
                 flags, identifier, text_name = c[:8].strip(), c[8:29].strip(), c[29:].strip()
@@ -694,9 +696,10 @@ def get_codecs(kind: Literal['audio', 'video', 'subtitle', 'all'],
             continue
         else:
             if (flags and identifier and text_name):
-                codecs += [(flags, identifier, text_name)]
+                if t_sel(flags):
+                    codecs += [(flags, identifier, text_name)]
 
-    return [c for c in codecs if (t_sel(c[0]) and d_sel(c[0]))]
+    return codecs
 
 
 def get_codec_lists() -> Tuple[Set[str], Set[str], Set[str]]:

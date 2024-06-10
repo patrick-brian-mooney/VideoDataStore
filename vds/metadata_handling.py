@@ -63,6 +63,7 @@ def default_cmp_func(what: str) -> str:
     function used for tag comparison if another comparison function is not supplied
     to methods that take a CMP_FUNC parameter.
     """
+    assert isinstance(what, str)
     return what.strip().casefold()
 
 
@@ -467,7 +468,7 @@ def process_videos(which_db: 'MetadataStore',
                    update_proc: Optional[Callable[[numbers.Real, Union[str, Path]], None]] = None,
                    max_videos_to_process: Union[int, None] = None,
                    allotted_processing_seconds: Union[numbers.Real, None] = None,
-                   sort_proc: Callable = default_cmp_func,
+                   sort_proc: Callable = lambda what: default_cmp_func(str(what)),
                    ) -> Tuple[int, int]:
     """Starts a processing run for all videos that need processing. Determines whether
     a video needs processing based on whether there is a non-empty 'next_processing'
