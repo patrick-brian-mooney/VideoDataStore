@@ -77,7 +77,7 @@ class PrefsWindow(tk.Toplevel):
                      'when the incremental tagging window changes to show the data for that file. (If not checked, '
                      'the "View Media" button can still be used to play files manually.)'
                  },
-                {'label': 'strippable_separators', 'kind': bool,
+                {'label': 'strippable_separators', 'kind': str,
                  'display': 'Characters to strip from right and left of filenames',
                  'tooltip':
                      'When cleaning filenames while importing from a holding directory (and during similar filename-'

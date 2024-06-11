@@ -1494,7 +1494,11 @@ class ProcessingQueueWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
                 'parameters': {
                     'kind': gu.ProcessingParameterPane,
                     'validator': None,
-                    'initial': self.parent_window.displayed_database[f]['next_processing']
+                    'initial': self.parent_window.displayed_database[f]['next_processing'],
+                    'tooltip':
+                        'The exact processing parameters to use for this file on the next batch-processing run. '
+                        'Specifying incorrect or nonsensical parameters may cause video corruption or prevent the file '
+                        'from being processed at all!',
                 }}, window_title=f"Processing parameters for {f}:")
             if not data:
                 if (i == len(cur_sel)) or gu.ask_yes_or_no(title="Cancel parameter change?",

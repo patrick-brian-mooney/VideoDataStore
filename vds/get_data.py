@@ -391,7 +391,8 @@ class DataGetter(ttk.Frame, gu.AbstractUnifiedWidget):
             left_label.grid(column=0, row=row_num, sticky=(tk.E + tk.N + tk.S))
             if constraints['tooltip']:
                 assert isinstance(constraints['tooltip'], str)
-                constraints['tooltip'] = '\n'.join(textwrap.wrap(constraints['tooltip'], width=pref('tooltip-width')))
+                constraints['tooltip'] = '\n'.join(textwrap.wrap(constraints['tooltip'], width=pref('tooltip-width'),
+                                                                 replace_whitespace=False, ))
 
             if constraints['kind'] != gu.EditableListPane:
                 assert 'addfunc' not in constraints, f"ERROR! An addfunc parameter was specified to the DataGetter constructor for the prompt '{name}', but this prompt is supposed to be of type {constraints['kind']}, not type EditableListPane!"
@@ -577,6 +578,60 @@ class DataGetter(ttk.Frame, gu.AbstractUnifiedWidget):
             i['widget'].deactivate()
 
 
+class SwitchableDataGetter(ttk.Frame, gu.AbstractUnifiedWidget):
+    """A DataGetter subclass that is "switchable" in the sense that it can be enabled
+    or disabled using a checkbox that turns the whole DataGetter pane off and on.
+    This allows us to have one DataGetter inside another DataGetter that is only
+    enabled if a checkbox is checked: that is, it allows for an option to be turned
+    on that enables sub-options to be entered if the primary option is enabled. This
+    makes it possible to set up DataGetters with "do X, yes or no? If yes, how?"
+    sequences.
+
+    The switchable state starts off with the button checked if ENABLED is True, or
+    disabled if ENABLED is false. DATA_NEEDED is the dictionary specifying the data
+    to be requested from the user, in the same format as a regular DataGetter frame
+    requires.
+    """
+    def __init__(self, parent: Union[ttk.Frame, tk.Toplevel, tk.Tk],
+                 data_needed: Dict[str, Any],
+                 *pargs,
+                 enabled: bool = True,
+                 **kwargs):
+        ttk.Frame.__init__(master=parent, *pargs, **kwargs)
+        self.checkbox = gu.WrappedCheckbutton(self)
+        self.checkbox._setval(enabled)
+        self.checkbox.grid(row=0, column=0)
+        self.embedded_pane = DataGetter(parent=self, data_needed=data_needed)
+        self.embedded_pane.grid(row=1, column=0)
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(1, weight=1)
+
+    def toggle_activation(self) -> None:
+        """Callback for the checkbox embedded in the widget: when the box is checked
+        or unchecked, activates or deactivates the embedded DataGetter pane.
+        """
+        if self._getval():
+            self.activate()
+        else:
+            self.deactivate()
+
+    def _getval(self) -> Union[Literal[False], Dict[str, Any]]:
+        if self.checkbox._getval():
+            return self.embedded_pane._getval()
+        else:
+            return False
+
+    def activate(self) -> None:
+        """Pass the activation request onto the embedded DataGetter pane.
+        """
+        self.embedded_pane.activate()
+
+    def deactivate(self) -> None:
+        """Pass the deactivation request onto the embedded DataGetter pane.
+        """
+        self.embedded_pane.deactivate()
+
+
 def get_data_from_user(data_needed: Dict[str, dict],
                        window_title: Optional[str] = "Parameters",
                        supers: Optional[Iterable[Type[type]]] = (),
@@ -739,60 +794,6 @@ def get_data_from_user(data_needed: Dict[str, dict],
         return False
 
 
-class SwitchableDataGetter(ttk.Frame, gu.AbstractUnifiedWidget):
-    """A DataGetter subclass that is "switchable" in the sense that it can be enabled
-    or disabled using a checkbox that turns the whole DataGetter pane off and on.
-    This allows us to have one DataGetter inside another DataGetter that is only
-    enabled if a checkbox is checked: that is, it allows for an option to be turned
-    on that enables sub-options to be entered if the primary option is enabled. This
-    makes it possible to set up DataGetters with "do X, yes or no? If yes, how?"
-    sequences.
-
-    The switchable state starts off with the button checked if ENABLED is True, or
-    disabled if ENABLED is false. DATA_NEEDED is the dictionary specifying the data
-    to be requested from the user, in the same format as a regular DataGetter frame
-    requires.
-    """
-    def __init__(self, parent: Union[ttk.Frame, tk.Toplevel, tk.Tk],
-                 data_needed: Dict[str, Any],
-                 *pargs,
-                 enabled: bool = True,
-                 **kwargs):
-        ttk.Frame.__init__(master=parent, *pargs, **kwargs)
-        self.checkbox = gu.WrappedCheckbutton(self)
-        self.checkbox._setval(enabled)
-        self.checkbox.grid(row=0, column=0)
-        self.embedded_pane = DataGetter(parent=self, data_needed=data_needed)
-        self.embedded_pane.grid(row=1, column=0)
-        self.columnconfigure(0, weight=1)
-        self.rowconfigure(1, weight=1)
-
-    def toggle_activation(self) -> None:
-        """Callback for the checkbox embedded in the widget: when the box is checked
-        or unchecked, activates or deactivates the embedded DataGetter pane.
-        """
-        if self._getval():
-            self.activate()
-        else:
-            self.deactivate()
-
-    def _getval(self) -> Union[Literal[False], Dict[str, Any]]:
-        if self.checkbox._getval():
-            return self.embedded_pane._getval()
-        else:
-            return False
-
-    def activate(self) -> None:
-        """Pass the activation request onto the embedded DataGetter pane.
-        """
-        self.embedded_pane.activate()
-
-    def deactivate(self) -> None:
-        """Pass the deactivation request onto the embedded DataGetter pane.
-        """
-        self.embedded_pane.deactivate()
-
-
 def do_tag_files(which_files: Iterable[Path],
                  which_database: mh.MetadataStore) -> Union[List[str], bool, None]:
     """Assemble a dialog box to ask for tags that will be applied to each file in
@@ -818,7 +819,9 @@ def do_tag_files(which_files: Iterable[Path],
              'initial': f"Enter tags for {'these' if multiple else 'this'} {len(which_files)} file{'s' if multiple else ''}",
              },
         "Tags to add":
-            {'kind': gu.FileTaggerPane, 'validator': None, 'initial': None},
+            {'kind': gu.FileTaggerPane, 'validator': None, 'initial': None,
+             'tooltip':
+                 'Tag(s) entered here will be applied to every selected file.'},
     }, window_title=f"Enter tags ...")
 
     if not data:
@@ -884,9 +887,13 @@ def schedule_aspect_ratio_change(database: mh.MetadataStore,
                 'new aspect ratio': {'kind': list,
                                      'validator': None,
                                      'initial': ['16:9', '4:3', '1:1', '16:10', '2.21:1', '2.35:1', '2.39:1', '5:4',
-                                                 '9:16', '3:4', '10:16', '1:2.21', '1:2.35', '1:2.39', '4:5']},
-                're-encode video': {'kind': bool, 'validator': None, 'initial': True},
-                '': {'kind': 'text', 'validator': None, 'initial': 're-encoding video is time-consuming and lossy, but works in all video players'},
+                                                 '9:16', '3:4', '10:16', '1:2.21', '1:2.35', '1:2.39', '4:5'],
+                                     'tooltip':
+                                         'The new (width-to-height) aspect ratio for the video, after it is processed.'},
+                're-encode video': {'kind': bool, 'validator': None, 'initial': True,
+                                    'tooltip':
+                                        'Re-encoding video is time-consuming and lossy, but works in all video '
+                                        'players.'},
             }, window_title=f"New aspect ratio for {f.name}")
             if data:
                 changed = True
@@ -926,13 +933,12 @@ def _schedule_cut(database: mh.MetadataStore,
         database._ensure_next_processing(f)
         old_params = database[f]['next_processing']
         already_reencoding, selected_vcodec = not fu.is_only_copying_video(old_params), fu.specified_video_codec(old_params)
-        dn = {'seconds to trim': {'kind': str,
+        dn = {'seconds to trim': {'kind': str, 'initial': 0,
                                   'validator': positive_number_validator_func,  #FIXME! should be possible to enter a HH:MM:SS.frac string!
-                                  'initial': 0},
-              're-encode': {'kind': bool, 'validator': None, 'initial': already_reencoding},
-              '': {'kind': 'text', 'validator': None,
-                   'initial': '(re-encoding is slow and degrades quality but ensures\nthe cut is exactly at the '
-                              'specified time; choosing\nnot to re-encode might mean the cut has to be moved slightly)'},
+                                  'tooltip':
+                                      'Re-encoding is slow and degrades quality, but ensures the cut is exactly at the '
+                                      'specified time; choosing not to re-encode might mean the cut has to be moved '
+                                      'slightly.'},
               }
         data = get_data_from_user(data_needed=dn,
                                   window_title=f"How much to trim from the {beginning_or_end} of {f.name}?", )
@@ -944,7 +950,7 @@ def _schedule_cut(database: mh.MetadataStore,
                 continue
         new_params = old_params[:]
         if already_reencoding:
-            if selected_vcodec not in (None, "copy"):       #FIXME! This should be an info box, not an error.
+            if selected_vcodec not in (None, "copy"):       # FIXME! This should be an info box, not an error.
                 gu.error_message_box("You chose not to re-encode the video, but processing options requiring "
                                      "re-encoding have already been specified as part of another processing operation "
                                      "for this file. The video will be re-encoded.")
@@ -997,7 +1003,8 @@ def generic_add_ffmpeg_parameters(which_database: mh.MetadataStore,
         'parameters':
             {'kind': str,
              'validator': None,
-             'initial': shlex.join(already_sched_params) or ""},
+             'initial': shlex.join(already_sched_params) or "",
+             'tooltip': 'The exact processing parameters that FFmpeg will use on the next batch processing run.'},
         'Warning':
             {'kind': 'text',
              'validator': None,
@@ -1017,9 +1024,18 @@ def rename_tag(database: mh.MetadataStore,
     database.
     """
     data = get_data_from_user(data_needed={
-        'tag to rename': {'kind': 'text', 'validator': None, 'initial': tag_to_rename, },
-        'case-insensitive match': {'kind': bool, 'validator': None, 'initial': False},
-        'rename to': {'kind': str, 'validator': None, 'initial': new_tag_after_renaming or tag_to_rename},
+        'tag to rename':
+            {'kind': 'text', 'validator': None, 'initial': tag_to_rename,
+             'tooltip':
+                 'All occurrences of this tag, attached to any file in the database, will be renamed.'},
+        'case-insensitive match':
+            {'kind': bool, 'validator': None, 'initial': False,
+             'tooltip':
+                 'If unchecked, exact matching will be performed; if checked, the all tags that match '
+                 'case-insensitively will be replaced with the (exact, case-sensitive) tag specified below.'},
+        'rename to': {'kind': str, 'validator': None, 'initial': new_tag_after_renaming or tag_to_rename,
+                      'tooltip':
+                          'The replacement for any tag(s) fthat match the tag to rename specified above.'},
         '': {'kind': 'text', 'validator': None, 'initial': "Replacement tags are always applied case-sensitively."},
     }, window_title="Tag to rename ...")
     if data:
@@ -1059,8 +1075,14 @@ def delete_tag(database: mh.MetadataStore,
     """Delete a specified tag from every file in the database that has it.
     """
     data = get_data_from_user(data_needed={
-        'tag to delete': {'kind': str, 'validator': None, 'initial': tag_to_delete, },
-        'case-insensitive match': {'kind': bool, 'validator': None, 'initial': False},
+        'tag to delete':
+            {'kind': str, 'validator': None, 'initial': tag_to_delete,
+             'tooltip':
+                 'Which tag should be deleted from every file in the database that is currently associated with it.'},
+        'case-insensitive match':
+            {'kind': bool, 'validator': None, 'initial': False,
+             'tooltip':
+                 'If checked, match will be performed case-insensitively, instead of exactly.'},
     }, window_title="Tag to delete ...")
     if data and data['tag to delete'].strip():
         if gu.confirm_prompt(f"Really delete tag {data['tag to delete']} from all files in database?"):
@@ -1100,11 +1122,13 @@ def get_incremental_tag_mode(which_store: mh.MetadataStore) -> Iterable[Union[st
             'validator': None,
             'initial': ['Alphabetic', 'Random', 'By file date', 'Folder by folder', 'By video play time',
                         'By file size', 'By video frame size'],
+            'tooltip': 'How to sort the files that need to be tagged during this incremental tagging session.',
         },
         'Reverse order': {
             'kind': bool,
             'validator': None,
             'initial': False,
+            'tooltip': 'If checked, sort the files in reverse order.'
         }
     })
     if not options:

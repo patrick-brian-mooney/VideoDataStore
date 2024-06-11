@@ -128,19 +128,34 @@ class MainTreeview(gu.FlexibleTreeview):
         data_requested = {
             'Playlist type': {'kind': list,
                                'validator': None,
-                               'initial': ['.m3u, relative', '.m3u, absolute', '.m3u8, relative', '.m3u8, absolute']},
+                               'initial': ['.m3u, relative', '.m3u, absolute', '.m3u8, relative', '.m3u8, absolute'],
+                              'tooltip':
+                                  'Playlists in .m3u8 format are encoded using Unicode\'s UTF-8 encoding scheme; '
+                                  'playlists in .m3u format are encoded in your operating system\'s native encoding'
+                                  '(which may be UTF-8 anyway, and often is on Linux). "Relative" playlists contain '
+                                  'file paths relative to the location where the playlist is saved; "absolute" '
+                                  'playlists contain file paths starting at the filesystem root (or drive letter, on'
+                                  'Windows).\n\nYou may need to consult the documentation for the media player you '
+                                  'want to open the created file list with, or experiment, to discover what works best '
+                                  'for you.',
+                              },
             'Open playlist in default player': {
                 'kind': bool, 'validator': None, 'initial': False,
                 'tooltip': 'If checked, the default media player will be used to open the created playlist'},
         }
         if pref('helper-apps'):
-            data_requested['Open playlist in helper app'] = {'kind': bool, 'validator': None, 'initial': False}
-            data_requested['Which helper application'] = {
-                'kind': list,
-                'validator': None,
-                'initial': list(pref('helper-apps').keys())
-            }
-        data = gd.get_data_from_user(data_needed=data_requested, window_title=f'Create playlist for {len(which_files)}...')
+            data_requested.update({'Open playlist in helper app': {
+                'kind': bool, 'validator': None, 'initial': False,
+                'tooltip':
+                    'If checked, open the created playlist in the helper application selected below.',
+            },
+                'Which helper application': {
+                    'kind': list, 'validator': None, 'initial': list(pref('helper-apps').keys()),
+                    'tooltip':
+                        'If "Open palylist in helper app" is checked above, this program will be used to open the '
+                        'playlist after it is created.',}})
+        data = gd.get_data_from_user(data_needed=data_requested,
+                                     window_title=f'Create playlist for {len(which_files)} files...')
         if not data:
             self._root().set_window_status_to_canceled(True, True)
             return
@@ -335,13 +350,14 @@ class MainTreeview(gu.FlexibleTreeview):
         """
         data = gd.get_data_from_user(data_needed={
             'displayed name':
-                { 'kind': str,
-                  'validator': None,
-                  'initial': '' },
+                {'kind': str, 'validator': None, 'initial': '',
+                 'tooltip':
+                     'The name of the program to display in menus.',
+                  },
             'program location':
-                { 'kind': Path,
-                  'validator': gd.executable_file_validator,
-                  'initial': '' },
+                {'kind': Path, 'validator': gd.executable_file_validator, 'initial': '',
+                 'tooltip':
+                     'The full path to the program on disk.'},
             '':
                 {'kind': 'text',
                  'validator': None,
@@ -358,7 +374,9 @@ class MainTreeview(gu.FlexibleTreeview):
     def do_remove_helper_apps(self) -> None:
         """View and edit the list of helper apps.
         """
-        data = gd.get_data_from_user(data_needed={name: {'kind': bool, 'validator': None, 'initial': True} for name in utils.prefs['helper-apps']})
+        data = gd.get_data_from_user(data_needed={name: {'kind': bool, 'initial': True,
+                                                         'tooltip': f'Uncheck to remove {name} from menu.',
+                                                         } for name in utils.prefs['helper-apps']})
         if data:
             utils.prefs['helper-apps'] = {key: value for key, value in utils.prefs['helper-apps'].items() if data[key]}
         utils.prefs.save_preferences()
@@ -1235,10 +1253,36 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
             return
         self.displayed_database = mh.MetadataStore(file_location=Path(loc), ignore_existing_and_overwrite=True)
         options = gd.get_data_from_user({
-            'Search subdirectories': {'kind': bool, 'validator': None, 'initial': False},
-            'Include video files': {'kind': bool, 'validator': None, 'initial': True},
-            'Include audio files': {'kind': bool, 'validator': None, 'initial': False},
-            'Include other files': {'kind': bool, 'validator': None, 'initial': False},},
+            'Search subdirectories': {
+                'kind': bool, 'validator': None, 'initial': False,
+                'tooltip':
+                    'If checked, VideoDataStore will descend recursively into subdirectories, finding all files of '
+                    'appropriate types that it can. If not checked, VDS will simply scan the current directory.',
+            },
+            'Include video files': {
+                'kind': bool, 'validator': None, 'initial': True,
+                'tooltip':
+                    'If checked, video files found during the initial scan will be added to the database '
+                    'automatically, and future scans for this database will also search for video files. (What "counts '
+                    'as" a video file is determined by the file\'s extension; file extension settings can be edited '
+                    'in the Preferences window.',
+            },
+            'Include audio files': {
+                'kind': bool, 'validator': None, 'initial': False,
+                'tooltip':
+                    'If checked, audio files found during the initial scan will be added to the database '
+                    'automatically, and future scans for this database will also search for audio files. (What "counts '
+                    'as" an audio file is determined by the file\'s extension; file extension settings can be edited '
+                    'in the Preferences window.',
+            },
+            'Include other files': {
+                'kind': bool, 'validator': None, 'initial': False,
+                'tooltip':
+                    'If checked, files other than audio and video files will be added to the database during its '
+                    'initial scan, and future scans for this database will also include non-audio, non-video files. '
+                    'Which files are considered to be "audio" and "video" files is determined by file extension, and '
+                    'can be configured in the Preferences window.'
+            }},
             window_title="Add files to new database")
         if options:
             recurse = options['Search subdirectories']
@@ -1354,7 +1398,13 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         """Schedule recontainerization of all files in "deprecated" formats, a decision
         made by looking at the 'deprecated_containers' prefs key.
         """
-        data = gd.get_data_from_user({'Re-containerize even if size increases': {'kind': bool, 'initial': True, 'validator': None}})
+        data = gd.get_data_from_user({'Re-containerize even if size increases':
+                                          {'kind': bool, 'initial': True, 'validator': None,
+                                           'tooltip':
+                                               'Normally, if VideoDataStore discovers that putting the data into a new '
+                                               'container increases the overall file size, it instead keeps the old '
+                                               'file in its old container. If this box is checked, it will instead '
+                                               'keep the new file even if that file is larger on disk.'}})
         if data:
             self.set_window_status("Scheduling re-containerization of videos in deprecated formats ...", True, False)
             gu.redirect_prints_to_status_bar(self.status_bar, True, mh.schedule_deprecated_recontainerizing,
@@ -1372,18 +1422,27 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         size.
         """
         data = gd.get_data_from_user({
-            'maximum width': {'kind': int,
-                              'validator': gd.positive_integer_validator_func,
-                              'initial': pref('max_video_width')},
-            'maximum height': {'kind': int,
-                               'validator': gd.positive_integer_validator_func,
-                               'initial': pref('max_video_height')},
-            "even if size goes up": {'kind': bool,
-                                     'validator': None,
-                                     'initial': True},
-            "even if already recompressed": {'kind': bool,
-                                             'validator': None,
-                                             'initial': False},
+            'maximum width': {'kind': int, 'validator': gd.positive_integer_validator_func,
+                              'initial': pref('max_video_width'),
+                              'tooltip':
+                                  'Videos wider than this number (in pixels) will be scheduled for downsizing.'},
+            'maximum height': {'kind': int, 'validator': gd.positive_integer_validator_func,
+                               'initial': pref('max_video_height'),
+                               'tooltip':
+                                   'Videos taller than this number (in pixels) will be scheduled for downsizing.'},
+            "even if size goes up": {'kind': bool, 'validator': None, 'initial': True,
+                                     'tooltip':
+                                         'In the unlikely event that downsizing a file INCREASES the file size, '
+                                         'VideoDataStore normally keeps the larger-dimensions, smaller-file-size file. '
+                                         'If this box is checked, VideoDataStore will prefer the smaller-dimensions '
+                                         'file even if its size on disk is larger.'},
+            "even if already recompressed": {'kind': bool, 'validator': None, 'initial': False,
+                                             'tooltip':
+                                                 'Normally, VideoDataStore skips downsizing videos if it knows that it '
+                                                 'has already recompressed them, because every time a file is '
+                                                 'recompressed, quality is lost. Check this box if you want to downsize '
+                                                 'large files even if VDS has already recompressed them, even though '
+                                                 'this will result in further quality reduction.'},
             "": {'kind': 'text', 'validator': None,
                  'initial': 'Videos larger in either dimension will be resized to fit within the specified size'},
         })
@@ -1402,7 +1461,13 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         """Schedule re-encoding of "high bitrate" videos, a determination made based on
         the Kush-gauge characteristics defined in the preferences.
         """
-        data = gd.get_data_from_user({"even if size goes up": {'kind': bool, 'validator': None, 'initial': False}})
+        data = gd.get_data_from_user({"even if size goes up": {'kind': bool, 'validator': None, 'initial': False,
+                                                               'tooltip':
+                                                                   'Normally, if VideoDataStore detects that the size '
+                                                                   'of the file on disk has gone up after trying to '
+                                                                   'process it, it keeps the old version instead of '
+                                                                   'the new one. If this is checked, VDS will keep the '
+                                                                   'new version even if it is larger on disk.'}})
         if data:
             mh.schedule_hi_bitrate_downsizing(self.displayed_database, data['even if size goes up'],
                                               add_callback=lambda p: gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_processing_parameters_change', p,
@@ -1545,17 +1610,38 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         self.set_window_status(f'Marked {previously_marked - now_marked} as not incrementally tagged.', immediate=True)
         self.do_save()
 
-    def _get_copy_params(self, include_copy_symlinks_option: bool = True) -> dict:
+    @staticmethod
+    def _get_copy_params(include_copy_symlinks_option: bool = True) -> dict:
         """Utility function for the next few methods: get the copy-or-symlink-to parameters
         and return them to the calling method.
         """
         data_needed={
-            'Destination': {'kind': "pathdir", 'validator': gd.directory_exists_validator, 'initial': None, },
+            'Destination': {'kind': "pathdir", 'validator': gd.directory_exists_validator, 'initial': None,
+                            'tooltip':
+                                'The directory into which files will be copied'},
             '': {'kind': 'text', 'validator': None, 'initial': 'Relative positions of files will be lost in copying.'},
-            'Only files with these tags': {'kind': gu.FileTaggerPane, 'validator': None, 'initial': None},
-            'Skip files with these tags': {'kind': gu.FileTaggerPane, 'validator': None, 'initial': None},
-            'Copy symlinks as symlinks (not files)': {'kind': bool, 'validator': None, 'initial': False},
-            'Infer tags from file names': {'kind': bool, 'validator': None, 'initial': False},
+            'Only files with these tags': {'kind': gu.FileTaggerPane, 'validator': None, 'initial': None,
+                                           'tooltip':
+                                               'Only copy files that are tagged with at least one of these tags.'},
+            'Skip files with these tags': {'kind': gu.FileTaggerPane, 'validator': None, 'initial': None,
+                                           'tooltip':
+                                               'Skip copying files that are tagged with at least one of these tags.'},
+            'Copy symlinks as symlinks (not files)': {'kind': bool, 'validator': None, 'initial': False,
+                                                      'tooltip':
+                                                          'By default, when VideoDataStore encounters a symbolic link '
+                                                          'to a file, it will copy the file that symlink points to '
+                                                          'instead of the symlink itself. If this is checked, VDS will '
+                                                          'copy the symlink instead of the file it points to.'},
+            'Infer tags from file names': {'kind': bool, 'validator': None, 'initial': False,
+                                           'tooltip':
+                                               'If this is checked, VideoDataStore will treat filenames that contain '
+                                               'any words that are also used as tags in the database as if those files '
+                                               'were tagged with those words when evaluating files using the "Only '
+                                               'files with these tags" and "Skip files with these tags" options for '
+                                               'this copy operating. (This can be helpful if not all of the files in '
+                                               'the database have been tagged yet.)\n\nIf this is not checked, then '
+                                               'VDS will only look at the explicit tags that have been attached to '
+                                               'files while not looking at file names at all.'},
         }
         if not include_copy_symlinks_option:
             del data_needed['Copy symlinks as symlinks (not files)']
@@ -1838,13 +1924,13 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
     def do_edit_ignore_directories(self) -> None:
         """View the list of "directories to ignore" for this database.
         """
-        data = gd.get_data_from_user(data_needed={'Directories':
-                                                      {'kind': gu.EditableListPane,
-                                                       'validator': None,
-                                                       'initial': list(self.displayed_database.settings['skipped_dirs']),
-                                                       'addfunc': filedialog.askdirectory}
-                                                            },
-                                               window_title="Add/Remove Ignore Directories")
+        data = gd.get_data_from_user(data_needed={'Directories': {
+            'kind': gu.EditableListPane, 'validator': None, 'addfunc': filedialog.askdirectory},
+            'initial': list(self.displayed_database.settings['skipped_dirs']),
+            'tooltip':
+                'List of directories whose contents will be ignored by the current database when scanning for new'
+                'files.',},
+            window_title="Add/Remove Ignore Directories")
         if data:
             self.displayed_database.settings['skipped_dirs'] = data['Directories']
             self.displayed_database.write_data()
@@ -1903,13 +1989,17 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         """Add, view (and, optionally, remove) the strip phrases that are associated with the
         current database.
         """
-        data = gd.get_data_from_user(data_needed={'Phrases':
-                                                      {'kind': gu.EditableListPane,
-                                                       'validator': None,
-                                                       'initial': list(self.displayed_database.settings['strip phrases']),
-                                                       'addfunc': lambda: simpledialog.askstring(title="Add phrase", prompt="Enter new phrase: ")}
-                                                            },
-                                               window_title="Add/Remove Phrases to Strip")
+        def get_new_strip_phrase() -> Union[str, Literal[False]]:
+            return simpledialog.askstring(title="Add phrase", prompt="Enter new phrase: ")
+
+        data = gd.get_data_from_user(data_needed={'Phrases': {
+            'kind': gu.EditableListPane, 'validator': None, 'addfunc': get_new_strip_phrase},
+            'initial': list(self.displayed_database.settings['strip phrases']),
+            'tooltip':
+                'Add phrases to repeatedly strip from the beginnings and endings of filenames with the "Add" '
+                'button; remove these phrases with the "Delete" button. Also repeatedly stripped will be any '
+                'characters configured to strip on the "file handling" pane of the Preferences window.'},
+            window_title="Add/Remove Phrases to Strip")
         if data:
             self.displayed_database.settings['strip phrases'] = sorted(data['Phrases'])
             self.displayed_database.write_data()
@@ -1928,15 +2018,58 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
                 self.set_window_status('Importing files from holding directory canceled.', True, True)
         data = gd.get_data_from_user(
             {
-                'Directory to move files to': {'kind': 'pathdir', 'validator': gd.directory_exists_validator},
-                'Auto-generate new filename': {'kind': bool, 'validator': None, 'initial': True},
-                'Remove strip phrases from file names': {'kind': bool, 'validator': None, 'initial': True},
-                'Manually approve file names during move': {'kind': list, 'validator': None,
-                                                            'initial': ['All', 'None', 'Conflicts only']},
-                'Include video files': {'kind': bool, 'validator': None, 'initial': self.displayed_database.settings['include video']},
-                'Include audio files': {'kind': bool, 'validator': None, 'initial': self.displayed_database.settings['include audio']},
-                'Include other files': {'kind': bool, 'validator': None, 'initial': self.displayed_database.settings['include others']},
-                'Incrementally tag files after moving': {'kind': bool, 'validator': None, 'initial': True},
+                'Directory to move files to':
+                    {'kind': 'pathdir', 'validator': gd.directory_exists_validator,
+                     'tooltip':
+                         'The directory to move the files into.'},
+                'Auto-generate new filename':
+                    {'kind': bool, 'validator': None, 'initial': True,
+                     'tooltip':
+                         'If checked, VideoDataStore will generate a unique name for files relative to the directory '
+                         'into which they\'re being moved.'},
+                'Remove strip phrases from file names':
+                    {'kind': bool, 'validator': None, 'initial': True,
+                     'tooltip':
+                         'If checked, VideoDataStore will remove any "strip phrases" you have configured from the '
+                         'beginnings and ends of filenames (as well as any strippable characters configured in the '
+                         'Preferences dialog). "Strip phrases" can be configured by choosing "Add/Remove phrases to '
+                         'strip" or "Import phrases to strip" from the "Import from holding directory" submenu of the '
+                         'File menu.'},
+                'Manually approve file names during move':
+                    {'kind': list, 'validator': None, 'initial': ['All', 'None', 'Conflicts only'],
+                     'tooltip':
+                         'If "All" is chosen, VideoDataStore will ask you to approve the name for each file before '
+                         'moving it into the chosen directory and adding it to the database (after cleaning strip '
+                         'phrases and ensuring uniqueness, if those options are checked) . If "None" is chosen, '
+                         'VDS will honor the other choices you have made relating to filename changes, but will not '
+                         'give you the opportunity to approve the resulting file name, and may overwrite existing files'
+                         ' if "Auto-generate new filenames" is not chosen. If "Conflicts only" is chosen, you will only'
+                         ' be asked to approve the new filename if the new filename would conflict with an existing '
+                         'file name would conflict with an existing file in the same directory.'},
+                'Include video files':
+                    {'kind': bool, 'validator': None, 'initial': self.displayed_database.settings['include video'],
+                     'tooltip':
+                         'Include video files when moving files out of the holding directory. If this is checked and '
+                         'the database is not already tracking video files, you will be asked if you want the database '
+                         'to start tracking video files, and if so, known folders will be rescanned for video files.'},
+                'Include audio files':
+                    {'kind': bool, 'validator': None, 'initial': self.displayed_database.settings['include audio'],
+                     'tooltip':
+                         'Include audio files when moving files out of the holding directory. If this is checked and '
+                         'the database is not already tracking audio files, you will be asked if you want the database '
+                         'to start tracking audio files, and if so, known folders will be rescanned for video files.'},
+                'Include other files':
+                    {'kind': bool, 'validator': None, 'initial': self.displayed_database.settings['include others'],
+                     'tooltip':
+                         'Include non-audio, non-video files when moving files out of the holding directory. If this '
+                         'is checked and the database is not already tracking non-audio, non-video files, you will be '
+                         'asked if you want the database to start tracking non-audio, non-video files, and if so, '
+                         'known folders will be rescanned for non-audio, non-video files.'},
+                'Incrementally tag files after moving':
+                    {'kind': bool, 'validator': None, 'initial': True,
+                     'tooltip':
+                         'If checked, after importing all files from the holding directory, VideoDataStore will start '
+                         'an incremental tagging process just to tag the imported files.'},
             })
         if not data:
             self.set_window_status_to_canceled(True)

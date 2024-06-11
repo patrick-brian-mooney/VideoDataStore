@@ -286,8 +286,12 @@ class URLResultsWindow(tk.Toplevel):
                 old_tag = f"{self.parent.parent.plugin.prefix.strip(':')}:{url}"
 
                 resp = gd.get_data_from_user(data_needed={
-                    f'Change tags with': {'initial': old_tag, 'kind': 'text'},
-                    'new tag': {'initial': old_tag, 'kind': str, 'validator': None},
+                    f'Change tags with': {'initial': old_tag, 'kind': 'text',
+                                          'tooltip':
+                                              'The tag containing the URL you would like to replace.'},
+                    'new tag': {'initial': old_tag, 'kind': str,
+                                'tooltip':
+                                    'A new tag containing the new URL you would like to replace the old URL with.'},
                     '': {'initial': 'existing tags are always matched case-insensitively', 'kind': 'text'},
                 }, window_title="Change URL in tags")
 
@@ -343,8 +347,13 @@ class URLResultsWindow(tk.Toplevel):
                 old_tag = f"{self.parent.parent.plugin.prefix.strip(':')}:{url}"
 
                 resp = gd.get_data_from_user(data_needed={
-                    f'Change tag': {'initial': old_tag, 'kind': 'text'},
-                    'to': {'initial': old_tag, 'kind': str, 'validator': None},
+                    'Change tag': {'initial': old_tag, 'kind': 'text',
+                                   'tooltip':
+                                       'The tag containing the URL you would like to change.'},
+                    'to': {'initial': old_tag, 'kind': str,
+                           'tooltip':
+                               'A new tag containing the new URL you would like associated with the files currently '
+                               'tagged with the URL you are changing.'},
                     '': {'initial': 'existing tags are always matched case-insensitively', 'kind': 'text'},
                 }, window_title="Change URL in tags")
 
@@ -681,14 +690,44 @@ class URLValidatorPlugin(plugins.BasePlugin):
         # FIXME: should we allow configuring the UserAgent string here? What is the Requests default, anyway?
         # See: https://requests.readthedocs.io/en/latest/user/quickstart/#custom-headers
         opts = gd.get_data_from_user(data_needed={
-            'tag prefix': {'kind': str, 'initial': self.prefix},
-            'only domain names': {'kind': bool, 'initial': True},
+            'tag prefix': {'kind': str, 'initial': self.prefix,
+                           'tooltip':
+                               'The tag prefix with which URL-containing tags begin. For instance, if URLs in your '
+                               'database have the form "url:http://example.com", then your tag prefix is "url:".'},
+            'only domain names': {'kind': bool, 'initial': True,
+                                  'tooltip':
+                                      'If checked, the plug-in will only validate that the domain names from URLs '
+                                      'exist, ignoring the later parts of the URL; if unchecked, each exact URL will '
+                                      'be verified.'},
             'seconds between same-domain checks': {'kind': float, 'initial': self.same_domain_delay,
-                                                   'validator': gd.nonnegative_number_validator_func},
+                                                   'validator': gd.nonnegative_number_validator_func,
+                                                   'tooltip':
+                                                       'The plug-in will wait at least this long between checks made '
+                                                       'to the same domain name. Leaving at least a few seconds '
+                                                       'between same-domain checks is polite to server administrators '
+                                                       'and helps to ensure that you are not inadvertently burdening '
+                                                       'the server with too many requests at once (and that the server '
+                                                       'does not think you are launching a denial-of-service attack).'
+                                                       '\n\nIn between checks on a single domain, the plug-in will '
+                                                       'still attempt to check any remaining URLs on different domain '
+                                                       'names that need checking.\n\nThis setting is not practically '
+                                                       'useful unless "only domain names" is unchecked.'},
             'timeout (seconds)': {'kind': float, 'initial': self.request_timeout,
-                                  'validator': gd.nonnegative_number_validator_func},
-            'treat redirects as valid': {'kind': bool, 'initial': self.allow_redirects},
-            'max threads': {'kind': int, 'initial': self.max_threads, 'validator': gd.nonnegative_number_validator_func}
+                                  'validator': gd.nonnegative_number_validator_func,
+                                  'tooltip':
+                                      'The number of seconds to wait for a check to complete before giving up and '
+                                      'assuming the URL is invalid.'},
+            'treat redirects as valid': {'kind': bool, 'initial': self.allow_redirects,
+                                         'tooltip':
+                                             'If checked, URLs that redirect to another URL will be treated as valid '
+                                             'as long as that other URL can be validated.'},
+            'max threads': {'kind': int, 'initial': self.max_threads, 'validator': gd.nonnegative_number_validator_func,
+                            'tooltip':
+                                'The maximum number of simulataneous threads to use to check URLs, which specifies '
+                                'the maximum number of simulataneous URL checks that can be made. Up to a point, '
+                                'increasing this number will make the process of URL checking faster, but increasing '
+                                'this number too far may slow down the process or leave your computer unresponsive. 4 '
+                                'is probably a good starting point for most contemporary computers.'}
         }, window_title="URL validation options")
 
         if not opts:

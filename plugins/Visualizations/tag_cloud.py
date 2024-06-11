@@ -11,20 +11,23 @@ version. See the file LICENSE.md for details.
 
 
 import shutil
-from pathlib import Path
 import tempfile
-
-from typing import Iterable, Optional, Tuple, Type
-
 import uuid
 
 import tkinter as tk
 from tkinter import filedialog as filedialog
 
+from pathlib import Path
+from typing import Iterable, Optional, Tuple, Type
+
+
 import vds.get_data
 import vds.subwindows
+import vds.gui_utils as gu
+import vds.metadata_handling as mh
+import vds.plugins as plugins
+
 from vds.utils import pref
-from vds import gui_utils as gu, metadata_handling as mh, plugins
 
 
 class WordCloudVisualizer(plugins.BasePlugin):
@@ -43,15 +46,37 @@ class WordCloudVisualizer(plugins.BasePlugin):
                       ) -> Iterable[Tuple[str, tk.Toplevel]]:
         """Get processing parameters,
         """
-        import wordcloud
+        import wordcloud    # Don't import at top level of script: let rest of program run (just not this plugin) for people who don't have wordcloud installed.
 
         params = vds.get_data.get_data_from_user({
-            'width': {'kind': int, 'validator': vds.get_data.positive_integer_validator_func, 'initial': pref('default-vis-width')},
-            'height': {'kind': int, 'validator': vds.get_data.positive_integer_validator_func, 'initial': pref('default-vis-height')},
-            'scale': {'kind': float, 'validator': vds.get_data.positive_number_validator_func, 'initial': 1.0},
-            'save to disk': {'kind': bool, 'validator': None, 'initial': False},
-            'display in window': {'kind': bool, 'validator': None, 'initial': True},
-            'maximum tags in cloud': {'kind': int, 'validator': vds.get_data.positive_integer_validator_func, 'initial': 200}
+            'width': {'kind': int, 'validator': vds.get_data.positive_integer_validator_func,
+                      'initial': pref('default-vis-width'),
+                      'tooltip':
+                          'Width (in pixels) of the visualization to be created.',},
+            'height': {'kind': int, 'validator': vds.get_data.positive_integer_validator_func,
+                       'initial': pref('default-vis-height'),
+                       'tooltip':
+                           'Height (in pixels) of the visualization to be created.'},
+            'scale': {'kind': float, 'validator': vds.get_data.positive_number_validator_func, 'initial': 1.0,
+                      'tooltip':
+                          'This parameter controls how finely the algorithm tries to fit groups of words together. '
+                          'Adjusting this number up and down slightly will alter the layout of the generated clouds.'},
+            'save to disk': {'kind': bool, 'validator': None, 'initial': False,
+                             'tooltip':
+                                 'If this option is checked, VideoDataStore will prompt you for a location to save the '
+                                 'generated word cloud to (and will save the image to that location). You must choose '
+                                 'this option or "display in window" (or both), or else VDS will not have anything to '
+                                 'do with the word cloud it generates!'},
+            'display in window': {'kind': bool, 'validator': None, 'initial': True,
+                                  'tooltip':
+                                      'If this option is checked, VideoDataStore will create a new windows in which it '
+                                      'displays the generated word cloud. You must select this option or "save to '
+                                      'disk" (or both), or else VDS will not have anything to do with the generated '
+                                      'word cloud!'},
+            'maximum tags in cloud': {'kind': int, 'validator': vds.get_data.positive_integer_validator_func,
+                                      'initial': 200,
+                                      'tooltip':
+                                          'The maximum number of tags to display in the generated image.'}
         })
 
         if not params:
