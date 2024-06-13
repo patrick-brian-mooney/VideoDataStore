@@ -375,6 +375,20 @@ class DataGetter(ttk.Frame, gu.AbstractUnifiedWidget):
         stores, for instance, "???" instead of an integer because ffmpeg or
         os.stat() can't determine a real value, and we need the dialog-box UI to not
         barf at the data when this happens.
+
+        We have a four-column layout here:
+
+                Most datatypes:
+            0   1               2               3
+            text label          widget
+
+                For file-choosing layouts:
+            0   1               2               3
+            text label          path-as-string  file-/directory-choice button
+
+                For checkboxes (representing type `bool`):
+            0   1               2               3
+        (blank) checkbox (which is its own label, stretching through columns 1-3)
         """
 
         assert data_needed, "No data requested from DataGetter.__init__()!"
@@ -387,92 +401,94 @@ class DataGetter(ttk.Frame, gu.AbstractUnifiedWidget):
         focus_given = False
         for row_num, (name, constraints) in enumerate(self.data_needed.items()):
             constraints = dict(collections.ChainMap(constraints, DataGetter.defaults_template))
-            left_label = ttk.Label(grid, text=(name.strip() + ": " if name.strip() else name.strip()))
-            left_label.grid(column=0, row=row_num, sticky=(tk.E + tk.N + tk.S))
             if constraints['tooltip']:
                 assert isinstance(constraints['tooltip'], str)
-                constraints['tooltip'] = '\n'.join(textwrap.wrap(constraints['tooltip'], width=pref('tooltip-width'),
-                                                                 replace_whitespace=False, ))
+            if 'addfunc' in constraints:
+                assert constraints['kind'] == gu.EditableListPane, f"ERROR! An addfunc parameter was specified to the DataGetter constructor for the prompt '{name}', but this prompt is supposed to be of type {constraints['kind']}, not type EditableListPane!"
 
-            if constraints['kind'] != gu.EditableListPane:
-                assert 'addfunc' not in constraints, f"ERROR! An addfunc parameter was specified to the DataGetter constructor for the prompt '{name}', but this prompt is supposed to be of type {constraints['kind']}, not type EditableListPane!"
+            if constraints['kind'] != bool:     # no label for checkboxes: the checkbox text is its label
+                label_field = ttk.Label(grid, text=(name.strip() + ": " if name.strip() else name.strip()))
+                label_field.grid(column=0, row=row_num, sticky=(tk.E + tk.N + tk.S), columnspan=2)
 
-            if constraints['kind'] == 'text':
-                right_field = gu.WrappedLabel(grid, text=constraints['initial'])
-                right_field.grid(column=1, row=row_num, sticky=tk.W, columnspan=2)
+            if constraints['kind'] in (float, int):
+                content_field = gu.WrappedEntry(grid, width=16)
+                content_field.grid(column=2, row=row_num, sticky=tk.W, columnspan=2)
+                if not focus_given:
+                    content_field.focus_set()
+                    focus_given = True
+
+            elif constraints['kind'] == str:
+                content_field = gu.WrappedEntry(grid, width=40)
+                content_field.grid(column=2, row=row_num, sticky=(tk.W + tk.E), columnspan=2)
+                if not focus_given:
+                    content_field.focus_set()
+                    focus_given = True
+
+            elif constraints['kind'] == bool:
+                tk.Label(grid, text='     ').grid(column=0, row=row_num)
+                content_field = gu.WrappedCheckbutton(grid, text=name.strip())
+                content_field.grid(column=1, row=row_num, sticky=tk.W, columnspan=3)
+
+            elif constraints['kind'] == 'text':
+                content_field = gu.WrappedLabel(grid, text=constraints['initial'])
+                content_field.grid(column=2, row=row_num, sticky=tk.W, columnspan=2)
 
             elif constraints['kind'] == Path:
-                right_field = gu.WrappedEntry(grid, width=40)
-                right_field.grid(column=1, row=row_num, sticky=(tk.W + tk.E))
-                choose_file_button = ttk.Button(grid, text="Choose ...", command=fill_selected_file_path_button_factory(right_field))
-                choose_file_button.grid(column=2, row=row_num, sticky=(tk.W + tk.E))
+                content_field = gu.WrappedEntry(grid, width=40)
+                content_field.grid(column=2, row=row_num, sticky=(tk.W + tk.E))
+                choose_file_button = ttk.Button(grid, text="Choose ...", command=fill_selected_file_path_button_factory(content_field))
+                choose_file_button.grid(column=3, row=row_num, sticky=(tk.W + tk.E))
 
             elif constraints['kind'] == 'pathdir':
-                right_field = gu.WrappedEntry(grid, width=40)
-                right_field.grid(column=1, row=row_num, sticky=(tk.W + tk.E))
-                choose_file_button = ttk.Button(grid, text="Choose ...", command=fill_selected_directory_path_button_factory(right_field))
-                choose_file_button.grid(column=2, row=row_num, sticky=(tk.W + tk.E))
+                content_field = gu.WrappedEntry(grid, width=40)
+                content_field.grid(column=2, row=row_num, sticky=(tk.W + tk.E))
+                choose_file_button = ttk.Button(grid, text="Choose ...", command=fill_selected_directory_path_button_factory(content_field))
+                choose_file_button.grid(column=3, row=row_num, sticky=(tk.W + tk.E))
 
             elif constraints['kind'] == list:
                 assert constraints['validator'] is None, f"Item {name} requested from DataGetter is a ListBox, but was passed a VALIDATOR function, which is not allowed!"
                 assert isinstance(constraints['initial'], Iterable), f"Item {name} requested from DataGetter is supposed to be a Combobox, but specified Combobox options don't make sense"
                 assert len(constraints['initial']) >= 1, f"Item {name} is supposed to be a ListBox, but fewer than one option were provided to the constructor!"
 
-                right_field = gu.WrappedCombobox(grid, height=min(5, len(constraints['initial'])),
+                content_field = gu.WrappedCombobox(grid, height=min(5, len(constraints['initial'])),
                                                  exportselection=False)
-                right_field['values'] = constraints['initial']
-                right_field.state(['readonly'])
-                right_field.bind('<<ComboboxSelected>>', lambda *args: right_field.selection_clear())
-                right_field.grid(column=1, row=row_num, sticky=(tk.W + tk.E), columnspan=2)
-
-            elif constraints['kind'] in (float, int):
-                right_field = gu.WrappedEntry(grid, width=16)
-                right_field.grid(column=1, row=row_num, sticky=tk.W, columnspan=2)
-                if not focus_given:
-                    right_field.focus_set()
-                    focus_given = True
-
-            elif constraints['kind'] == str:
-                right_field = gu.WrappedEntry(grid, width=40)
-                right_field.grid(column=1, row=row_num, sticky=(tk.W + tk.E), columnspan=2)
-                if not focus_given:
-                    right_field.focus_set()
-                    focus_given = True
-
-            elif constraints['kind'] == bool:
-                right_field = gu.WrappedCheckbutton(grid)
-                right_field.grid(column=1, row=row_num, sticky=tk.W, columnspan=2)
+                content_field['values'] = constraints['initial']
+                content_field.state(['readonly'])
+                content_field.bind('<<ComboboxSelected>>', lambda *args: content_field.selection_clear())
+                content_field.grid(column=2, row=row_num, sticky=(tk.W + tk.E), columnspan=2)
 
             elif constraints['kind'] == gu.ProcessingParameterPane:
-                right_field = gu.ProcessingParameterPane(grid)
-                right_field.grid(column=1, row=row_num, sticky=(tk.W + tk.E), columnspan=2)
+                content_field = gu.ProcessingParameterPane(grid)
+                content_field.grid(column=2, row=row_num, sticky=(tk.W + tk.E), columnspan=2)
                 if not focus_given:
-                    right_field.params_field.focus_set()
+                    content_field.params_field.focus_set()
                     focus_given = True
 
             elif constraints['kind'] == gu.FileTaggerPane:
-                right_field = gu.FileTaggerPane(grid, suppress_label=True)
-                right_field.grid(column=1, row=row_num, sticky=(tk.W + tk.E), columnspan=2)
+                content_field = gu.FileTaggerPane(grid, suppress_label=True)
+                content_field.grid(column=2, row=row_num, sticky=(tk.W + tk.E), columnspan=2)
                 if not focus_given:
-                    right_field.params_field.focus_set()
+                    content_field.params_field.focus_set()
                     focus_given = True
 
             elif constraints['kind'] == DataGetter:
-                right_field = SwitchableDataGetter(parent=self, data_needed=constraints['initial'])
-                right_field.grid(column=1, row=row_num, sticky=(tk.W + tk.E), columnspan=2)
+                content_field = SwitchableDataGetter(parent=self, data_needed=constraints['initial'])
+                content_field.grid(column=2, row=row_num, sticky=(tk.W + tk.E), columnspan=2)
 
             elif constraints['kind'] == gu.EditableListPane:
                 addfunc = constraints['addfunc'] if ('addfunc' in constraints) else None
-                right_field = gu.EditableListPane(parent=grid, items=[str(i) for i in constraints['initial']],
+                content_field = gu.EditableListPane(parent=grid, items=[str(i) for i in constraints['initial']],
                                                   addfunc=addfunc)
-                right_field.grid(column=1, row=row_num, sticky=(tk.W + tk.S + tk.E + tk.N), columnspan=2)
+                content_field.grid(column=2, row=row_num, sticky=(tk.W + tk.S + tk.E + tk.N), columnspan=2)
 
             else:
                 raise RuntimeError(f"DataGetter was requested to get data of type {constraints['kind']} for field "
                                    f"{name}; no idea how to comply!")
 
-            if constraints['tooltip']:
-                constraints['tooltip'] = gu.Tooltip(right_field, constraints['tooltip'])
+            if constraints['tooltip']:  # convert tooltip text string to instantiated Tooltip object
+                tooltip = '\n'.join(textwrap.wrap(constraints['tooltip'], width=pref('tooltip-width'),
+                                                  replace_whitespace=False))
+                constraints['tooltip'] = gu.Tooltip(content_field, tooltip)
 
             if ('initial' in constraints) and (constraints['initial'] is not None):
                 if isinstance(constraints['initial'], str) and (isinstance(constraints['kind'], type)) and (constraints['kind'] != str):
@@ -481,7 +497,7 @@ class DataGetter(ttk.Frame, gu.AbstractUnifiedWidget):
                     except (ValueError,):
                         raise ValueError(f'DataGetter was requested to get data of type {constraints["kind"]} for '
                                          f'label {name} but passed incompatible initial value {constraints["initial"]}'
-                                         f' of type {constraints['initial'].__class__.__name__}!')
+                                         f' of type {constraints["initial"].__class__.__name__}!')
 
                 if do_validate_defaults:
                     if (constraints['validator']) and (not constraints['validator'](constraints['initial'])):
@@ -489,17 +505,19 @@ class DataGetter(ttk.Frame, gu.AbstractUnifiedWidget):
                                          f"{name}, but that value doesn't validate!")
 
                 if constraints['kind'] == bool:
-                    right_field._setval(bool(constraints['initial']))
+                    content_field._setval(bool(constraints['initial']))
                 elif constraints['kind'] == list:
-                    right_field.current(0)
+                    content_field.current(0)
                 elif constraints['kind'] not in (gu.EditableListPane, 'text'):
-                    right_field.insert(0, str(constraints['initial']))
+                    content_field.insert(0, str(constraints['initial']))
 
-            constraints['widget'] = right_field         # keep a reference to the created widget
+            constraints['widget'] = content_field         # keep a reference to the created widget
             self.data_needed[name] = constraints        # we've been working with a modified copy. Copy it back.
             grid.rowconfigure(row_num, weight=1)
 
+        # middle columns can stretch; column 0 is a small amount of checkbox-spacing, and col 3 is a button.
         grid.columnconfigure(1, weight=1)
+        grid.columnconfigure(2, weight=1)
 
     def validate_data(self) -> bool:
         """Validates that the data in the dialog constitutes an acceptable response. If it

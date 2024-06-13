@@ -1690,8 +1690,7 @@ class MetadataStore(collections.abc.MutableMapping):
                     new_name: Path,
                     suppress_write: bool = False) -> None:
         """Rename WHICH_FILE to NEW_NAME in the filesystem, while associating the data
-        currently indexed in SELF with NEW_NAME instead of the current name of
-        WHICH_FILE.
+        currently indexed with WHICH_FILE in SELF under the NEW_NAME instead.
 
         Will happily overwrite an existing file at NEW_NAME with no warning.
 
