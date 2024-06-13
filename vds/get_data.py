@@ -479,13 +479,14 @@ class DataGetter(ttk.Frame, gu.AbstractUnifiedWidget):
                     try:
                         _ = constraints['kind'](constraints['initial'])
                     except (ValueError,):
-                        raise RuntimeError(f'DataGetter was requested to get data of type {constraints["kind"]} for '
-                                           f'label {name} but passed incompatible initial value {constraints["initial"]}!')
+                        raise ValueError(f'DataGetter was requested to get data of type {constraints["kind"]} for '
+                                         f'label {name} but passed incompatible initial value {constraints["initial"]}'
+                                         f' of type {constraints['initial'].__class__.__name__}!')
 
                 if do_validate_defaults:
                     if (constraints['validator']) and (not constraints['validator'](constraints['initial'])):
-                        raise RuntimeError(f"DataGetter was passed default value {constraints['initial']} for label "
-                                           f"{name}, but that value doesn't validate!")
+                        raise ValueError(f"DataGetter was passed default value {constraints['initial']} for label "
+                                         f"{name}, but that value doesn't validate!")
 
                 if constraints['kind'] == bool:
                     right_field._setval(bool(constraints['initial']))

@@ -27,7 +27,7 @@ import threading
 import time
 import uuid
 
-from typing import Any, Callable, Dict, Generator, Iterable, Iterator, List, Optional, Tuple, Set, Union
+from typing import Any, Callable, Dict, Generator, Iterable, Iterator, List, Literal, Optional, Tuple, Set, Union
 
 from pathlib import Path
 
@@ -2781,8 +2781,22 @@ def schedule_hi_bitrate_downsizing(which_store: MetadataStore,
     which_store.write_data()
 
 
+def cli_cancel_chooser(which_file: Path) -> Literal['this', 'all']:
+    """Asks the user to choose whether they want to cancel just this single file, or
+    all files.
+    """
+    opt = utils.menu_choice({'O': 'Only skip this file', 'C': 'Cancel the entire operation'},
+                            prompt=f"You canceled removing streams from {which_file.name}. Do you want to stop "
+                                   f"the whole stream-removing operation on all files, or just skip this particular "
+                                   f"file?")
+    if opt.strip().casefold() == 'o':
+        return 'this'
+    else:
+        return 'all'
+
+
 def cli_stream_chooser(header_phrase: str,
-                       streams: List[str]) -> Iterable[str]:
+                       streams: List[str]) -> List[int]:
     """Given STREAMS, a list of textual descriptions of audio/video/subtitle/other
     streams, produced by FFMPEG, prompt the user to decide which streams to keep.
     The STREAMS list should be list of every stream in the video file.
@@ -2790,29 +2804,38 @@ def cli_stream_chooser(header_phrase: str,
     Returns a list of strings that represents the zero-indexed numeric stream IDs
     for the streams to be kept during reprocessing. For instance, if the user
     selects the first, fourth, and ninth streams, returns ['0', '3', '8'].
+
+    If the user cancels the choice, returns an empty list.
     """
-    done = False
+    done, keepers = False, list()
     print(f"\n{header_phrase}")
     for s in streams:
         print(s)
-    if default_cmp_func(input("Keep just first two? ")).startswith('y'):
-        keepers = "0, 1"
-    else:
-        while not done:
-            keepers = input("Enter comma-separated list of zero-indexed streams to keep: ")
-            try:
-                stripped_keepers = [k.strip() for k in keepers.split(',')]
-                int_keepers = [int(k) for k in stripped_keepers]
-                if all([(0 < k < len(streams)) for k in int_keepers]):
+    try:
+        if default_cmp_func(input("Keep just first two? ")).startswith('y'):
+            keepers = [0, 1]
+        else:
+            while not done:
+                keepers = input("Enter comma-separated list of zero-indexed streams to keep (blank to cancel): ")
+                if not keepers.strip():
+                    print("  cancelling ...\n\n")
                     done = True
-            except Exception:
-                print(f"""Sorry, {keepers} is not a comma-separated list I can understand!\nEach stream ID must be between 0 and 1 less than the total number of streams.\nStream IDs must be integers.""")
-                continue
-    return keepers
+                try:
+                    stripped_keepers = [k.strip() for k in keepers.split(',')]
+                    int_keepers = [int(k) for k in stripped_keepers]
+                    if all([(0 <= k < len(streams)) for k in int_keepers]):
+                        done = True
+                        keepers = int_keepers
+                except Exception:
+                    print(f"""Sorry, {keepers} is not a comma-separated list I can understand!\nEach stream ID must be between 0 and 1 less than the total number of streams.\nStream IDs must be integers.""")
+                    continue
+    finally:
+        return keepers
 
 
 def schedule_spurious_stream_elimination(which_store: MetadataStore,
-                                         stream_chooser: Callable[[str, List[str]], Iterable[str]] = cli_stream_chooser
+                                         stream_chooser: Callable[[str, List[str]], Iterable[int]] = cli_stream_chooser,
+                                         cancel_chooser: Callable[[Path], Literal['this', 'all']] = cli_cancel_chooser,
                                          ) -> None:
     """Most of the time, what we want is for a video file to have a single audio stream
     and a single video stream. This goes through metadata for all known video files
@@ -2820,8 +2843,6 @@ def schedule_spurious_stream_elimination(which_store: MetadataStore,
 
     STREAM_CHOOSER is a Callable that has the same call and return signature as
     cli_stream_chooser(), above.
-
-    #FIXME: we need to write a GUI version based on get_data_from_user().
     """
     def find_polyploid_videos(p: Path, rec: dict) -> bool:
         try:
@@ -2837,15 +2858,37 @@ def schedule_spurious_stream_elimination(which_store: MetadataStore,
             return False  # Don't schedule for recompression if we can't interpret the data
         return False  # If none of the criteria above are met, the video file is not polyploid.
 
-    polyploid_videos = which_store.select_videos_from_movie_metadata(find_polyploid_videos, exclude_recompressed_files=False)
-    polyploid_videos = [v for v in polyploid_videos if '-map' not in which_store[v]['next_processing']]     # FIXME! Don't just check for -map, abstract the detection!
-    for i, f in enumerate(sorted(polyploid_videos)):
-        which_store._ensure_next_processing(f)
-        keepers = stream_chooser(f"Spurious streams: {f} ({i} of {len(polyploid_videos)})",
-                                 which_store[f]['movie_metadata']['all_streams'])
-        for stream in keepers:
-            which_store[f]['next_processing'].extend(['-map', '0:' + stream])  # Not .set_argument_parameter(), which would only allow one mapping
-        if ((i % 50) == 0) or (len(polyploid_videos) == i + 1):
+    polyploid_videos = which_store.select_videos_from_movie_metadata(find_polyploid_videos,
+                                                                     exclude_recompressed_files=False)
+    polyploid_videos = [v for v in polyploid_videos if '-map' not in which_store[v]['next_processing']]
+    changed = False
+
+    try:
+        for i, f in enumerate(sorted(polyploid_videos)):
+            which_store._ensure_next_processing(f)
+            keepers = stream_chooser(f"Spurious streams: {f.name} ({i} of {len(polyploid_videos)})",
+                                     which_store[f]['movie_metadata']['all_streams'])
+
+            if not keepers:     # blank response means user canceled.
+                if cancel_chooser(f) == 'this':
+                    continue
+                else:
+                    return
+
+            if len(set(keepers)) == len(set(which_store[f]['movie_metadata']['all_streams'])):
+                continue    # Keeping all streams? Nothing to do.
+
+            for stream in keepers:
+                # Don't use .set_argument_parameter(), which would only allow one mapping
+                which_store[f]['next_processing'].extend(['-map', f'0:{stream}'])
+                changed = True
+
+            if (i % 20) == 0:
+                which_store.write_data()
+                changed = False
+
+    finally:
+        if changed:
             which_store.write_data()
 
 

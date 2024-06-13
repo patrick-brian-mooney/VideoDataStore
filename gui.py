@@ -35,7 +35,9 @@ import tkinter as tk
 from tkinter import ttk
 import tkinter.filedialog as filedialog
 import tkinter.simpledialog as simpledialog
-from tkinter.dialog import Dialog
+import tkinter.messagebox as tk_msgbox
+import tkinter.dialog as tk_dialog
+
 
 import vds.ffmpeg_utils as fu
 import vds.get_data as gd
@@ -1127,9 +1129,9 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
             filename = self.displayed_database.file_location.name or "{untitled file}"
         except (AttributeError,):
             filename = "{untitled file}"
-        ans = Dialog(self, title="Discard changes?", bitmap='questhead', default=0,
-                     text="Save changes to {} before closing?".format(filename),
-                     strings=('Save', 'Discard', 'Cancel'))
+        ans = tk_dialog.Dialog(self, title="Discard changes?", bitmap='questhead', default=0,
+                               text="Save changes to {} before closing?".format(filename),
+                               strings=('Save', 'Discard', 'Cancel'))
         if ans.num == 0:
             self.do_save()
             return True
@@ -1477,12 +1479,46 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
 
     @gu.only_if_DB_loaded
     @gu.trap_and_report_errors
-    @gu.textbox_redirector()
     def do_schedule_spurious_stream_elimination(self) -> None:
         """Find videos with more streams than expected and check with the user to see which
         streams to keep when the next processing run happens.
         """
-        mh.schedule_spurious_stream_elimination(self.displayed_database)
+
+        def gui_cancel_chooser(which_file: Path) -> Literal['this', 'all']:
+            """Asks the user to choose whether they want to cancel just this single file, or
+            all files.
+            """
+            if "yes" == tk_msgbox.askquestion(message="Cancel the entire rest of the operation? ('No' just "
+                                                      "skips this single file.)"):
+                return 'all'
+            else:
+                return 'this'
+
+        def gui_stream_chooser(header_phrase: str,
+                               streams: List[str]) -> Iterable[int]:
+            """Given STREAMS, a list of textual descriptions of audio/video/subtitle/other
+            streams, produced by FFMPEG, prompt the user to decide which streams to keep.
+            The STREAMS list should be list of every stream in the video file.
+
+            Returns a list of strings that represents the zero-indexed numeric stream IDs
+            for the streams to be kept during reprocessing. For instance, if the user
+            selects the first, fourth, and ninth streams, returns ['0', '3', '8'].
+            """
+            data_needed = dict()
+            for i, s in enumerate(sorted(streams)):
+                data_needed[s] = {
+                    'kind': bool,
+                    'tooltip': 'If the box is checked, keep this stream; if unchecked, remove  it.',
+                    'initial': True,
+                }
+            data = gd.get_data_from_user(data_needed, window_title=header_phrase)
+            if not data:
+                return list()
+
+            return sorted({i for i, v in enumerate(data) if v})
+
+        mh.schedule_spurious_stream_elimination(self.displayed_database, stream_chooser=gui_stream_chooser,
+                                                cancel_chooser=gui_cancel_chooser)
 
     @gu.trap_and_report_errors
     @gu.textbox_redirector(window_title='Codec information')
@@ -1675,9 +1711,9 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
                     if new_loc:
                         new_loc = Path(new_loc)
                     else:
-                        if Dialog(self, title="Skip or cancel?", bitmap='questhead', default=0,
-                                  text="Skip just this file, or cancel the whole process",
-                                  strings=('Skip this file', 'Cancel the process')) == 0:
+                        if tk_dialog.Dialog(self, title="Skip or cancel?", bitmap='questhead', default=0,
+                                            text="Skip just this file, or cancel the whole process",
+                                            strings=('Skip this file', 'Cancel the process')) == 0:
                             skip = True     # ensure we skip this file when loop ends
                             continue
                         else:
@@ -2287,7 +2323,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
                                     command=self.do_schedule_large_downsizing)
         processing_menu.add_command(label="Schedule high-bitrate downsizing ...",
                                     command=self.do_schedule_hi_bitrate_downsizing)
-        processing_menu.add_command(label="Schedule extra stream elimination ... [#FIXME]",
+        processing_menu.add_command(label="Schedule extra stream elimination ...",
                                     command=self.do_schedule_spurious_stream_elimination)
         processing_menu.add_separator()
 

@@ -1296,12 +1296,17 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         except ValueError as errrr:
             gu.error_message_box("Cannot move on to next file: Unbalanced quotation marks!", errrr)
             return
+
         if self.files_to_skip and not self.files_to_tag:
             for f in self.files_to_skip:
                 if 'incremental_temp_skip' in self.database_to_modify[f]:
                     del self.database_to_modify[f]['incremental_temp_skip']
             self.files_to_tag.extend(self.files_to_skip)
             self.files_to_skip = list()
+            self._root().status_bar.set_text(f"Moved {len(self.files_to_tag)} files back to the to-tag list.",
+                                             immediate=True)
+            self._root().status_bar.queue_default_text()
+
         if self.files_to_tag:
             while (len(self.files_to_tag) > 0) and (not self.files_to_tag[0].exists()):
                 self.files_to_tag.pop(0)    # Underlying db may have changed; make sure the file we're switching to still exists. Keep trying until it does or until we run out of files to try.

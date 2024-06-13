@@ -21,10 +21,11 @@ import tkinter as tk
 import re
 import shutil
 import subprocess
+import textwrap
 import unicodedata
 
 from pathlib import Path
-from typing import Any, Generator, Hashable, Iterable, Iterator, List, Optional, Tuple, Union
+from typing import Any, Generator, Hashable, Iterable, Iterator, List, Mapping, Optional, Tuple, Union
 
 
 # The metadata store itself, and other filesystem data that's necessary
@@ -637,6 +638,82 @@ def pref(key: Hashable) -> Any:
 
 
 prefs_path = Path(os.getcwd())
+
+
+def terminal_width(default=80):
+    """Do the best job possible of figuring out the width of the current terminal.
+    Fall back on a default width if it cannot be determined.
+    """
+    try:
+        width = shutil.get_terminal_size()[0]
+    except Exception:
+        width = default
+    if width == -1:
+        width = default
+    return width
+
+
+def menu_choice(choice_menu: Mapping,
+                prompt: str) -> str:
+    """Takes a menu description, passed in as CHOICE_MENU (see below for format),
+     and asks the user to make a choice between the options. It then passes back
+     the user's choice to the caller.
+
+    CHOICE_MENU is a dict-like preserving order (including regular dicts in Python
+    3.7+) mapping a list of options to be typed (short strings, each of which is
+    ideally a single letter) to a full description of what that option means (a
+    longer string). For example:
+
+        {
+            'a': 'always capitalize',
+            'y': 'yes',
+            'n': 'never'
+        }
+
+    As a special case, if both parts of an entry in the OrderedDict are two hyphens,
+    that entry is not a valid menu choice; it is printed as-is, as a visual
+    separator, but is not a selectable option.
+
+    PROMPT is a direct request for input, printed after all the menu options have
+    been displayed.
+
+    Returns a string, the response the user typed that was validated as an allowed
+    choice.
+    """
+    max_menu_item_width = max(len(x) for x in choice_menu)
+    menu_column_width = max_menu_item_width + len("  [ ") + len(" ]")
+    spacing_column_width = 3
+    options_column_width = terminal_width() - (menu_column_width + spacing_column_width + 1)
+
+    # OK, let's print this menu.
+    print()
+    for option, text in choice_menu.items():
+        if (option == '--') and (text == '--'):
+            current_line = '  --  ' + ' ' * (max_menu_item_width - len('--')) + ' ' * spacing_column_width + '-----'
+        else:
+            current_line = '[ %s ]%s%s' % (option, ' ' * (max_menu_item_width - len(option)),
+                                           ' ' * spacing_column_width)
+            text_lines = textwrap.wrap(text, width=options_column_width, replace_whitespace=False,
+                                       expand_tabs=False, drop_whitespace=False)
+            if len(text_lines) == 1:
+                current_line = current_line + text_lines[0]
+            else:
+                current_line = current_line + text_lines.pop(0)     # Finish the line with the first line of the description
+                left_padding = '\n' + (' ' * (menu_column_width + spacing_column_width))
+                current_line = current_line + left_padding + left_padding.join(text_lines)     # Add in the rest of the lines
+        print(current_line)
+    print()
+
+    # Now, get the user's choice
+    choice = 'not a legal option'
+    legal_options = [ k.casefold() for k, v in choice_menu.items() if ((k != '--') or (v != '--')) ]
+    tried_yet = False
+    while choice.casefold() not in legal_options:
+        if tried_yet:           # If the user has got it wrong at least once...
+            prompt = prompt.strip() + " [ %s ] " % ('/'.join(legal_options))
+        choice = input(prompt.strip() + " ").strip()
+        tried_yet = True
+    return choice
 
 
 def produce_playlist(which_files: List[Path],

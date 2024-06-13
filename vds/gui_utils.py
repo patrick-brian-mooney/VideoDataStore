@@ -26,10 +26,10 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, List, Optional, Tuple, Type, Union
 
 import tkinter as tk
-from tkinter import ttk
-from tkinter import filedialog as filedialog
-from tkinter import messagebox as tk_msgbox
-from tkinter.scrolledtext import ScrolledText
+import tkinter.ttk as ttk
+import tkinter.filedialog as filedialog
+import tkinter.messagebox as tk_msgbox
+import tkinter.scrolledtext
 
 
 import vds.ffmpeg_utils as fu
@@ -286,7 +286,8 @@ def confirm_each_file_renaming_proc(dir_to_move_files_to: Path,
                                             title=f"Move {current_file.name} to ...")
     if not new_file:
         parent_window.set_window_status_to_canceled(True, True)
-        if "yes" == tk_msgbox.askquestion(message="Cancel the entire rest of the file-moving operation? ('No' just skips this single file.)"):
+        if "yes" == tk_msgbox.askquestion(message="Cancel the entire rest of the file-moving operation? ('No' just "
+                                                  "skips this single file.)"):
             raise mh.StopHandlingAllFiles
         else:
             raise mh.StopHandlingThisFile
@@ -1227,7 +1228,7 @@ class TextBoxStreamRedirector(object):
         parent = tk.Toplevel()
         if self.window_title:
             parent.title(self.window_title)
-        self.text = ScrolledText(parent)
+        self.text = tk.scrolledtext.ScrolledText(parent)
         self.text.config(font=pref('output-font'))
         self.text.pack(expand=True, fill=tk.BOTH)
 
