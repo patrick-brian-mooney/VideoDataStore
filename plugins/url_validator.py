@@ -181,7 +181,7 @@ class URLResultsWindow(tk.Toplevel):
             if self.master.master.master.exact_rename:
                 self.master.do_exact_rename_tag()
             else:
-                self.master.do_rename_tag()
+                self.master.do_rename_tags_from_stem()
 
         def make_popups(self) -> None:
             """Make the popup menu that's held in reserve for right-clicks.

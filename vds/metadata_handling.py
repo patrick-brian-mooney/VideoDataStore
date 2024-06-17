@@ -169,7 +169,7 @@ def _handle_processing_error(which_db: 'MetadataStore',
 
     if re.search(ERR_BAD_WIDTH_OR_HEIGHT, low_output):
         print("   ... validating crop rectangle ...")
-        params = which_db.validate_crop_dimensions(which_file)       # FIXME! If we managed to change the crop, print something!
+        params = which_db.validate_crop_dimensions(which_file)  # FIXME! successfully changed crop? print something!
         handled = True
 
     if handled:
