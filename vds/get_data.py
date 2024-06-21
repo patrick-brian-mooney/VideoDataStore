@@ -1033,14 +1033,17 @@ def generic_add_ffmpeg_parameters(which_database: mh.MetadataStore,
         which_database[which_file]['next_processing'] = shlex.split(data['parameters'])
 
 
-def rename_tag(database: mh.MetadataStore,
-               main_window: 'MainWindow',
+def rename_tag(database: mh.MetadataStore, main_window: 'MainWindow',
+               suppress_main_window_update=False,
                tags_window: Optional['TagsInDatabaseWindow'] = None,
+               suppress_tags_window_update=False,
                tag_to_rename: str = '',
-               new_tag_after_renaming: str = '') -> None:
+               new_tag_after_renaming: str = '') -> bool:
     """Prompt the user for an existing tag and a tag to replace it. The existing tag
     will be replaced with the new tag in all tags for every file throughout the
     database.
+
+    Returns True if any file was successfully renamed, or False if none was.
     """
     data = get_data_from_user(data_needed={
         'tag to rename':
@@ -1057,39 +1060,52 @@ def rename_tag(database: mh.MetadataStore,
                           'The replacement for any tag(s) fthat match the tag to rename specified above.'},
         '': {'kind': 'text', 'validator': None, 'initial': "Replacement tags are always applied case-sensitively."},
     }, window_title="Tag to rename ...")
-    if data:
-        if data['tag to rename'].strip() == data['rename to'].strip():
-            gu.error_message_box("Cannot rename tag to same original name! Canceling.")
-            return
-        changed = 0
-        cmp_func = utils.case_insensitive_tag_comparator if (data['case-insensitive match']) else utils.case_sensitive_tag_comparator
-        to_rename, rename_to = data['tag to rename'], data['rename to']
 
-        for f in database.get_files_with_tag(to_rename):
-            cmp_tags = [cmp_func(s) for s in database.get_tags(f)]
-            if cmp_func(to_rename) in cmp_tags:
-                where = cmp_tags.index(cmp_func(to_rename))                     # preserve relative location of tag
-                database[f]['tags'][where] = rename_to
-                # passing this through the OrderedDict constructor eliminates duplicates while preserving order.
-                database.set_tags(f, collections.OrderedDict.fromkeys(database[f]['tags']).keys(), suppress_write=True)
-                main_window.video_list.scroller.rebuild_single_list_item(which_file=f, which_database=database)
-                changed += 1
-                gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_tags_change', which_file=Path(f))
-        if changed:
-            main_window.set_window_status(f"Changed tag {to_rename} to {rename_to} in {changed} files", True)
-            if tags_window:
-                tags_window.rebuild_tags_list()
-            database.write_data()
-            main_window.status_bar.queue_default_text()
-        else:
-            main_window.set_window_status(f"Tag '{to_rename}' not found in any file!", True, True)
-    else:
+    if not data:
         main_window.set_window_status_to_canceled(True, True)
+        return False
+
+    if data['tag to rename'] == data['rename to']:
+        main_window.set_window_status("Cannot rename tag to same original name! Canceling.", True, True)
+        return False
+
+    changed = 0
+    cmp_func = utils.case_insensitive_tag_comparator if (data['case-insensitive match']) else utils.case_sensitive_tag_comparator
+    to_rename, rename_to = data['tag to rename'], data['rename to']
+
+    which_files = database.get_files_with_tag(to_rename)
+    for f in which_files:
+        cmp_tags = [cmp_func(s) for s in database.get_tags(f)]
+        if cmp_func(to_rename) in cmp_tags:
+            where = cmp_tags.index(cmp_func(to_rename))                     # preserve relative location of tag
+            database[f]['tags'][where] = rename_to
+            # passing this through the OrderedDict constructor eliminates duplicates while preserving order.
+            database.set_tags(f, collections.OrderedDict.fromkeys(database[f]['tags']).keys(), suppress_write=True)
+            main_window.video_list.scroller.rebuild_single_list_item(which_file=f, which_database=database)
+            changed += 1
+            windows_to_ignore = list()
+            if suppress_main_window_update:
+                windows_to_ignore.append(main_window)
+            if tags_window:             # We'll explicitly update later if not suppress_tags_window_update.
+                windows_to_ignore.append(tags_window)               # Either way, don't trigger it here.
+            gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_tags_change', which_file=Path(f),
+                                                  exception_windows=windows_to_ignore)
+    if changed:
+        main_window.set_window_status(f"Changed tag {to_rename} to {rename_to} in {changed} files", True)
+        if tags_window and not suppress_tags_window_update:
+            tags_window.rebuild_tags_list()
+        database.write_data()
+        main_window.status_bar.queue_default_text()
+    else:
+        main_window.set_window_status(f"Tag '{to_rename}' not found in any file!", True, True)
+
+    return changed != 0
 
 
 def delete_tag(database: mh.MetadataStore,
                main_window: 'MainWindow',
                tags_window: Optional['TagsInDatabaseWindow'] = None,
+               suppress_tags_window_update: bool = False,
                tag_to_delete: str = '') -> None:
     """Delete a specified tag from every file in the database that has it.
     """
@@ -1117,7 +1133,7 @@ def delete_tag(database: mh.MetadataStore,
                     main_window.video_list.scroller.rebuild_single_list_item(which_file=f, which_database=database)
             if changed:
                 main_window.set_window_status(f"Deleted tag {to_delete} from {changed} files", True, True)
-                if tags_window:
+                if tags_window and not suppress_tags_window_update:
                     tags_window.rebuild_tags_list()
                 database.write_data()
                 main_window.status_bar.queue_default_text()

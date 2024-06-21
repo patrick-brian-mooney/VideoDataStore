@@ -1231,9 +1231,9 @@ class MetadataStore(collections.abc.MutableMapping):
 
     def all_tags_with_counts(self, sorted_order: bool = False) -> Dict[str, int]:
         """Return a dictionary mapping each tag used in the database to the number of times
-        it was used. If SORTED is True, the returned dict has its keys in increasing
-        (case-insensitive) alphabetical order; otherwise the order of entries is
-        undefined.
+        it was used. If SORTED_ORDER is True, the returned dict has its keys in
+        increasing (case-insensitive) alphabetical order; otherwise the order of entries
+        is undefined.
 
         There is no one-by-one yielder for this function; there's no point, because it
         needs to see every tag for every file before it can report counts.
@@ -1282,6 +1282,10 @@ class MetadataStore(collections.abc.MutableMapping):
         SELF. This means (1) ensure that it is a Path; and (2) make sure that it is
         relative to the file location of the data store, then (3) convert it back to
         a string.
+
+        #FIXME! the type of KEY is often Path->str->Path, which is inefficient,
+        especially because it often returns the same str that is passed in. It would be
+        nice to optimize this operation,.
         """
         assert isinstance(key, (Path, str))
 
@@ -1832,11 +1836,8 @@ class MetadataStore(collections.abc.MutableMapping):
         """Returns a list of all tags associated with a given file.
         """
         assert isinstance(which_file, Path)
-        which_file = which_file.resolve()
-
         if 'tags' not in self[which_file]:
             self[which_file]['tags'] = list()
-
         return self[which_file]['tags']
 
     def delete_all_tags(self, which_file: Path,

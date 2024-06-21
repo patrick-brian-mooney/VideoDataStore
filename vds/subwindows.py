@@ -497,7 +497,7 @@ class BatchProcessingProgressWindow(tk.Toplevel):
 # Other special-purpose window-creation code.
 def get_video_trim_size(parent_window: Union[Type[tk.Tk], Type[tk.Toplevel], Type[ttk.Frame], None],
                         video_location: Union[Path, str]
-                        ) -> utils.Rect:
+                        ) -> Union[None, utils.Rect]:
     """Display a graphical window with a video thumbnail, allowing the user to click
     and crag to choose a cropping rectangle to apply, on the next processing run, to
     the video at VIDEO_LOCATION. PARENT_WINDOW is the parent window for the window
@@ -1638,11 +1638,10 @@ class TagsTreeView(gu.FlexibleTreeview):
     """
     def __init__(self, *pargs, **kwargs) -> None:
         gu.FlexibleTreeview.__init__(self, *pargs, **kwargs)
-        self['show'] = 'headings'
         columns = ('tag', 'count')
         self['columns'] = columns
         self['displaycolumns'] = columns
-        self.configure(columns=columns)
+        self.column('#0', width=(4 + self.column('#0', option='minwidth')))     # Limit col. zero to min. width
         self.column('tag', anchor='w', stretch=True)
         self.column('count', anchor='e', stretch=True)
         self.heading('tag', text='tag', command=lambda: self.sort_by_column('tag'))
@@ -1668,22 +1667,60 @@ class TagsTreeView(gu.FlexibleTreeview):
         """Rebuild the list, based on the tags in the currently displayed database.
         """
         self.empty_list()
+        last_prefix = None      # FIXME: eventually, we want to put totals for tags with prefixes in the prefix line.
+
         for t, count in self.master.master.displayed_database.all_tags_with_counts(sorted_order=True).items():
-            self.insert('', 'end', iid=t, text=t, values=(t, str(count)))
+            if ':' not in t:        # the most common case: not a tag prefix, ergo no children; add to top level.
+                if last_prefix is not None:
+                    pass        # FIXME! Adjust total tag count for prefix we JUST FINISHED!
+                self.insert('', 'end', iid=t, values=(t, str(count)))
+                last_prefix = None
+            else:
+                t = t.strip()
+                colon_loc = t.find(':')
+                prefix, postfix =  t[:colon_loc+1], t[colon_loc+1:]
+                if prefix not in self.get_children():    # prefix not yet in top-level list? create an entry for it!
+                    self.insert('', 'end', iid=prefix, values=(prefix, "―"))
+                self.insert(prefix, 'end', iid=t, values=(f"     {t}", str(count)))   # FIXME: config'ble spacing
+                last_prefix = prefix
 
     def do_rename_tag(self) -> None:
         """Rename the currently selected tag.
         """
-        for t in self.selection():
-            gd.rename_tag(database=self.master.master.displayed_database, main_window=self._root(),
-                          tags_window=self.master.master, tag_to_rename=t)
+        sel = self.selection()
+        usable_sel = [i for i in sel if not self.get_children(i)]
+        if not usable_sel:
+            self._root().status_bar.set_text('Cannot rename prefix-only tags! (You can rename "url:example.com", but '
+                                             'not "url:".) Nothing to do ...')
+            return
+
+        if len(usable_sel) < len(sel):
+            self._root().status_bar.set_text("Ignoring prefix-only pseudo-items!")
+
+        changed = [gd.rename_tag(database=self.master.master.displayed_database, main_window=self._root(),
+                                 tags_window=self.master.master, suppress_tags_window_update=True,
+                                 tag_to_rename=t) for t in usable_sel]
+        if any(changed):
+            self.master.master.rebuild_tags_list()
 
     def do_delete_tag(self) -> None:
         """Delete the currently selected tag from the database.
         """
-        for t in self.selection():
-            gd.delete_tag(database=self.master.master.master.displayed_database, tags_window=self.master.master,
-                          main_window=self._root(), tag_to_delete=t)
+        sel = self.selection()
+        usable_sel = [i for i in sel if not self.get_children(i)]
+        if not usable_sel:
+            self._root().status_bar.set_text('Cannot rename prefix-only tags! (You can delete "url:example.com", but '
+                                             'not "url:".) Nothing to do ...')
+            return
+
+        if len(usable_sel) < len(sel):
+            self._root().status_bar.set_text("Ignoring prefix-only pseudo-items!")
+
+        changed = [gd.delete_tag(database=self.master.master.master.displayed_database,
+                                 tags_window=self.master.master, suppress_tags_window_update=True,
+                                 main_window=self._root(), tag_to_delete=t) for t in usable_sel]
+        if any(changed):
+            self.master.master.rebuild_tags_list()
 
     def do_select_items_with_tag(self) -> None:
         """Find all items in the database that have a specified tag and select them in the
