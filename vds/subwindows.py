@@ -1129,7 +1129,7 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
     def schedule_raw_ffmpeg_params(self) -> None:
         """Wrapper for friendly interface to "add raw FFmpeg parameters" dialog, above.
         """
-        gd.generic_add_ffmpeg_parameters(self.database_to_modify, self.current_file)
+        gd.generic_change_ffmpeg_parameters(self.database_to_modify, self.current_file)
         self.database_to_modify.write_data()
 
     @gu.trap_and_report_errors

@@ -74,14 +74,14 @@ class MainTreeview(gu.FlexibleTreeview):
         (after confirming, if we are allowed to confirm).
         """
         gu.delete_video(which_database=self.master.master.master.displayed_database, suppress_write=suppress_write,
-                        parent_window=self.master.master.master, which_file=which_file)
+                        parent_window=self._root(), which_file=which_file)
 
     @gu.trap_and_report_errors
     def handle_delete(self, suppress_write: bool = False) -> None:
         """Handle the 'delete video' command by getting the ID of the currently
         selected video and passing that off to self.delete_video().
         """
-        for id in self.master.master.master.yield_current_selection():
+        for id in self._root().yield_current_selection():
             self.delete_video(id, suppress_write=True)
             self.master.delete_list_item(id)
         if not suppress_write:
@@ -333,7 +333,7 @@ class MainTreeview(gu.FlexibleTreeview):
         the next processing run.
         """
         for f in self._root().yield_current_selection():
-            gd.generic_add_ffmpeg_parameters(self._root().displayed_database, f)
+            gd.generic_change_ffmpeg_parameters(self._root().displayed_database, f)
         self._root().displayed_database.write_data()
 
     @gu.trap_and_report_errors
@@ -971,7 +971,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         tk.Tk.__init__(self, *pargs, **kwargs)
         self.minsize(150, 100)
         self.wm_geometry(pref('window-geometry'))
-        self.displayed_database = None  # Or a references to a MetadataStore.
+        self.displayed_database = None  # type: mh.MetadataStore
         self.dirty = False              # True if unsaved changes have been made.
         self.subwindows = {'incremental tag': None, 'tags in database': None, 'database info': None,
                            'files to process': None, 'preferences': None}
@@ -2028,13 +2028,18 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         def get_new_strip_phrase() -> Union[str, Literal[False]]:
             return simpledialog.askstring(title="Add phrase", prompt="Enter new phrase: ")
 
-        data = gd.get_data_from_user(data_needed={'Phrases': {
-            'kind': gu.EditableListPane, 'validator': None, 'addfunc': get_new_strip_phrase},
-            'initial': list(self.displayed_database.settings['strip phrases']),
-            'tooltip':
-                'Add phrases to repeatedly strip from the beginnings and endings of filenames with the "Add" '
-                'button; remove these phrases with the "Delete" button. Also repeatedly stripped will be any '
-                'characters configured to strip on the "file handling" pane of the Preferences window.'},
+        data = gd.get_data_from_user(data_needed={
+            'Phrases':
+                {
+                    'kind': gu.EditableListPane,
+                    'validator': None,
+                    'addfunc': get_new_strip_phrase,
+                    'initial': list(self.displayed_database.settings['strip phrases']),
+                    'tooltip':
+                        'Add phrases to repeatedly strip from the beginnings and endings of filenames with the "Add" '
+                        'button; remove these phrases with the "Delete" button. Also repeatedly stripped will be any '
+                        'characters configured to strip on the "file handling" pane of the Preferences window.'}
+                },
             window_title="Add/Remove Phrases to Strip")
         if data:
             self.displayed_database.settings['strip phrases'] = sorted(data['Phrases'])

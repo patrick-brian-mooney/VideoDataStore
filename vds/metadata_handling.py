@@ -102,7 +102,7 @@ def _handle_processing_error(which_db: 'MetadataStore',
     parameters for the next run so that the error does not occur again then.
 
     #FIXME! Much of this could be re-written more elegantly and robustly in terms
-    of the accessor functions in ffmpeg_utils. Matching via regex would be smart here, too.
+    of the accessor functions in ffmpeg_utils.
     """
     assert isinstance(which_file, Path)
     which_db._ensure_next_processing(which_file)
@@ -112,7 +112,7 @@ def _handle_processing_error(which_db: 'MetadataStore',
     low_output = ffmpeg_output.casefold()
     print('Attempting to adjust parameters to try to prevent errors for this file on next processing run ...')
 
-    if (ERR_Q_TOO_SMALL in low_output):
+    if ERR_Q_TOO_SMALL in low_output:
         # If ffmpeg can't detect the input format, the size of the muxing queue may be too small
         current_q_size = fu.get_argument_parameter(params, '-max_muxing_queue_size')
         if current_q_size:
@@ -136,7 +136,7 @@ def _handle_processing_error(which_db: 'MetadataStore',
         print('   ... specified -vcodec ' + pref('default_video_codec'))
         handled = True
 
-    if (ERR_BAD_HEIGHT in low_output):
+    if ERR_BAD_HEIGHT in low_output:
         print("   ... explicitly specifying allowable height and width!")
         chain = fu.get_video_filterchain(params)
         new_width, new_height = None, None
@@ -153,14 +153,14 @@ def _handle_processing_error(which_db: 'MetadataStore',
         which_db.schedule_video_resize(which_file, new_width=new_width, new_height=new_height)
         handled = True
 
-    if (ERR_CANNOT_FILTER_WHEN_COPYING in low_output):
+    if ERR_CANNOT_FILTER_WHEN_COPYING in low_output:
         if fu.is_only_copying_video(params):
             params = fu.set_argument_parameter(params, '-vcodec', pref('default_video_codec'))
         if fu.is_only_copying_audio(params):
             params = fu.set_argument_parameter(params, '-acodec', None)
             params.extend(['-acodec', pref('default_audio_codec'), '-q:a', '2'])
 
-    if (ERR_NO_OUTPUT_FORMAT_FOUND in low_output):
+    if ERR_NO_OUTPUT_FORMAT_FOUND in low_output:
         # If we haven't found another strategy for dealing with this problem yet, give up on processing this file.
         if not handled:
             print("   ... abandoning attempt to process file!")
@@ -169,7 +169,10 @@ def _handle_processing_error(which_db: 'MetadataStore',
 
     if re.search(ERR_BAD_WIDTH_OR_HEIGHT, low_output):
         print("   ... validating crop rectangle ...")
-        params = which_db.validate_crop_dimensions(which_file)  # FIXME! successfully changed crop? print something!
+        old_params = params[:]
+        params = which_db.validate_crop_dimensions(which_file)
+        if params != old_params:
+            print("      ... altered crop rectangle!")
         handled = True
 
     if handled:
@@ -675,7 +678,7 @@ def move_files_from_holding_dir(files_to_move: Iterable[Path],
                                 auto_rename: bool = False,
                                 parent_window: 'MainWindow' = None,
                                 max_files_moved: Optional[int] = None,
-                                sort_func: Callable = default_cmp_func,
+                                sort_func: Callable = lambda f: default_cmp_func(str(f)),
                                 ) -> List[Path]:
     """A high-level interface to the 'move files from holding directory and into the
     database' functionality.
@@ -719,7 +722,7 @@ def move_files_from_holding_dir(files_to_move: Iterable[Path],
     renaming_proc = renaming_proc or just_choose_clean_name_renaming_proc
 
     moved_files, num_moved_files = list(), 0
-    files_to_move = sorted(files_to_move, key=sort_func)
+    files_to_move.sort(key=sort_func)
 
     while files_to_move:
         try:

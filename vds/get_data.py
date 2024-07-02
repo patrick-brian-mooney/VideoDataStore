@@ -406,7 +406,7 @@ class DataGetter(ttk.Frame, gu.AbstractUnifiedWidget):
             if 'addfunc' in constraints:
                 assert constraints['kind'] == gu.EditableListPane, f"ERROR! An addfunc parameter was specified to the DataGetter constructor for the prompt '{name}', but this prompt is supposed to be of type {constraints['kind']}, not type EditableListPane!"
 
-            if constraints['kind'] != bool:     # no label for checkboxes: the checkbox text is its label
+            if constraints['kind'] != bool:     # no label for checkboxes: the checkbox text is its own label
                 label_field = ttk.Label(grid, text=(name.strip() + ": " if name.strip() else name.strip()))
                 label_field.grid(column=0, row=row_num, sticky=(tk.E + tk.N + tk.S), columnspan=2)
 
@@ -476,9 +476,11 @@ class DataGetter(ttk.Frame, gu.AbstractUnifiedWidget):
                 content_field.grid(column=2, row=row_num, sticky=(tk.W + tk.E), columnspan=2)
 
             elif constraints['kind'] == gu.EditableListPane:
+                assert 'initial' in constraints, ("ERROR! DataGetter was asked to get an EditableListPane's worth of "
+                                                  "items, but no initial values were provided!")
                 addfunc = constraints['addfunc'] if ('addfunc' in constraints) else None
                 content_field = gu.EditableListPane(parent=grid, items=[str(i) for i in constraints['initial']],
-                                                  addfunc=addfunc)
+                                                    addfunc=addfunc)
                 content_field.grid(column=2, row=row_num, sticky=(tk.W + tk.S + tk.E + tk.N), columnspan=2)
 
             else:
@@ -1010,12 +1012,10 @@ def schedule_end_cut(database: mh.MetadataStore,
     _schedule_cut(database, which_files, 'end', '-to', suppress_write)
 
 
-def generic_add_ffmpeg_parameters(which_database: mh.MetadataStore,
-                                  which_file: Path) -> None:
+def generic_change_ffmpeg_parameters(which_database: mh.MetadataStore,
+                                     which_file: Path) -> None:
     """Prompt the user to free-enter parameters to be passed to ffmpeg on the next
     processing run. Does no validation.
-
-    #FIXME! (maybe?) overwrites existing parameters!
     """
     already_sched_params = which_database[which_file]['next_processing'] if ('next_processing' in which_database[which_file]) else list()
     data = get_data_from_user(data_needed={

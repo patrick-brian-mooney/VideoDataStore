@@ -228,8 +228,8 @@ def clean_name(suggested_name: Path,
     until it finds a unique name, keeping the same filename suffix (extension) as
     SUGGESTED_NAME.
 
-    If AUTO_RENAME is False, then the returned name is not necessarily unique in its
-    directory.
+    If AUTO_RENAME is False, then no numeric suffixes are ever automatically
+    attached, and the returned name is not necessarily unique in its directory.
 
     If NEW_SUFFIX is not None, then the new filename returned has the specified new
     suffix instead of the old file's suffix, and the uniqueness calculation is
@@ -252,14 +252,14 @@ def clean_name(suggested_name: Path,
         suffix = new_suffix
 
     if fixes_to_strip:
-        changed = True  # Go through the strips-comparison loop at least once
+        changed = True  # Go through the strips-comparison loop at least once.
         while changed:
             changed = False
             for strip in fixes_to_strip:
-                if new_name.lower().startswith(strip.lower()):
+                if new_name.casefold().startswith(strip.casefold()):
                     new_name = new_name[len(strip):].strip().strip(pref('strippable_separators')).strip()
                     changed = True
-                if new_name.lower().endswith(strip.lower()):
+                if new_name.casefold().endswith(strip.casefold()):
                     new_name = new_name[:len(new_name) - len(strip)].strip().strip(pref('strippable_separators')).strip()
                     changed = True
 
@@ -267,8 +267,8 @@ def clean_name(suggested_name: Path,
         count = 0
         base_name = new_name
         while suggested_name.with_name(new_name + suffix).exists():  # Vulnerable to race conditions, but what else can we do?
-            new_name = f"{base_name} {count if count else ''}".strip()
             count += 1
+            new_name = f"{base_name} {'(' + str(count) + ')'}".strip()
 
     return suggested_name.with_name(new_name + suffix)
 
@@ -316,6 +316,9 @@ def unicode_of(what: Union[str, bytes]) -> str:
     This comes in handy when interacting with external programs, which may just barf
     up data without caring about encoding.
     """
+    if isinstance(what, str):
+        return what
+
     try:
         what = what.decode()
     except Exception as errrr:
@@ -774,7 +777,7 @@ def run_process(arguments: List[str], *args,
 
     #FIXME: ultimately we want to spawn this off to a separate process using the multiprocessing module.
 
-    #FIXME: assuming this only used for batch processing is no longer true! Docstring needs a rewrite!
+    #FIXME: assuming this only used for batch processing is no longer true! Docstring needs a major rewrite!
     """
     ret = subprocess.run(arguments, *args, stderr=stderr, stdout=stdout, **kwargs)
     # Next, convert ret.stdout from bytes to str, using our best guess as to encoding
@@ -875,12 +878,14 @@ class Rect(object):
 
     def constrain(self, bounds: 'Rect') -> None:
         """Check whether SELF falls entirely on or within the boundaries BOUNDS. If not,
-        alters SELF in-place so that all of it falls within BOUNDS.
+        crops SELF in-place so that all of it falls within BOUNDS.
 
         SELF should already (largely) be within BOUNDS, because all this function does
-        is limit SELF to the overlap of (pre-modification) SELF and BOUNDS.
+        is limit SELF to the overlap of (pre-modification) SELF and BOUNDS. If SELF and
+        BOUNDS are entirely discontinuous, SELF will have zero height and zero width
+        after this runs.
         """
-        if self.top < bounds.top:
+        if self.top < bounds.top:       # FIXME: also check self.top vs. self.bottom!
             self.top = bounds.top
         if self.left < bounds.left:
             self.left = bounds.left
@@ -888,6 +893,8 @@ class Rect(object):
             self.bottom = bounds.bottom
         if self.right > bounds.right:
             self.right = bounds.right
+        if self.left > self.right:
+            self.left = self.right
 
 
 def oxford_comma_list_of(what: Iterable[str],

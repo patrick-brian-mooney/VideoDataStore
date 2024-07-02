@@ -27,6 +27,34 @@ def default_processing_goals(**kwargs) -> Dict[str, Union[bool]]:
     return dict(collections.ChainMap(kwargs, {'allow_size_increase': False}))
 
 
+def get_ffmpeg_version() -> str:
+    """Returns the version string that FFmpeg reports.
+    """
+    try:
+        res = utils.run_process([pref('ffmpeg_loc'), "--help"], universal_newlines=True, print_output=False)
+        if res.returncode:
+            raise RuntimeError(f"Cannot get ffmpeg version!: got result code {res.returncode}. The system said {res.stdout}")
+
+        lines = [l.strip().casefold() for l in res.stdout.split('\n') if "ffmpeg version" in l.casefold()]
+        if not lines:
+            raise RuntimeError("Cannot determine FFmpeg version from FFmpeg executable!")
+        try:
+            copyrt_loc = lines[0].index("copyright")
+        except (ValueError,):
+            return lines[0]     # Best we can do.
+
+        ret = lines[0][:copyrt_loc].strip()
+        try:
+            version_end = ret.index('version') + len('version')
+        except (ValueError,):
+            return ret          # Best we can do.
+
+        return ret[version_end:].strip()
+
+    except (Exception,) as errrr:
+        raise errrr
+
+
 def get_argument_parameter(arguments: List[str],
                            which_argument: str) -> Union[str, None]:
     """Given ARGUMENTS, a list of command-line arguments, extract the parameter for
@@ -645,7 +673,7 @@ def video_duration_from_ffprobe(which_video: Union[Path, str]) -> Union[float, T
     cmd = [pref('ffprobe_loc'), "-v", "error", "-show_entries", "format=duration", "-of",
            "default=noprint_wrappers=1:nokey=1", str(which_video)]
     try:
-        res = subprocess.run(cmd, stderr=subprocess.STDOUT, stdout=subprocess.PIPE, universal_newlines=True)
+        res = utils.run_process(cmd, universal_newlines=True)
         if res.returncode:
             raise RuntimeError(f"Cannot get duration of file {which_video}: got result code {res.returncode}. The system said {res.stdout}")
         else:
@@ -725,11 +753,10 @@ def get_ffmpeg_presets() -> List[str]:
     We cache the results the first time this function is called because the results
     are highly unlikely to change on a particular run.
 
-    # FIXME! This is rather fragile, and the call to ffmpeg might keep it from
-    working on Windows.
+    # FIXME! This is rather fragile, as it parses FFmpeg output directly.
     """
-    data = utils.run_process(['ffmpeg', '-hide_banner', '-f', 'lavfi', '-i', 'nullsrc', '-c:v', 'libx264',
-                              '-preset', 'help', '-f', 'mp4', '-'], print_output=False)
+    data = utils.run_process([pref('ffmpeg_loc'), '-hide_banner', '-f', 'lavfi', '-i', 'nullsrc',
+                              '-c:v', 'libx264', '-preset', 'help', '-f', 'mp4', '-'], print_output=False)
     output = data.stdout.strip().casefold()
     lines = [l.strip() for l in output.split('\n') if l.strip()]
     relevant_lines = [l for l in lines if "possible presets:" in l]

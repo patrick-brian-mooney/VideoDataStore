@@ -192,7 +192,12 @@ def do_about_box() -> None:
     this_label.config(font=utils.prefs['label-font'])
     ttk.Label(content, text="{}".format(box.tk.call('tk', 'windowingsystem'))).grid(row=7, column=2, columnspan=3, sticky=tk.W)
 
-    next_row = 8
+    this_label = ttk.Label(content, text='FFmpeg version:')
+    this_label.grid(sticky=tk.E, columnspan=2, row=8, column=0)
+    this_label.config(font=utils.prefs['label-font'])
+    ttk.Label(content, text=fu.get_ffmpeg_version()).grid(row=8, column=2, columnspan=3, sticky=tk.W)
+
+    next_row = 20
     if any(utils.flatten_list(platform.java_ver())):
         ttk.Label(content, text='Java version:').grid(sticky=tk.E, columnspan=2, row=next_row, column=0)
         ttk.Label(content, text='{}'.format(platform.java_ver())).grid(row=next_row, columnspan=3, sticky=tk.W, column=2)
@@ -805,7 +810,7 @@ class EditableListPane(ttk.Frame, AbstractUnifiedWidget):
 
         self.sbar = ttk.Scrollbar(self, orient=tk.VERTICAL, command=self.listbox.yview)
         self.listbox.configure(yscrollcommand=self.sbar.set)
-        self.sbar.grid(row=0, column=1, rowspan=5, sticky=(tk.N + tk.W + tk.S + tk.E))
+        self.sbar.grid(row=0, column=1, rowspan=num_rows, sticky=(tk.N + tk.W + tk.S + tk.E))
 
         # Which rows the buttons go in depends on whether there is an ADDFUNC associated with the pane.
         self.upbut = ttk.Button(self, text="Move Up", command=self.do_move_up)
@@ -895,6 +900,9 @@ class EditableListPane(ttk.Frame, AbstractUnifiedWidget):
             return
 
         newval = self.addfunc()
+        if not newval:
+            return
+
         assert isinstance(newval, str)
 
         cur = self.listbox.curselection()
@@ -919,7 +927,8 @@ class EditableListPane(ttk.Frame, AbstractUnifiedWidget):
 class FlexibleTreeview(ttk.Treeview):
     """A Treeview with a set of methods to help implement flexible column behavior.
     """
-    def __init__(self, master=None, *pargs, **kwargs):
+    def __init__(self, master: Union[Type[tk.BaseWidget], Type[tk.Tk]] = None,
+                 *pargs, **kwargs):
         ttk.Treeview.__init__(self, master=master, selectmode='extended', *pargs, **kwargs)
         self.default_sort = None
         self.filtered = list()
@@ -1303,7 +1312,6 @@ class StatusBarStreamRedirector(object):
 
     Only writes one line at a time (if a multi-line string is passed in, it calls
     itself recursively to print one line after another).
-    #FIXME: Maybe just the last line? After all, that's what the user will see.
 
     It strips whitespace from the end of each line it prints.
     """
@@ -1495,7 +1503,7 @@ def get_video_thumbnail(which_video: Union[str, Path],
         arguments += ['-vf', "thumbnail"]
     arguments += ['-frames:v', '1', str(rendered_image_path)]
     try:
-        completed = subprocess.run(arguments, stderr=subprocess.STDOUT, stdout=subprocess.PIPE, universal_newlines=True)
+        completed = utils.run_process(arguments, universal_newlines=True)
         if completed.returncode:
             raise RuntimeError(f"Got non-zero return code {completed.returncode} from ffmpeg! It said: {completed.stdout}.")
         if not rendered_image_path.exists():
