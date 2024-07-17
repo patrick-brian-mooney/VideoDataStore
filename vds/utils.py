@@ -406,8 +406,10 @@ def relative_to(from_where: Path,
     In fact, os.path.relpath() assumes both components are directories, which is
     kind of weird, so we test and correct both FROM_WHERE and TO_WHERE.
     """
-    assert isinstance(from_where, Path)
-    assert isinstance(to_where, Path)
+    assert isinstance(from_where, Path), (f"relative_to() was passed {from_where} as a FROM_WHERE argument, and that is "
+                                          f"of type {type(from_where)}, not a Path!")
+    assert isinstance(to_where, Path), (f"relative_to() was passed {to_where} as a TO_WHERE argument, and that is of "
+                                        f"of type {type(to_where)}, not a Path!")
 
     if from_where.is_file():
         from_where = from_where.parent

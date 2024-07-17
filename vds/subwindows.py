@@ -839,7 +839,7 @@ class FileInfoWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         self.tags_pane = gu.FileTaggerPane(content, suppress_label=True)
         self.tags_pane.grid(row=30, column=1, columnspan=3, sticky=(tk.E + tk.W))
 
-        self.which_database._ensure_next_processing(self.which_file)
+        self.which_database.ensure_next_processing(self.which_file)
         ttk.Label(content, text="Parameters:").grid(row=40, column=0, sticky=(tk.E + tk.N))
         self.params_pane = gu.ProcessingParameterPane(content, suppress_label=True)
         self.params_pane.grid(row=40, column=1, columnspan=3, sticky=(tk.E + tk.W))
@@ -1683,6 +1683,16 @@ class TagsTreeView(gu.FlexibleTreeview):
                     self.insert('', 'end', iid=prefix, values=(prefix, "―"))
                 self.insert(prefix, 'end', iid=t, values=(f"     {t}", str(count)))   # FIXME: config'ble spacing
                 last_prefix = prefix
+
+    def get_children(self, item=None):
+        """Our direct superclass has a gatekeeper method that overrides its own
+        superclass's method to check that ITEM is None before delegating to its own
+        superclass. For the FlexibleTreeview direct superclass, this makes sense; but we
+        want to be able to pass an ITEM parameter here, because, unlike
+        FlexibleTreeView, we have elements that have child elements. So we skip the
+        gatekeeper superclass function and delegate straight to Treeview's method
+        """
+        return ttk.Treeview.get_children(self, item)
 
     def do_rename_tag(self) -> None:
         """Rename the currently selected tag.

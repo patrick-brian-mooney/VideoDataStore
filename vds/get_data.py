@@ -951,7 +951,7 @@ def _schedule_cut(database: mh.MetadataStore,
     just_saved = True           # If we process no files, spare ourselves a pointless dB write on the way out.
     for i, f in enumerate(which_files):
         just_saved = False
-        database._ensure_next_processing(f)
+        database.ensure_next_processing(f)
         old_params = database[f]['next_processing']
         already_reencoding, selected_vcodec = not fu.is_only_copying_video(old_params), fu.specified_video_codec(old_params)
         dn = {'seconds to trim': {'kind': str, 'initial': 0,

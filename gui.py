@@ -596,7 +596,7 @@ class VideoFilter(ttk.Frame):
 
         Consumes an EVENT, if one is passed, but does nothing with it. If
         IGNORE_KEYSTROKE_TIME is False (the default), does nothing unless it's been
-        "long enough" (as configured in the global preferences)  since the last
+        "long enough" (as configured in the global preferences) since the last
         keystroke.
         """
         # First: if it last keystroke wasn't long ago enough, don't filter: there are other filtration events scheduled.
@@ -1961,15 +1961,21 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         """View the list of "directories to ignore" for this database.
         """
         data = gd.get_data_from_user(data_needed={'Directories': {
-            'kind': gu.EditableListPane, 'validator': None, 'addfunc': filedialog.askdirectory},
+            'kind': gu.EditableListPane,
+            'validator': None,
+            'addfunc': filedialog.askdirectory,
             'initial': list(self.displayed_database.settings['skipped_dirs']),
             'tooltip':
                 'List of directories whose contents will be ignored by the current database when scanning for new'
-                'files.',},
+                'files.',}},
             window_title="Add/Remove Ignore Directories")
         if data:
-            self.displayed_database.settings['skipped_dirs'] = data['Directories']
+            new_dirs = [utils.relative_to(self.displayed_database.file_location, Path(p)) for p in data['Directories']]
+            self.displayed_database.settings['skipped_dirs'] = new_dirs
             self.displayed_database.write_data()
+            self.set_window_status("Updated list of directories to ignore", True, True)
+        else:
+            self.set_window_status_to_canceled()
 
     @gu.only_if_DB_loaded
     @gu.trap_and_report_errors

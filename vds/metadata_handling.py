@@ -105,7 +105,7 @@ def _handle_processing_error(which_db: 'MetadataStore',
     of the accessor functions in ffmpeg_utils.
     """
     assert isinstance(which_file, Path)
-    which_db._ensure_next_processing(which_file)
+    which_db.ensure_next_processing(which_file)
     params = which_db[which_file]['next_processing']
 
     handled = False
@@ -718,7 +718,8 @@ def move_files_from_holding_dir(files_to_move: Iterable[Path],
     assert dir_to_move_files_to.is_dir()
     assert max_files_moved is None or isinstance(max_files_moved, int)
     if max_files_moved:
-        assert max_files_moved > 0, f"ERROR! move_files_from_holding_dir() got a max_files_moved parameter of {max_files_moved}, which is not a positive integer!"
+        assert max_files_moved > 0, (f"ERROR! move_files_from_holding_dir() got a max_files_moved parameter of "
+                                     f"{max_files_moved}, which is not a positive integer!")
     renaming_proc = renaming_proc or just_choose_clean_name_renaming_proc
 
     moved_files, num_moved_files = list(), 0
@@ -1323,7 +1324,7 @@ class MetadataStore(collections.abc.MutableMapping):
         development added new information that didn't exist for already-cached files
         in existing metadata stores.
 
-        Returns the metadata, modified as necessary, or perhaps not at all.
+        Returns the metadata, modified if and as necessary.
         """
         assert isinstance(which_file, Path)
         changed = False
@@ -1585,7 +1586,7 @@ class MetadataStore(collections.abc.MutableMapping):
 
     def _is_ignorable_directory(self, p: Path) -> bool:
         """Given P, a Path, determine whether P represents a directory that is either
-        on the "ignore directories" list for SELF, or else a subdirectory of that
+        on the "ignore directories" list for SELF, or else a subdirectory of such a
         directory. If so, returns True.
 
         Returns False in all other circumstances, including if P is not a directory.
@@ -1721,7 +1722,7 @@ class MetadataStore(collections.abc.MutableMapping):
 
     def _disk_representation(self) -> Dict[str, Union[int, float, str, dict]]:
         """Produce the on-disk representation of SELF, which is a dict that encodes the
-        data. This contains, and mostly but not entirely, consists of, the SELF.mapping
+        data. This contains, and, mostly but not entirely, consists of, the SELF.mapping
         underlying dictionary. It also includes a file-version number, which is not the
         same as the version of VideoDataStore.
         """
@@ -1911,6 +1912,8 @@ class MetadataStore(collections.abc.MutableMapping):
         looking for files that have (case-insensitively) any of the words in the
         WORDS_IN_FILE_NAME list in their name. Any files that do have any of these words
         in their name get the tag TAG_NAME added to their entries in the metadata file.
+
+        #FIXME: currently unused!
         """
         assert isinstance(directory_path, Path)
 
@@ -1977,7 +1980,7 @@ class MetadataStore(collections.abc.MutableMapping):
         except (KeyError, ValueError, TypeError):
             return None
 
-    def _ensure_next_processing(self, which_file: Path) -> None:
+    def ensure_next_processing(self, which_file: Path) -> None:
         """Makes ABSOLUTELY SURE that self[which_file] has a 'next_processing' list and a
         'next_processing_params' dictionary.
         """
@@ -2020,7 +2023,7 @@ class MetadataStore(collections.abc.MutableMapping):
         assert isinstance(which_file, Path)
         if only_if_absent and (argument in self[which_file]['next_processing']):
             return
-        self._ensure_next_processing(which_file)
+        self.ensure_next_processing(which_file)
         self[which_file]['next_processing'] = fu.set_argument_parameter(self[which_file]['next_processing'], argument, argument_parameter)
         if not suppress_write:
             self.write_data()
@@ -2031,7 +2034,7 @@ class MetadataStore(collections.abc.MutableMapping):
         specified.
         """
         assert isinstance(which_file, Path)
-        self._ensure_next_processing(which_file)
+        self.ensure_next_processing(which_file)
         return fu.get_video_filterchain(self[which_file]['next_processing'])
 
     def af_filterchain_as_dict(self, which_file: Path) -> fu.FilterChain:
@@ -2040,7 +2043,7 @@ class MetadataStore(collections.abc.MutableMapping):
         specified.
         """
         assert isinstance(which_file, Path)
-        self._ensure_next_processing(which_file)
+        self.ensure_next_processing(which_file)
         return fu.get_audio_filterchain(self[which_file]['next_processing'])
 
     def clear_vf_option(self, which_file: Path,
@@ -2048,7 +2051,7 @@ class MetadataStore(collections.abc.MutableMapping):
         """Removes all references to VF_KEY from the filterchain list. If VF_KEY is not in
         the filterchain list, silently does nothing.
         """
-        self._ensure_next_processing(which_file)
+        self.ensure_next_processing(which_file)
         params = fu.get_video_filterchain(self[which_file]['next_processing'])
         if vf_key in params:
             self[which_file]['next_processing'] = fu.set_argument_parameter(self[which_file]['next_processing'], '-vf', params.as_str())
@@ -2077,7 +2080,7 @@ class MetadataStore(collections.abc.MutableMapping):
         Writes the modified metadata to disk unless SUPPRESS_WRITE is True.
         """
         assert isinstance(which_file, Path)
-        self._ensure_next_processing(which_file)
+        self.ensure_next_processing(which_file)
 
         f = fu.get_video_filterchain(self[which_file]['next_processing'])
         f.set_key_value_pair(key=vf_key, value=vf_value, allow_repeated=allow_repeated, before=before)
@@ -2101,7 +2104,7 @@ class MetadataStore(collections.abc.MutableMapping):
         """
         if not isinstance(which_file, Path):
             which_file = Path(which_file)
-        self._ensure_next_processing(which_file)
+        self.ensure_next_processing(which_file)
 
         filterchain_str = fu.get_argument_parameter(self[which_file]['next_processing'], '-vf')
 
@@ -2136,7 +2139,7 @@ class MetadataStore(collections.abc.MutableMapping):
         # FIXME! We need to trace through this when it's called to make sure it's behaving as expected.
         if not isinstance(which_file, Path):
             which_file = Path(which_file)
-        self._ensure_next_processing(which_file)
+        self.ensure_next_processing(which_file)
 
         # FIXME! This would be way easier if we parsed the string into a dict
         filterchain_str = fu.get_argument_parameter(self[which_file]['next_processing'], '-vf')
@@ -2168,7 +2171,7 @@ class MetadataStore(collections.abc.MutableMapping):
         options.)
         """
         assert isinstance(which_file, Path)
-        self._ensure_next_processing(which_file)
+        self.ensure_next_processing(which_file)
         params = fu.get_audio_filterchain(self[which_file]['next_processing'])
         if af_value is not None:
             params[af_key] = af_value
@@ -2183,7 +2186,7 @@ class MetadataStore(collections.abc.MutableMapping):
         will be used. If no plans have yet been made in this regard, returns None.
         """
         assert isinstance(which_file, Path)
-        self._ensure_next_processing(which_file)
+        self.ensure_next_processing(which_file)
         try:
             return fu.specified_audio_codec(self[which_file]['next_processing'])
         except (KeyError,):
@@ -2194,7 +2197,7 @@ class MetadataStore(collections.abc.MutableMapping):
         will be used. If no plans have yet been made in this regard, returns None.
         """
         assert isinstance(which_file, Path)
-        self._ensure_next_processing(which_file)
+        self.ensure_next_processing(which_file)
         try:
             return fu.specified_video_codec(self[which_file]['next_processing'])
         except (KeyError,):
@@ -2205,7 +2208,7 @@ class MetadataStore(collections.abc.MutableMapping):
         no plan to crop, return None.
         """
         assert isinstance(which_file, Path)
-        self._ensure_next_processing(which_file)
+        self.ensure_next_processing(which_file)
         return fu.specified_crop_size(self[which_file]['next_processing'])
 
     def _set_planned_crop(self, which_file: Path,
@@ -2214,7 +2217,7 @@ class MetadataStore(collections.abc.MutableMapping):
         are already existing plans to crop, they are silently overwritten.
         """
         assert isinstance(which_file, Path)
-        self._ensure_next_processing(which_file)
+        self.ensure_next_processing(which_file)
         self[which_file]['next_processing'] = fu.set_crop(self[which_file]['next_processing'], new_crop)
 
     def validate_crop_dimensions(self, which_file: Path) -> List[str]:
@@ -2244,7 +2247,7 @@ class MetadataStore(collections.abc.MutableMapping):
         if 'next_processing' in self[which_file]:
             self[which_file]['next_processing'] = fu.validate_codec_specs(self[which_file]['next_processing'])
         else:
-            self._ensure_next_processing(which_file)
+            self.ensure_next_processing(which_file)
 
     def schedule_audio_removal(self, which_file: Path,
                                suppress_write: bool = False):
@@ -2256,7 +2259,7 @@ class MetadataStore(collections.abc.MutableMapping):
         on its own; it just schedules audio removal for when a processing run occurs.
         """
         assert isinstance(which_file, Path)
-        self._ensure_next_processing(which_file)
+        self.ensure_next_processing(which_file)
         self.validate_codec_specs(which_file)
 
         self[which_file]['next_processing'].append('-an')
@@ -2283,7 +2286,7 @@ class MetadataStore(collections.abc.MutableMapping):
         Does not actually do the downsampling, just schedules it for the next run.
         """
         assert isinstance(which_file, Path)
-        self._ensure_next_processing(which_file)
+        self.ensure_next_processing(which_file)
         self.set_argument_parameter(which_file, "-acodec", audio_codec or pref('default_audio_codec'))
         self.set_argument_parameter(which_file, "-ar", str(bitrate))
         self.validate_codec_specs(which_file)
@@ -2323,7 +2326,7 @@ class MetadataStore(collections.abc.MutableMapping):
             assert max_width is not None
             assert new_width is None
             assert new_height is None
-        self._ensure_next_processing(which_file)
+        self.ensure_next_processing(which_file)
 
         metadata = self.get_movie_metadata(which_file, suppress_write=suppress_write)
         if max_width is not None:
@@ -2381,7 +2384,7 @@ class MetadataStore(collections.abc.MutableMapping):
             if fully_reencode:
                 self.schedule_video_resize(which_file=which_file, new_width=new_width, new_height=new_height, suppress_write=True)
             else:
-                self._ensure_next_processing(which_file)
+                self.ensure_next_processing(which_file)
                 self.set_argument_parameter(which_file, argument='-aspect', argument_parameter=f"{new_width}:{new_height}", suppress_write=True)
         finally:
             if not suppress_write:
@@ -2570,22 +2573,27 @@ class MetadataStore(collections.abc.MutableMapping):
         return len(self._raw_video_process_list)
 
     def _select_videos_with_movie_metadata(self, field_name: str,
-                                           desired_type: type) -> List[Path]:
+                                           desired_type: type) -> List[str]:
         """Convenience function: returns all files indexed in SELF that have metadata with
         a 'movie_metadata' field, and whose 'movie_metadata' data includes a field
         FIELD_NAME with data that can be interpreted as DESIRED_TYPE.
         """
+        assert isinstance(field_name, str), ("ERROR! The FIELD_NAME requested from _select_videos_with_movie_metadata()"
+                                             " function must be a string!")
+        assert isinstance(desired_type, Callable), ("ERROR! The DESIRED_TYPE passed to _select_videos_with_movie_"
+                                                    "metadata() function must be, well, a type!")
+
         ret = list()
         for i in self:
             try:
                 _ = desired_type(self[i]['movie_metadata'][field_name])        # Try to index and convert
-                ret.append(i)                                                       # If successful, add to list of results.
+                ret.append(i)                                                  # If successful, add to list of results.
             except (KeyError, ValueError):
                 pass
         return ret
 
     def select_videos_from_movie_metadata(self,
-                                          filter_func: callable,
+                                          filter_func: Callable,
                                           movie_field_name: str = None,
                                           desired_type: type = None,
                                           exclude_recompressed_files: bool = False) -> List[Path]:
@@ -2683,7 +2691,7 @@ def schedule_deprecated_recontainerizing(which_store: MetadataStore,
     for p in which_store:
         p = Path(p)
         if decide_if_deprecated(p.suffix):
-            which_store._ensure_next_processing(p)
+            which_store.ensure_next_processing(p)
             which_store.validate_codec_specs(p)
             which_store.set_argument_parameter(p, '-acodec', 'copy', only_if_absent=True)
             which_store.set_argument_parameter(p, '-vcodec', 'copy', only_if_absent=True)
@@ -2868,7 +2876,7 @@ def schedule_spurious_stream_elimination(which_store: MetadataStore,
 
     try:
         for i, f in enumerate(sorted(polyploid_videos)):
-            which_store._ensure_next_processing(f)
+            which_store.ensure_next_processing(f)
             keepers = stream_chooser(f"Spurious streams: {f.name} ({i} of {len(polyploid_videos)})",
                                      which_store[f]['movie_metadata']['all_streams'])
 
@@ -2927,7 +2935,7 @@ def schedule_audio_recompression(which_store: MetadataStore) -> None:
 
     wasteful_audio_videos = which_store.select_videos_from_movie_metadata(find_wasteful_audio, exclude_recompressed_files=False)
     for i, f in enumerate(wasteful_audio_videos):
-        which_store._ensure_next_processing(f)
+        which_store.ensure_next_processing(f)
         if int(which_store[f]['movie_metadata']['audio channels']) > 2:
             # do "nightmode" downsampling, see https://superuser.com/questions/852400/properly-downmix-5-1-to-stereo-using-ffmpeg
             which_store[f]['next_processing'].extend(['-acodec', 'dca', '-af', "pan=stereo|FL=FC+0.30*FL+0.30*BL|FR=FC+0.30*FR+0.30*BR"])
