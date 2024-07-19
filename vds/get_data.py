@@ -23,6 +23,7 @@ import os
 import random
 import shlex
 import textwrap
+import warnings
 
 import tkinter as tk
 import tkinter.filedialog as filedialog
@@ -378,17 +379,25 @@ class DataGetter(ttk.Frame, gu.AbstractUnifiedWidget):
 
         We have a four-column layout here:
 
-                Most datatypes:
+        Most datatypes:
             0   1               2               3
-            text label          widget
+            (text label)        widget
 
-                For file-choosing layouts:
+        For file-choosing layouts:
             0   1               2               3
-            text label          path-as-string  file-/directory-choice button
+            (text label)        path-as-string  file-/directory-choice button
 
-                For checkboxes (representing type `bool`):
+        For checkboxes (representing type `bool`):
             0   1               2               3
         (blank) checkbox (which is its own label, stretching through columns 1-3)
+
+        For Separator:
+            0   1               2               3
+        (blank) (a ttk.Spearator across both)   (blank)
+
+        For embedded DataGetter panes:
+            0   1               2               3
+        (blank) (the embedded pane, spread across three columns)
         """
 
         assert data_needed, "No data requested from DataGetter.__init__()!"
@@ -406,7 +415,7 @@ class DataGetter(ttk.Frame, gu.AbstractUnifiedWidget):
             if 'addfunc' in constraints:
                 assert constraints['kind'] == gu.EditableListPane, f"ERROR! An addfunc parameter was specified to the DataGetter constructor for the prompt '{name}', but this prompt is supposed to be of type {constraints['kind']}, not type EditableListPane!"
 
-            if constraints['kind'] != bool:     # no label for checkboxes: the checkbox text is its own label
+            if constraints['kind'] not in (bool, DataGetter, Separator):    # these don't get a label
                 label_field = ttk.Label(grid, text=(name.strip() + ": " if name.strip() else name.strip()))
                 label_field.grid(column=0, row=row_num, sticky=(tk.E + tk.N + tk.S), columnspan=2)
 
@@ -472,8 +481,10 @@ class DataGetter(ttk.Frame, gu.AbstractUnifiedWidget):
                     focus_given = True
 
             elif constraints['kind'] == DataGetter:
-                content_field = SwitchableDataGetter(parent=self, data_needed=constraints['initial'])
-                content_field.grid(column=2, row=row_num, sticky=(tk.W + tk.E), columnspan=2)
+                tk.Label(grid, text='     ').grid(column=0, row=row_num)        # for spacing. Same as checkboxes.
+                content_field = SwitchableDataGetter(parent=grid, checkbox_name=name,
+                                                     data_needed=constraints['initial'])
+                content_field.grid(column=1, row=row_num, sticky=(tk.W + tk.E), columnspan=3)
 
             elif constraints['kind'] == gu.EditableListPane:
                 assert 'initial' in constraints, ("ERROR! DataGetter was asked to get an EditableListPane's worth of "
@@ -482,6 +493,16 @@ class DataGetter(ttk.Frame, gu.AbstractUnifiedWidget):
                 content_field = gu.EditableListPane(parent=grid, items=[str(i) for i in constraints['initial']],
                                                     addfunc=addfunc)
                 content_field.grid(column=2, row=row_num, sticky=(tk.W + tk.S + tk.E + tk.N), columnspan=2)
+
+            elif constraints['kind'] == Separator:
+                if 'validator' in constraints:
+                    assert constraints['validator'] is None, (f"ERROR! Cannot supply a validation function for the "
+                                                              f"Separator {name}!")
+                if 'initial' in constraints:
+                    assert constraints['initial'] is None, (f"ERROR! Tried to give a Separator an initial value of "
+                                                            f"{constraints['initial']}!")
+                content_field = Separator(grid, orient=tk.HORIZONTAL)
+                content_field.grid(column=1, row=row_num, stick=(tk.W + tk.E), columnspan=2)
 
             else:
                 raise RuntimeError(f"DataGetter was requested to get data of type {constraints['kind']} for field "
@@ -510,12 +531,14 @@ class DataGetter(ttk.Frame, gu.AbstractUnifiedWidget):
                     content_field._setval(bool(constraints['initial']))
                 elif constraints['kind'] == list:
                     content_field.current(0)
-                elif constraints['kind'] not in (gu.EditableListPane, 'text'):
+                elif constraints['kind'] not in (gu.EditableListPane, 'text', DataGetter):
                     content_field.insert(0, str(constraints['initial']))
 
-            constraints['widget'] = content_field         # keep a reference to the created widget
+            constraints['widget'] = content_field       # keep a reference to the created widget
             self.data_needed[name] = constraints        # we've been working with a modified copy. Copy it back.
-            grid.rowconfigure(row_num, weight=1)
+
+            # make non-Separator rows grow much more than Separator rows with window growth
+            grid.rowconfigure(row_num, weight=4 if constraints['kind'] not in (Separator,) else 1)
 
         # middle columns can stretch; column 0 is a small amount of checkbox-spacing, and col 3 is a button.
         grid.columnconfigure(1, weight=1)
@@ -533,7 +556,7 @@ class DataGetter(ttk.Frame, gu.AbstractUnifiedWidget):
         """
         for name, constraints in self.data_needed.items():
             try:
-                if constraints['kind'] in (gu.FileTaggerPane, gu.ShellQuotedParametersPane, gu.EditableListPane):
+                if constraints['kind'] in (gu.FileTaggerPane, gu.ShellQuotedParametersPane, gu.EditableListPane,):
                     try:
                         _ = constraints['widget']._getval()
                     except (ValueError,) as errrr:
@@ -541,6 +564,9 @@ class DataGetter(ttk.Frame, gu.AbstractUnifiedWidget):
                         return False
                 elif constraints['kind'] in ('pathdir',):
                     _ = Path(constraints['widget']._getval())
+                elif constraints['kind'] == DataGetter:  # If the sub-pane doesn't validate, neither does its parent
+                    if not constraints['widget'].validate_data():
+                        return False
                 elif constraints['kind'] not in (bool, list, 'text'):
                     _ = constraints['kind'](constraints['widget']._getval())
             except (ValueError,) as errrr:
@@ -560,8 +586,9 @@ class DataGetter(ttk.Frame, gu.AbstractUnifiedWidget):
         """
         ret = dict()
         for name, constraints in self.data_needed.items():
-            if constraints['kind'] in [list, 'text', gu.FileTaggerPane, gu.ProcessingParameterPane, gu.EditableListPane]:
-                data = constraints['widget']._getval()      # The list type has a special meaning: _getval() doesn't RETURN a list, it returns a string.
+            if constraints['kind'] in (list, 'text', gu.FileTaggerPane, gu.ProcessingParameterPane,
+                                       gu.EditableListPane, DataGetter):
+                data = constraints['widget']._getval()
             elif constraints['kind'] == 'pathdir':
                 data = Path(constraints['widget']._getval())
             else:
@@ -599,6 +626,30 @@ class DataGetter(ttk.Frame, gu.AbstractUnifiedWidget):
             i['widget'].deactivate()
 
 
+class Separator(ttk.Separator, gu.AbstractUnifiedWidget):
+    """This class can be used as a 'kind' in get_data_from_user() to produce a visible
+    separation at that point in the dictionary.
+    """
+    def _getval(self) -> Any:
+        """This isn't really a control and doesn't have a value. Nevertheless, it
+        needs to behave like a control.
+        """
+        return None
+
+    def _setval(self, value: Any) -> None:
+        warnings.warn(f"Attempt to set the value of {self} to {value}; ignored! Separators do not have a value")
+
+    def activate(self) -> None:
+        """Intentionally do nothing.
+        """
+        pass
+
+    def deactivate(self) -> None:
+        """Intentionally do nothing
+        """
+        pass
+
+
 class SwitchableDataGetter(ttk.Frame, gu.AbstractUnifiedWidget):
     """A DataGetter subclass that is "switchable" in the sense that it can be enabled
     or disabled using a checkbox that turns the whole DataGetter pane off and on.
@@ -614,24 +665,28 @@ class SwitchableDataGetter(ttk.Frame, gu.AbstractUnifiedWidget):
     requires.
     """
     def __init__(self, parent: Union[ttk.Frame, tk.Toplevel, tk.Tk],
+                 checkbox_name: str,
                  data_needed: Dict[str, Any],
                  *pargs,
                  enabled: bool = True,
                  **kwargs):
-        ttk.Frame.__init__(master=parent, *pargs, **kwargs)
-        self.checkbox = gu.WrappedCheckbutton(self)
+        ttk.Frame.__init__(self, master=parent, *pargs, **kwargs)
+
+        self.checkbox = gu.WrappedCheckbutton(self, text=checkbox_name, command=self.toggle_activation)
         self.checkbox._setval(enabled)
-        self.checkbox.grid(row=0, column=0)
+        self.checkbox.grid(row=0, column=0, sticky=tk.W, columnspan=2)
+
+        tk.Label(self, text='     ').grid(column=0, row=1)      # blank label for spacing
         self.embedded_pane = DataGetter(parent=self, data_needed=data_needed)
-        self.embedded_pane.grid(row=1, column=0)
-        self.columnconfigure(0, weight=1)
+        self.embedded_pane.grid(row=1, column=1, sticky=tk.W)
+        self.columnconfigure(1, weight=1)
         self.rowconfigure(1, weight=1)
 
     def toggle_activation(self) -> None:
         """Callback for the checkbox embedded in the widget: when the box is checked
         or unchecked, activates or deactivates the embedded DataGetter pane.
         """
-        if self._getval():
+        if self.checkbox._getval():
             self.activate()
         else:
             self.deactivate()
@@ -651,6 +706,17 @@ class SwitchableDataGetter(ttk.Frame, gu.AbstractUnifiedWidget):
         """Pass the deactivation request onto the embedded DataGetter pane.
         """
         self.embedded_pane.deactivate()
+
+    def validate_data(self) -> bool:
+        """If the checkbox is checked, and therefore the embedded pane is active, then
+        pass the validation request on to the embedded pane. If the checkbox is
+        unchecked, then the SwitchableDataGetter is valid, and we should return True to
+        indicate this (and its value, incidentally, is False).
+        """
+        if self.checkbox._getval():
+            return self.embedded_pane.validate_data()
+        else:
+            return True
 
 
 def get_data_from_user(data_needed: Dict[str, dict],
@@ -681,9 +747,9 @@ def get_data_from_user(data_needed: Dict[str, dict],
 
     The data_needed dictionary:
         { 'label':
-            { 'kind': type,         # currently allowed: float, int, str, bool, list, Path, FileTaggerPane,
-                                        # ProcessingParameterPane, EditableListPane, and the strings "text" and
-                                        # "pathdir"
+            { 'kind': type,         # currently allowed: float, int, str, bool, list, Path, Separator, FileTaggerPane,
+                                        # ProcessingParameterPane, EditableListPane, DataGetter, the strings
+                                        # "text" and "pathdir,"
               'validator': func,    # described below; None is also a valid option.
               'initial': value,     # initial value for this label. Need not be specified.
               'masseuse': func,     # a function that, if present, is called to "massage" the entered data as the last
@@ -745,7 +811,7 @@ def get_data_from_user(data_needed: Dict[str, dict],
     DataGetter pane that is a sub-pane of the top-level pane being created. In that
     case, the 'initial' value must be a dictionary that is a valid constructor
     dictionary for the DataGetter class. That is, it must be structured in the way
-    described by this long docstring.   #FIXME! This is not yet fully implemented.
+    described by this long docstring.
 
     If 'kind' is the EditableListPane class, then a multi-selection pane will be
     created, presenting the options given in the 'initial' parameter. These
@@ -754,6 +820,10 @@ def get_data_from_user(data_needed: Dict[str, dict],
     Optionally, an 'addfunc' parameter may be specified; if given, it must be a
     function that returns a new string to be added after the (last) currently
     selected item.
+
+    If 'kind' is Separator, a ttk.Separator will be generated at that point in the
+    dialog. It does not display its label, so its label is irrelevant; and it
+    returns the value None when the dialog box is dismissed with the OK button.
 
     If the VALIDATOR key is specified, that function will be called to validate the
     user's selection when the user presses OK and passed the value entered by the
@@ -1151,12 +1221,21 @@ def get_incremental_tag_mode(which_store: mh.MetadataStore) -> Iterable[Union[st
     The function must take a single parameter, a MetaDataStore; it must return a list of
     items to be examined, sorted in whatever way it needs to be sorted.
     """
+    sort_types = {
+        'By file date': lambda item: which_store[item]['file_metadata']['st_mtime'],
+        'Alphabetic': lambda item: Path(item).resolve().name,
+        'Random': lambda item: random.random(),
+        'Folder by folder': str,
+        'By video play time': which_store.get_video_play_time,
+        'By file size': which_store.get_video_file_size,
+        'By video frame size': which_store.get_video_frame_size,
+    }
+
     options = get_data_from_user(data_needed={
         'Video order': {
             'kind': list,
             'validator': None,
-            'initial': ['Alphabetic', 'Random', 'By file date', 'Folder by folder', 'By video play time',
-                        'By file size', 'By video frame size'],
+            'initial': list(sort_types.keys()),
             'tooltip': 'How to sort the files that need to be tagged during this incremental tagging session.',
         },
         'Reverse order': {
@@ -1168,30 +1247,9 @@ def get_incremental_tag_mode(which_store: mh.MetadataStore) -> Iterable[Union[st
     })
     if not options:
         return list()
-    if options['Video order'] == 'By file date':
-        ret = sorted([i for i in which_store], key=lambda item: which_store[item]['file_metadata']['st_mtime'])
-    elif options['Video order'] == "Alphabetic":
-        ret = sorted([i for i in which_store], key=lambda item: Path(item).resolve().name)
-    elif options['Video order'] == "Random":
-        ret = [i for i in which_store]
-        for _ in range(random.randint(4, 9)):
-            random.shuffle(ret)
-    elif options['Video order'] == 'Folder by folder':
-        ret = sorted([i for i in which_store], key=str)
-    elif options['Video order'] == 'By video play time':
-        ret = [i for i in which_store]
-        ret.sort(key=which_store.get_video_play_time)
-    elif options['Video order'] == 'By file size':
-        ret = [i for i in which_store]
-        ret.sort(key=which_store.get_video_file_size)
-    elif options['Video order'] == 'By video frame size':
-        ret = [i for i in which_store]
-        ret.sort(key=which_store.get_video_frame_size)
-    else:
-        raise RuntimeError("user somehow selected invalid option from 'how to sort?' Listbox!")
-    if options['Reverse order']:
-        ret = ret[::-1]
-    return ret
+
+    return sorted([i for i in which_store], key=sort_types[options['Video order']],
+                  reverse=options['Reverse order'])
 
 
 if __name__ == "__main__":

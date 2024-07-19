@@ -645,6 +645,84 @@ def pref(key: Hashable) -> Any:
 prefs_path = Path(os.getcwd())
 
 
+# Now, some basic utilities for dealing with file metadata. The MetadataStore object handles much of this in
+# aggregate when a new file is added, but sometimes we need to just check one attribute while processing without
+# looking at the cached value in a MetadataStore object.
+def get_mtime(which_file: Path) -> float:
+    """Get the file-modified time for a file on disk, specified by WHICH_FILE. Does
+    not interact with any MetadataStore objects at all, just checks the file on
+    disk.
+
+    Returns -1 if the file modified time cannot be determined
+    """
+    assert isinstance(which_file, Path)
+
+    try:
+        return which_file.stat().st_mtime
+    except (OSError, AttributeError):
+        return -1
+
+
+def get_video_play_length(which_file: Path) -> str:
+    """Use ffprobe to determine the video play length for WHICH_FILE. If the play time
+    cannot be determined, return an empty string.
+
+    FIXME! We should probably be returning a numeric duration of some kind.
+    """
+    data = run_process(['ffprobe', str(which_file)], print_output=False,
+                       stderr=subprocess.PIPE, stdout=subprocess.PIPE).stderr
+    if "Input #" not in data:
+        return ""
+
+    data = data[data.find("Input #"):]  # Chop off the program info data at the beginning
+    data = [l.strip() for l in data.split('\n')[1:]]  # Convert to list, omitting header row, stripping whitespace
+    duration_line = [l for l in data if l.casefold().startswith('duration:')][0]
+    d, _, br = [i.strip() for i in duration_line.split(',')]
+
+    # FIXME: .lstrip() doesn't strip the specified string, but the characters in it! Works for now, tho.
+    return d.casefold().lstrip("duration:").strip()
+
+
+def get_file_size(which_file: Path) -> int:
+    """Get the size of WHICH_FILE on disk.
+
+    If the size cannot be determined, returns -1.
+    """
+    assert isinstance(which_file, Path)
+    assert which_file.is_file()
+
+    try:
+        return which_file.stat().st_size
+    except (IOError,):
+        return -1
+
+
+def get_video_frame_size(which_file: Path) -> int:
+    """Get the area of the video frames in this video, as reported by ffprobe.
+
+    If the frame size cannot be determined, returns -1
+    """
+    assert isinstance(which_file, Path)
+    assert which_file.exists()
+
+    try:
+        data = run_process(['ffprobe', str(which_file)], print_output=False, stderr=subprocess.PIPE,
+                           stdout=subprocess.PIPE).stderr
+
+        assert "Input #" in data, "ERROR: ffprobe output does not conform to expected format!"
+        data = data[data.find("Input #"):]  # Chop off the program info data at the beginning
+        data = [l.strip() for l in data.split('\n')[1:]]  # Convert to list, omitting header row, stripping whitespace
+        video_lines = [l for l in data if "stream #" in l.casefold() and "video:" in l.casefold()]
+
+        f_width, f_height= re.findall(r"""[0-9]{2,}x[0-9]{2,}""", video_lines[0])[0].casefold().split('x')
+        f_width, f_height = int(f_width), int(f_height)
+
+        return f_width * f_height
+
+    except (IOError, AttributeError, ValueError, TypeError):
+        return -1
+
+# Now, some miscellaneous utilities for dealing with terminal-related stuff, mostly used by batch.py.
 def terminal_width(default=80):
     """Do the best job possible of figuring out the width of the current terminal.
     Fall back on a default width if it cannot be determined.
@@ -721,6 +799,7 @@ def menu_choice(choice_menu: Mapping,
     return choice
 
 
+# A few miscellaneous functions for dealing with miscellaneous OS-related stuff.
 def produce_playlist(which_files: List[Path],
                      playlist_location: Path,
                      fmt: str,

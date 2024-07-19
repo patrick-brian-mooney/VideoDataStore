@@ -11,6 +11,7 @@ version. See the file LICENSE.md for details.
 
 import abc
 import collections
+import functools
 import platform
 import random
 import shlex
@@ -50,11 +51,13 @@ def only_if_DB_loaded(func: Callable) -> Callable:
     eventually, menu items will be auto-enabled and -disabled when decorated with
     this decorator. #FIXME: make that happen.
     """
+    @functools.wraps(func)
     def on_call(inst: 'MainWindow', *args, **kwargs) -> Any:
         if inst.displayed_database is not None:
             return func(inst, *args, **kwargs)
         else:
-            inst.set_window_status(f"WARNING! {func.__name__} called when no database was loaded! Doing nothing ...", True, True)
+            inst.set_window_status(f"WARNING! {func.__name__} called when no database was loaded! Doing nothing ...",
+                                   True, True)
     return on_call
 
 
@@ -65,6 +68,7 @@ def trap_and_report_errors(func: Callable) -> Callable:
 
     This is a rough way to report errors, but it's better than nothing.
     """
+    @functools.wraps(func)
     def on_call(*args, **kwargs) -> Any:
         try:
             return func(*args, **kwargs)

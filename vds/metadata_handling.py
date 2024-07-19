@@ -678,7 +678,7 @@ def move_files_from_holding_dir(files_to_move: Iterable[Path],
                                 auto_rename: bool = False,
                                 parent_window: 'MainWindow' = None,
                                 max_files_moved: Optional[int] = None,
-                                sort_func: Callable = lambda f: default_cmp_func(str(f)),
+                                sort_func: Union[Callable, None] = lambda f: default_cmp_func(str(f)),
                                 ) -> List[Path]:
     """A high-level interface to the 'move files from holding directory and into the
     database' functionality.
@@ -711,7 +711,8 @@ def move_files_from_holding_dir(files_to_move: Iterable[Path],
     are files in the FILES_TO_MOVE list that have not yet been imported.
 
     If SORT_FUNC is specified, it must be a key function to be used to sort
-    FILES_TO_MOVE.
+    FILES_TO_MOVE. If SORT_FUNC is None, files will be processed in exactly the
+    order that they appear in FILES_TO_MOVE.
     """
     for f in files_to_move: assert isinstance(f, Path)
     assert isinstance(dir_to_move_files_to, Path)
@@ -723,7 +724,8 @@ def move_files_from_holding_dir(files_to_move: Iterable[Path],
     renaming_proc = renaming_proc or just_choose_clean_name_renaming_proc
 
     moved_files, num_moved_files = list(), 0
-    files_to_move.sort(key=sort_func)
+    if sort_func is not None:
+        files_to_move.sort(key=sort_func)
 
     while files_to_move:
         try:
@@ -900,6 +902,8 @@ def _read_movie_metadata_from_file(which_file: Path) -> dict:
         data = [l.strip() for l in data.split('\n')[1:]]    # Convert to list, omitting header row, stripping whitespace
         duration_line = [l for l in data if l.casefold().startswith('duration:')][0]
         d, _, br = [i.strip() for i in duration_line.split(',')]
+
+        # FIXME! .lstrip() doesn't strip the specified string, but all the characters in it! Works for now, tho.
         ret['length'] = d.casefold().lstrip("duration:").strip()
         ret['bitrate'] = br.casefold().lstrip("bitrate:").strip()
         if ret['bitrate'].endswith('kb/s'):
@@ -1946,10 +1950,13 @@ class MetadataStore(collections.abc.MutableMapping):
             ret = datetime.datetime.strptime(self[which_file]["movie_metadata"]["length"], '%H:%M:%S.%f')
             return ret.time()
         except (KeyError, ValueError,):
-            return datetime.time()
+            return datetime.time()      #FIXME! This isn't the video play time!
 
     def get_video_file_size(self, which_file: Union[str, Path]) -> int:
         """Get the cached video file size for WHICH_FILE, assuming it is cached in SELF.
+
+        If it is not cached, simply return 0, without making any effort to determine
+        the correct answer.
         """
         try:
             return self[which_file]["file_metadata"]["cache_size"]

@@ -21,6 +21,7 @@ import io
 import os
 from pathlib import Path
 import pprint
+import random
 import re
 import shlex
 import shutil
@@ -2063,12 +2064,24 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
             self.do_specify_holding_directory()
             if not self.displayed_database.settings['holding directory']:
                 self.set_window_status('Importing files from holding directory canceled.', True, True)
+
+        sort_types = {
+            'By file date': lambda item: utils.get_mtime(Path(item)),
+            'Alphabetic': lambda item: Path(item).resolve().name,
+            'Random': lambda item: random.random(),
+            'Folder by folder': str,
+            'By video play time': lambda item: utils.get_video_play_length(Path(item)),
+            'By file size': lambda item: utils.get_file_size(Path(item)),
+            'By video frame size': lambda item: utils.get_video_frame_size(Path(item)),
+        }
+
         data = gd.get_data_from_user(
             {
                 'Directory to move files to':
                     {'kind': 'pathdir', 'validator': gd.directory_exists_validator,
                      'tooltip':
                          'The directory to move the files into.'},
+                'separator 2': {'kind': gd.Separator, },
                 'Auto-generate new filename':
                     {'kind': bool, 'validator': None, 'initial': True,
                      'tooltip':
@@ -2093,6 +2106,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
                          ' if "Auto-generate new filenames" is not chosen. If "Conflicts only" is chosen, you will only'
                          ' be asked to approve the new filename if the new filename would conflict with an existing '
                          'file name would conflict with an existing file in the same directory.'},
+                'separator 3': {'kind': gd.Separator, },
                 'Include video files':
                     {'kind': bool, 'validator': None, 'initial': self.displayed_database.settings['include video'],
                      'tooltip':
@@ -2112,11 +2126,23 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
                          'is checked and the database is not already tracking non-audio, non-video files, you will be '
                          'asked if you want the database to start tracking non-audio, non-video files, and if so, '
                          'known folders will be rescanned for non-audio, non-video files.'},
+                'separator 4': {'kind': gd.Separator, },
                 'Incrementally tag files after moving':
                     {'kind': bool, 'validator': None, 'initial': True,
                      'tooltip':
                          'If checked, after importing all files from the holding directory, VideoDataStore will start '
                          'an incremental tagging process just to tag the imported files.'},
+                'separator 1': {'kind': gd.Separator, },
+                'Limit imported files':
+                    {'kind': gd.DataGetter,
+                     'initial': {
+                         'number of files': {'kind': int, 'validator': gd.positive_integer_validator_func,
+                                             'tooltip': 'Maximum number of files to import.'},
+                         'import order': {'kind': list, 'initial': list(sort_types.keys()),
+                                          'tooltip': 'How to choose the files to be imported.',},
+                         'reverse order': {'kind': bool, 'initial': False,
+                                           'tooltip': 'If checked, import the files in reverse order.',}}
+                     },
             })
         if not data:
             self.set_window_status_to_canceled(True)
@@ -2145,10 +2171,22 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
                 files_to_move.append(f)
             elif data['Include other files']:
                 files_to_move.append(f)
+
         if not files_to_move:
             self.set_window_status('No files to move!', True, True)
 
-        phrases = self.displayed_database.settings['strip phrases'] if data['Remove strip phrases from file names'] else None
+        if data['Remove strip phrases from file names']:
+            phrases = self.displayed_database.settings['strip phrases']
+        else:
+            phrases = None
+
+        if data['Limit imported files']:
+            file_count_lim = data['Limit imported files']['number of files']
+            files_to_move.sort(key=sort_types[data['Limit imported files']['import order']],
+                               reverse=data['Limit imported files']['reverse order'])
+        else:
+            file_count_lim = None
+
         if data['Manually approve file names during move'] == 'All':
             proc = gu.confirm_each_file_renaming_proc
         elif data['Manually approve file names during move'] == 'Conflicts only':
@@ -2157,13 +2195,16 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
             proc = None
         else:
             raise RuntimeError("Somehow got an invalid value for the 'Manually approve file names during move' option!")
+
         moved_files = mh.move_files_from_holding_dir(files_to_move=files_to_move,
                                                      dir_to_move_files_to=dir_to_move_files_to,
                                                      which_database=self.displayed_database,
                                                      strip_phrases=phrases,
                                                      auto_rename=data['Auto-generate new filename'],
                                                      renaming_proc=proc,
-                                                     parent_window=self)
+                                                     parent_window=self,
+                                                     max_files_moved=file_count_lim,
+                                                     sort_func=None,)
 
         if moved_files and data['Incrementally tag files after moving']:
             if self.subwindows['incremental tag']:
