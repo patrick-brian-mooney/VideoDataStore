@@ -1834,7 +1834,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         """Clear the processing queue, so that we no longer have any plans to process any
         videos.
         """
-        previously_scheduled_to_process = self.displayed_database._videos_to_process()
+        previously_scheduled_to_process = self.displayed_database.videos_to_process()
         if gu.confirm_prompt("Are you sure you want to empty the processing queue and forget all plans to reprocess videos?", "Really Empty Queue?", parent=self):
             self.displayed_database.empty_processing_queue(confirm=True)
             self.set_window_status("Processing queue emptied.", True, True)
@@ -2096,7 +2096,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
                          'strip" or "Import phrases to strip" from the "Import from holding directory" submenu of the '
                          'File menu.'},
                 'Manually approve file names during move':
-                    {'kind': list, 'validator': None, 'initial': ['All', 'None', 'Conflicts only'],
+                    {'kind': list, 'validator': None, 'initial': ['Conflicts only', 'All', 'None'],
                      'tooltip':
                          'If "All" is chosen, VideoDataStore will ask you to approve the name for each file before '
                          'moving it into the chosen directory and adding it to the database (after cleaning strip '

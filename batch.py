@@ -50,7 +50,7 @@ def parse_args(args: List[str]) -> None:
         print(f"\nDatabase: {data.file_location}")
         print(f"Real pathway: {data.file_location.resolve()}")
         print(f"Files tracked: {len(data)}")
-        print(f"Files waiting to be processed: {data._num_videos_to_process}")
+        print(f"Files waiting to be processed: {data.num_videos_to_process}")
         sys.exit()
 
     if args.prune_first:
@@ -69,8 +69,8 @@ def parse_args(args: List[str]) -> None:
 
 
 if __name__ == "__main__":
-    if False:       # quick-and-dirty test harness
-        parse_args(["--prune", """path to a metadata store"""])
+    if True:       # quick-and-dirty test harness
+        parse_args(["--prune", """path to a MetadataStore"""])
         sys.exit()
 
     parse_args(sys.argv[1:])

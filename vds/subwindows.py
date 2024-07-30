@@ -12,6 +12,8 @@ version. See the file LICENSE.md for details.
 
 import datetime
 import numbers
+import shlex
+import subprocess
 import sys
 
 import tkinter as tk
@@ -336,7 +338,7 @@ class DatabaseInfoWindow(tk.Toplevel):
         self.location_label.config(text=str(self.which_database.file_location.resolve().parent))
         self.when_created_label.config(text=self.which_database.metadata['database created'])
         self.num_files_tracked_label.config(text=str(len(self.which_database)))
-        self.num_to_process_label.config(text=str(self.which_database._num_videos_to_process))
+        self.num_to_process_label.config(text=str(self.which_database.num_videos_to_process))
         self.tagged_files_label.config(text=f"{self.which_database._num_incrementally_tagged_files} "
                                             f"({self.which_database._num_incrementally_skipped_files} "
                                             f"temporarily skipped)")
@@ -757,6 +759,114 @@ def schedule_frame_trim(parent_window: Union[Type[tk.Tk], Type[tk.Toplevel], Typ
             database.write_data()
 
 
+class ProcessingHistoryWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
+    """A window for displaying the processing history of a file in the database.
+    """
+    class ProcHistoryTreeView(gu.FlexibleTreeview):
+        def __init__(self, *args, which_file: Path, **kwargs):
+            assert isinstance(which_file, Path)
+            assert which_file.is_file()
+
+            gu.FlexibleTreeview.__init__(self, *args, **kwargs)
+            self.which_file = which_file
+
+            self['show'] = 'headings'
+            columns = ('date', 'parameters')
+            self['columns'] = columns
+            self['displaycolumns'] = columns
+            self.column('date', anchor='w', stretch=True)
+            self.column('parameters', anchor='e', stretch=True)
+            self.heading('date', text='date', command=lambda: self.sort_by_column('date'))
+            self.heading('parameters', text='parameters', command=lambda: self.sort_by_column('parameters'))
+
+        def rebuild_list(self) -> None:
+            """Empty the list, then rebuild it from scratch.
+            """
+            db = self._root().displayed_database
+            self.empty_list()
+            if "process history" in db[self.which_file]:
+                for date, params in db[self.which_file]["process history"].items():
+                    self.insert('', 'end', iid=date, text=date, values=(date, shlex.join(params)))
+
+    def __init__(self, *args, which_file: Path, **kwargs):
+        assert isinstance(which_file, Path)
+        assert which_file.is_file()
+
+        tk.Toplevel.__init__(self, *args, **kwargs)
+        self.which_file = which_file
+
+        self.title(f"Processing history for {which_file}")
+
+        buttons_pane = ttk.Frame(self)
+        ttk.Button(buttons_pane, text="Done", command=self.destroy).pack(side=tk.RIGHT, expand=tk.NO)
+        ttk.Button(buttons_pane, text="Refresh", command=self.rebuild_list).pack(side=tk.LEFT, expand=tk.NO)
+        buttons_pane.grid(row=1, column=0, sticky=(tk.W + tk.E + tk.S))
+
+        self.vscrollbar = ttk.Scrollbar(self)
+        self.vscrollbar.grid(column=1, row=0, sticky=(tk.W + tk.S + tk.E + tk.N))
+        self.history_pane = ProcessingHistoryWindow.ProcHistoryTreeView(self, which_file=which_file, height=8,
+                                                                        yscrollcommand=self.vscrollbar.set)
+        self.history_pane.grid(row=0, column=0, sticky=(tk.W + tk.E + tk.N + tk.S))
+        self.vscrollbar.config(command=self.history_pane.yview)
+
+        self.rebuild_list()
+
+        self.rowconfigure(0, weight=1)
+        self.columnconfigure(0, weight=1)
+
+    def rebuild_list(self) -> None:
+        """Convenience function that delegates to the embedded pane's method.
+        """
+        self.history_pane.rebuild_list()
+
+    def close_window(self) -> None:
+        """Handles the window-destroying moment.
+        """
+        self.destroy()
+
+    def EVENT_filename_changed(self, old_name: Union[str, Path], new_name: Union[str, Path]) -> None:
+        """If the file being renamed is the file whose processing history we're displaying,
+        update window title and stored reference to the file.
+        """
+        if not isinstance(old_name, Path):
+            old_name = Path(old_name)
+        if not old_name.samefile(self.which_file):
+            return
+
+        if not isinstance(new_name, Path):
+            new_name = Path(new_name)
+        self.title(f"Processing history for {new_name}")
+        self.which_file = new_name
+
+    def EVENT_file_deleted(self, which_file: Path) -> None:
+        """If the file whose deleition is being reported is the file whose processing
+        history we're displaying, just close the window.
+        """
+        if not isinstance(which_file, Path):
+            which_file = Path(which_file)
+        if which_file.samefile(self.which_file):
+            self.close_window()
+
+    def EVENT_file_change_on_disk(self, which_file: Path) -> None:
+        """If the file whose change is being reported is the file whose info we're
+        displaying, rebuild the list, in case it reflects things that have changed
+        """
+        if not isinstance(which_file, Path):
+            which_file = Path(which_file)
+        if which_file.samefile(self.which_file):
+            self.rebuild_list()
+
+    def EVENT_file_tags_change(self, which_file: Path) -> None:
+        """Intentionally ignore this event.
+        """
+        pass
+
+    def EVENT_file_processing_parameters_change(self, which_file: Path) -> None:
+        """Intentionally ignore this event.
+        """
+        pass
+
+
 class FileInfoWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
     """Window allowing for the display and editing of the info for a single file.
     """
@@ -847,7 +957,9 @@ class FileInfoWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         buttons_pane = ttk.Frame(content)
         ttk.Button(buttons_pane, text="OK", command=self.handle_ok).pack(side=tk.RIGHT, expand=tk.NO)
         ttk.Button(buttons_pane, text="Cancel", command=self.handle_cancel).pack(side=tk.RIGHT, expand=tk.NO)
-        buttons_pane.grid(row=100, column=2, columnspan=2, sticky=tk.E)
+        ttk.Button(buttons_pane, text="Processing History", command=self.proc_hist).pack(side=tk.LEFT, expand=tk.NO)
+        ttk.Button(buttons_pane, text="FFProbe Info", command=self.ffprobe_info).pack(side=tk.LEFT, expand=tk.NO)
+        buttons_pane.grid(row=100, column=0, columnspan=4, sticky=(tk.E + tk.W + tk.S))
 
         content.columnconfigure(0, weight=1)
         content.grid(row=0, column=0, sticky=(tk.W + tk.N + tk.E + tk.S))
@@ -871,7 +983,8 @@ class FileInfoWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         self.audio_sample_rate_label._setval(file_info['movie_metadata']['audio sample rate'])
         self.audio_channels_label._setval(file_info['movie_metadata']['audio channels'])
         self.num_video_streams_label._setval(file_info['movie_metadata']['video stream count'])
-        self.vid_dimensions_label._setval(f"{file_info['movie_metadata']['frame width']} x {file_info['movie_metadata']['frame height']}")
+        self.vid_dimensions_label._setval(f"{file_info['movie_metadata']['frame width']} x"
+                                          f" {file_info['movie_metadata']['frame height']}")
 
         self.recompressed_label._setval(file_info['recompressed'] if 'recompressed' in file_info else False)
         inc_tagged_str = str(file_info['incrementally_tagged'] if 'incrementally_tagged' in file_info else False)
@@ -925,6 +1038,22 @@ class FileInfoWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
             if not not gu.confirm_prompt("Discard changes to file data?", "Discard changes?", self):
                 return
         self.close_window()
+
+    def proc_hist(self) -> None:
+        """Display a 'processing history' window for a given file.
+        """
+        ProcessingHistoryWindow(which_file=self.which_file)
+
+    def ffprobe_info(self) -> None:
+        """Open a text-output window and use it to display the results of FFprobe for
+        the indicated file.
+        """
+        def do_print_ffprobe() -> None:
+            print(utils.run_process([pref('ffprobe_loc'), str(self.which_file)], print_output=False,
+                                    stderr=subprocess.PIPE, stdout=subprocess.PIPE).stderr)
+
+        file_loc = utils.relative_to_with_name(self._root().displayed_database.file_location, self.which_file)
+        gu.redirect_prints_to_text_box(do_print_ffprobe, window_title=f"FFprobe output for {file_loc}")
 
     # And now, app event protocol handlers for the BasicWindowMessagingMixIn protocol.
     def EVENT_file_deleted(self, which_file: Path) -> None:
@@ -1516,7 +1645,7 @@ class ProcessingQueueWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
                 self.parent_window.displayed_database[f]['next_processing'] = data['parameters']
 
     def do_batch_process(self) -> None:
-        num = self.parent_window.displayed_database._num_videos_to_process
+        num = self.parent_window.displayed_database.num_videos_to_process
         if gu.confirm_prompt(f"Begin processing {num} file" + ('s' if (num > 1) else '') + '?', parent=self):
             self.parent_window.do_process_videos()
 

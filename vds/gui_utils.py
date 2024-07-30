@@ -189,12 +189,14 @@ def do_about_box() -> None:
     this_label = ttk.Label(content, text='Platform:')
     this_label.grid(sticky=tk.E, columnspan=2, row=6, column=0)
     this_label.config(font=utils.prefs['label-font'])
-    ttk.Label(content, text='{}'.format(platform.platform(aliased=True))).grid(row=6, column=2, columnspan=3, sticky=tk.W)
+    ttk.Label(content, text='{}'.format(platform.platform(aliased=True))).grid(row=6, column=2, columnspan=3,
+                                                                               sticky=tk.W)
 
     this_label = ttk.Label(content, text='Windowing system:')
     this_label.grid(sticky=tk.E, columnspan=2, row=7, column=0)
     this_label.config(font=utils.prefs['label-font'])
-    ttk.Label(content, text="{}".format(box.tk.call('tk', 'windowingsystem'))).grid(row=7, column=2, columnspan=3, sticky=tk.W)
+    ttk.Label(content, text="{}".format(box.tk.call('tk', 'windowingsystem'))).grid(row=7, column=2, columnspan=3,
+                                                                                    sticky=tk.W)
 
     this_label = ttk.Label(content, text='FFmpeg version:')
     this_label.grid(sticky=tk.E, columnspan=2, row=8, column=0)
@@ -204,15 +206,18 @@ def do_about_box() -> None:
     next_row = 20
     if any(utils.flatten_list(platform.java_ver())):
         ttk.Label(content, text='Java version:').grid(sticky=tk.E, columnspan=2, row=next_row, column=0)
-        ttk.Label(content, text='{}'.format(platform.java_ver())).grid(row=next_row, columnspan=3, sticky=tk.W, column=2)
+        ttk.Label(content, text='{}'.format(platform.java_ver())).grid(row=next_row, columnspan=3, sticky=tk.W,
+                                                                       column=2)
         next_row += 1
     if any(utils.flatten_list(platform.win32_ver())):
         ttk.Label(content, text='Windows version:').grid(sticky=tk.E, columnspan=2, row=next_row, column=0)
-        ttk.Label(content, text='{}'.format(platform.win32_ver())).grid(columnspan=3, sticky=tk.W, row=next_row, column=2)
+        ttk.Label(content, text='{}'.format(platform.win32_ver())).grid(columnspan=3, sticky=tk.W, row=next_row,
+                                                                        column=2)
         next_row += 1
     if any(utils.flatten_list(platform.mac_ver())):
         ttk.Label(content, text='macOS version:').grid(sticky=tk.E, columnspan=2, row=next_row, column=0)
-        ttk.Label(content, text='{}'.format(platform.mac_ver())).grid(columnspan=3, sticky=tk.W, row=next_row, column=2)
+        ttk.Label(content, text='{}'.format(platform.mac_ver())).grid(columnspan=3, sticky=tk.W, row=next_row,
+                                                                      column=2)
         next_row += 1
 
     ttk.Button(content, text="Got it", command=box.destroy).grid(sticky=tk.E, column=3, columnspan=2)
@@ -657,7 +662,8 @@ class WrappedCombobox(ttk.Combobox, AbstractUnifiedWidget):
     with dialog boxes.
     """
     def __init__(self, *pargs, **kwargs):
-        assert 'variable' not in kwargs, "The WrappedCombobox constructor cannot take a VARIABLE parameter! Use a standard Tkinter ttk.Combobox if you want to do that."
+        assert 'variable' not in kwargs, ("The WrappedCombobox constructor cannot take a VARIABLE parameter! "
+                                          "Use a standard Tkinter ttk.Combobox if you want to do that.")
         self.underlying_variable = tk.StringVar()
         ttk.Combobox.__init__(self, textvariable=self.underlying_variable, *pargs, **kwargs)
 
@@ -759,7 +765,8 @@ class FileTaggerPane(ShellQuotedParametersPane, AbstractUnifiedWidget):
 
 class ProcessingParameterPane(ShellQuotedParametersPane, AbstractUnifiedWidget):
     label_text = "Parameters: "
-    note_text = "Enter parameters exactly as they will be passed to ffmpeg. Use quotes around parameters containing spaces or special characters."
+    note_text = ("Enter parameters exactly as they will be passed to ffmpeg. Use quotes around parameters containing "
+                 "spaces or special characters.")
 
     def extract_params(self) -> List[str]:
         return self._extract_quoted_params()
@@ -799,9 +806,12 @@ class EditableListPane(ttk.Frame, AbstractUnifiedWidget):
         6               blank
         """
         assert items, "ERROR! No items specified when trying to create an EditableListPane!"
-        assert isinstance(items, Iterable), f"ERROR! values supplied as ITEMS for an EditableListPane must be supplied as an iterable of strings, but instead {items} (type {type(items)}) was specified!!"
+        assert isinstance(items, Iterable), (f"ERROR! values supplied as ITEMS for an EditableListPane must be "
+                                             f"supplied as an iterable of strings, but instead {items} "
+                                             f"(type {type(items)}) was specified!!")
         for i in items:
-            assert isinstance(i, str), f"ERROR! Item {i} specified as an option for the EditableListPane is not a string!"
+            assert isinstance(i, str), (f"ERROR! Item {i} specified as an option for the EditableListPane is not "
+                                        f"a string!")
 
         ttk.Frame.__init__(self, parent, *pargs, **kwargs)
         self.addfunc = addfunc
@@ -1517,10 +1527,6 @@ def get_video_thumbnail(which_video: Union[str, Path],
     return rendered_image_path
 
 
-if __name__ == "__main__":
-    print("Sorry, no self-test code in this module!")
-
-
 class ProcessingTreeView(FlexibleTreeview):
     """A Treeview scroller used to display the list of files waiting to be processed in
     the next batch-processing run.
@@ -1531,7 +1537,6 @@ class ProcessingTreeView(FlexibleTreeview):
         columns = ('file', 'parameters')
         self['columns'] = columns
         self['displaycolumns'] = columns
-        self.configure(columns=columns)
         self.column('file', anchor='w', stretch=True)
         self.column('parameters', anchor='e', stretch=True)
         self.heading('file', text='file', command=lambda: self.sort_by_column('file'))
@@ -1541,7 +1546,11 @@ class ProcessingTreeView(FlexibleTreeview):
         """Rebuild the list, based on files scheduled for processing in the currently
         displayed database.
         """
-        db = self.master.master.displayed_database
+        db = self._root().displayed_database
         self.empty_list()
         for f in [i for i in db if db[i]['next_processing']]:
             self.insert('', 'end', iid=f, text=f, values=(f, shlex.join(db[f]['next_processing'])))
+
+
+if __name__ == "__main__":
+    print("Sorry, no self-test code in this module!")

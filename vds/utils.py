@@ -64,8 +64,8 @@ defaults = {
                           '.mpeg', '.ms-wmv', '.ogm', '.rmvb', '.sfv', '.swf', '.webm', '.wmv', ],
     'known_audio_types': ['.flac', '.m4a', '.mp3', '.wav', '.wma', '.ogg', '.aa', '.m4p', '.ape'],
     'never_process_types': ['.iso', ],
-    'ffmpeg_loc': None,                 # if not overridden in another config file, try to find it with Unix WHICH.
-    'ffprobe_loc': None,                # As above. Note that Unix WHICH doesn't work under stock Windows, of course.
+    'ffmpeg_loc': None,                 # if not overridden in another config file, try to find it with WHICH.
+    'ffprobe_loc': None,                # As above.
     'nice_loc': None,                   # As above, for the Unix `nice` program.
     'plugins_loc': 'plugins/',          # plugins directory, either absolute, or relative to the script's home directory
     'nice_value': 15,                   # `nice` value to use when launching ffmpeg on systems with `nice` installed.
@@ -282,7 +282,7 @@ def kush_gauge(width, height) -> int:
     return int(width * height * pref('kush_gauge_motion_prediction') * 0.07)
 
 
-_channel_textual_descriptions = {'mono': 1, 'stereo': 2, "5.1": 6}
+channel_textual_descriptions = {'mono': 1, 'stereo': 2, "5.1": 6}
 
 
 def float_channels_from_textdesc(textdesc: str) -> Union[float, None]:
@@ -293,7 +293,7 @@ def float_channels_from_textdesc(textdesc: str) -> Union[float, None]:
     If we cannot determine a channel number from a textual description, return None.
     """
     try:
-        return _channel_textual_descriptions[textdesc.lower().strip()]
+        return channel_textual_descriptions[textdesc.lower().strip()]
     except (KeyError,):
         return None
 
@@ -669,7 +669,7 @@ def get_video_play_length(which_file: Path) -> str:
 
     FIXME! We should probably be returning a numeric duration of some kind.
     """
-    data = run_process(['ffprobe', str(which_file)], print_output=False,
+    data = run_process([pref('ffprobe_loc'), str(which_file)], print_output=False,
                        stderr=subprocess.PIPE, stdout=subprocess.PIPE).stderr
     if "Input #" not in data:
         return ""
@@ -706,7 +706,7 @@ def get_video_frame_size(which_file: Path) -> int:
     assert which_file.exists()
 
     try:
-        data = run_process(['ffprobe', str(which_file)], print_output=False, stderr=subprocess.PIPE,
+        data = run_process([pref('ffprobe_loc'), str(which_file)], print_output=False, stderr=subprocess.PIPE,
                            stdout=subprocess.PIPE).stderr
 
         assert "Input #" in data, "ERROR: ffprobe output does not conform to expected format!"

@@ -244,8 +244,6 @@ class URLResultsWindow(tk.Toplevel):
 
             self.url_list.grid(column=0, row=0, rowspan=4, sticky=(tk.W + tk.S + tk.E + tk.N))
 
-            # FIXME! Double-click to open URL!
-
             ren = self.do_exact_rename_tag if self.parent.parent.exact_rename else self.do_rename_tags_from_stem
             ttk.Button(self, text='Change tagged URL', command=ren).grid(row=1, column=2)
             ttk.Button(self, text='Delete tagged URL', command=self.do_delete_tag).grid(row=2, column=2)

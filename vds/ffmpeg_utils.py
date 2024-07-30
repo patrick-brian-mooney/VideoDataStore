@@ -10,7 +10,6 @@ version. See the file LICENSE.md for details.
 
 import collections
 import functools
-import subprocess
 
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Literal, Optional, Set, Tuple, Type, Union
@@ -33,9 +32,10 @@ def get_ffmpeg_version() -> str:
     try:
         res = utils.run_process([pref('ffmpeg_loc'), "--help"], universal_newlines=True, print_output=False)
         if res.returncode:
-            raise RuntimeError(f"Cannot get ffmpeg version!: got result code {res.returncode}. The system said {res.stdout}")
+            raise RuntimeError(f"Cannot get ffmpeg version!: got result code {res.returncode}. "
+                               f"The system said {res.stdout}")
 
-        lines = [l.strip().casefold() for l in res.stdout.split('\n') if "ffmpeg version" in l.casefold()]
+        lines = [li.strip().casefold() for li in res.stdout.split('\n') if "ffmpeg version" in li.casefold()]
         if not lines:
             raise RuntimeError("Cannot determine FFmpeg version from FFmpeg executable!")
         try:
@@ -69,7 +69,9 @@ def get_argument_parameter(arguments: List[str],
     the list. Similarly, there are other ways that an ARGUMENTS list can be badly
     formed, and this function does not attempt to deal with any of them, either: to
     pick just one example, if -acodec is the last-specified argument in the list and
-    is not followed by an audio codec specifier.
+    is not followed by an audio codec specifier. (This also means that the parameter
+    list is not a valid invocation of ffmpeg, which this function also does not
+    attempt to deal with.)
 
     If WHICH_ARGUMENT does not occur in ARGUMENTS, or is the last argument in the
     ARGUMENTS list, returns None.
@@ -83,7 +85,7 @@ def get_argument_parameter(arguments: List[str],
 
 def set_argument_parameter(arguments: List[str],
                            which_argument: str,
-                           argument_value: Any) -> List[str]:
+                           argument_value: Optional[Any] = None) -> List[str]:
     """Given ARGUMENTS, a list of command-line arguments to be passed to ffmpeg,
     sets the "parameter" for the argument in the list. The "parameter" for a
     command-line argument is the argument following it. For instance, in
@@ -97,6 +99,14 @@ def set_argument_parameter(arguments: List[str],
     In the special case that ARGUMENT_VALUE is None, the WHICH_ARGUMENT argument and
     its parameter are removed from ARGUMENTS. In all other cases, ARGUMENT_VALUE is
     type-coerced to a string, because that's what ffmpeg will expect.
+
+    It is possible in theory for the same command-line argument to appear more than
+    once in the argument list to ffmpeg -- for instance, if a complex filtergraph is
+    applied to an input file to generate multiple output files. Because VDS does not
+    make use of this functionality (at this point), this particular function makes
+    no effort to detect or deal with this situation: it simply replaces the
+    parameter to the first instance it finds of the argument, merrily ignoring any
+    instances that come after it.
 
     ARGUMENTS is both modified in place and returned.
     """
@@ -119,7 +129,7 @@ def set_argument_parameter(arguments: List[str],
     return arguments
 
 
-def set_crop(arguments: Iterable[str],
+def set_crop(arguments: List[str],
              crop_dimensions: utils.Rect) -> List[str]:
     """Modify ARGUMENTS, an iterable of strings, representing the parameters to be
     passed to ffmpeg on the next processing run, so that the CROP option in the -vf
@@ -231,13 +241,13 @@ def validate_codec_specs(opts: List[str]) -> List[str]:
 def is_only_copying_audio(arguments: List[str]) -> bool:
     """Check if audio is being merely copied, rather than recompressed.
     """
-    return (specified_audio_codec(arguments) == "copy")
+    return specified_audio_codec(arguments) == "copy"
 
 
 def is_only_copying_video(arguments: List[str]) -> bool:
     """Check if video is being merely copied, rather than recompressed.
     """
-    return (specified_video_codec(arguments) == 'copy')
+    return specified_video_codec(arguments) == 'copy'
 
 
 def is_only_copying(arguments: List[str]) -> bool:
@@ -251,16 +261,16 @@ def is_only_copying(arguments: List[str]) -> bool:
 
 class FilterChain(collections.abc.MutableMapping):
     """A FilterChain object represents an ffmpeg filterchain in an abstract way that is
-    programmatically easy to work with. A "filterchain" is a kind of parameter to an
-    ffmpeg option in which a series of options specifies a series of operations to
-    be carried out on a specified file during processing.
+    programmatically easy to work with. An ffmpeg "filterchain" is a kind of
+    parameter to an ffmpeg option in which a series of options specifies a series of
+    operations to be carried out on a specified file during processing.
 
     Because the details of filterchain handling can get hairy, this class provides
     a clean, high-level way to deal with these strings that helps hide the internal
     details of what's happening during the process. Create a FilterChain object by
-    passing a string that specifies initial options; use the methods of the object
-    to make changes; then use its as_str() method to export a string representation
-    again.
+    passing a string that specifies initial options, or by passing a list of string
+    parameters; use the methods of the object to make changes; then use its as_str()
+    method to export a string representation again.
 
     The underlying representation of a FilterChain is as a list of tuples stored in
     an instance. FilterChain options encoding a key=value pair use a 2-tuple:
@@ -279,23 +289,51 @@ class FilterChain(collections.abc.MutableMapping):
         present) into the necessary underlying internal representation. For the sake of
         convenience, it accepts either a string that's a comma-separated list (which is
         the representation that's going to be passed to ffmpeg, eventually) or a list of
-        strings (which is the representation that VideoDataStore uses internally).
+        strings (which is the representation that VideoDataStore uses internally) or a
+        list of 1- and 2-tuples of strings (which is the representation that the
+        FilterChain class uses internally).
         """
         self.filterchain = list()
         if params:
-            assert isinstance(params, (str, list)), "Non-string, non-list, non-empty parameter used to initialize a FilterChain!"
+            assert isinstance(params, (str, list)), (f"Non-string, non-list, non-empty parameter {params} "
+                                                     f"(type {params.__class__.name__} used to initialize a "
+                                                     f"FilterChain!")
             if isinstance(params, list):
-                for i in params:
-                    assert isinstance(i, str), "Non-string list element in PARAMS passed to FilterChain.__init__()!"
+                for i, elem in enumerate(params):
+                    assert isinstance(elem, str), (f"Non-string list element {elem} (item # {i}) was in PARAMS "
+                                                   f"passed to FilterChain.__init__()!")
             if isinstance(params, str):
                 params = [i.strip() for i in params.split(',')]
             for item in params:
                 if '=' in item:
-                    assert item.count('=') == 1, "Badly formed parameter string used to initialize a FilterChain: more than one = sign in parameter!"
+                    assert item.count('=') == 1, (f"Badly formed parameter string {item} used to initialize a "
+                                                  f"FilterChain: more than one = sign in parameter!")
                     key, value = item.split('=')
                     self.filterchain.append((key.strip(), value.strip()))
                 else:
                     self.filterchain.append((item.strip(),))
+
+    @classmethod
+    def _from_tuples(cls, tuples: Iterable[Tuple[str]]) -> 'FilterChain':
+        """Alternate constructor: create a FilterChain from a properly formatted series of
+        tuples already arranged in the way that the FilterChain class uses for its
+        internal representation.
+        """
+        assert isinstance(tuples, Iterable), ("Parameters passed to FilterChain._from_tuples are not in the form of an"
+                                              "iterable!")
+        for i, t in enumerate(tuples):
+            assert isinstance(t, tuple), (f"The iterable provided as a constructor to FilterChain._from_tuples contains"
+                                          f" element {t} (type {t.__class__.__name__}) as item #{i}, which is not a "
+                                          f"tuple!")
+            assert 0 < len(t) < 3, (f"The iterable provided as a constructor to FilterChain._from_tuples contains "
+                                    f"a malformed element, {t}, as item #{i}: it is a tuple of length {len(t)}, "
+                                    f"but must be a 1- or a 2-tuple!")
+            assert all([isinstance(elem, str) for elem in t]), (f"Element {t} (#{i}) passed to FilterChain._from_tuples"
+                                                                f" contains non-string components!")
+
+        ret = FilterChain()
+        ret.filterchain = tuples
+        return ret
 
     def clean_filterchain(self) -> None:
         """Does an in-place cleaning and validation of the FilterChain object to ensure it
@@ -303,15 +341,29 @@ class FilterChain(collections.abc.MutableMapping):
 
         Modifies the filterchain in place; returns None.
 
-        # FIXME! Currently, we need to:
-          * ensure 'crop' comes before 'scale'
+        Currently, it:
+          * Ensures 'crop' comes before 'scale'. (If 'crop' occurs multiple times, then
+            only the first instance is moved before 'scale', on the theory that multiple
+            crops might be sensible under some workflows.)
+          * That's it, for now.
         """
-        pass
+        crop_pos = self.index('crop', all_occurrences=True, error_if_not_found=False)
+        if crop_pos:
+            scale_pos = self.index('scale', all_occurrences=True, error_if_not_found=False)
+            if scale_pos:
+                if scale_pos[0] < crop_pos[0]:
+                    # we need to put the 'crop' filter before the 'scale' filter
+                    scale_pos, crop_pos = scale_pos[0], crop_pos[0]
+                    old = self.filterchain[:]
+                    crop_tuple = old[crop_pos]
+                    # now, produce a copy without the 'crop' tuple
+                    new = old[:crop_pos] + old[1 + crop_pos:]
+                    # now, add the 'crop' back in before the 'scale' command -- which will definitely not have moved
+                    self.filterchain = new[:scale_pos] + [crop_tuple] + new[scale_pos:]
 
     def as_str(self) -> str:
         """Produce an as-string filterchain representation.
         """
-        self.clean_filterchain()
         ret = ""
         for item in self.filterchain:
             assert 0 < len(item) < 3, "Underlying representation of a FilterChain contains malformed items!"
@@ -334,9 +386,9 @@ class FilterChain(collections.abc.MutableMapping):
     def __repr__(self) -> str:
         return f"FilterChain({self.as_str()})"
 
-    def __getitem__(self, key: str,
+    def __getitem__(self, key: Union[str, int, slice],
                     only_first: bool = True,
-                    forgive_missing: bool = False) -> Union[str, List[str], bool, List[bool], None]:
+                    forgive_missing: bool = False) -> Union[str, List[str], bool, List[bool], None, 'FilterChain']:
         """Goes through the items in the FilterChain's underlying representation,
         looking for KEY. If KEY is not in the underlying FilterChain, raises KeyError
         if FORGIVE_MISSING is False (the default). Indexing a missing key returns None
@@ -361,44 +413,63 @@ class FilterChain(collections.abc.MutableMapping):
         that the underlying filterchain both uses the flag as an equals-separated
         key-value pair and as a flag with no options. This function makes no effort
         to avoid this situation, even though the underlying filterchain is probably
-        faulty from FFmpeg's point of view. The Right Thing To Do here is not to
+        faulty from ffmpeg's point of view. The Right Thing To Do here is not to
         confuse flags with key-value pairs in the first place. The FilterChain object
         does not attempt to save you from making that mistake.
 
-        This method never returns False, though it does sometimes return None.
+        A FilterChain can also be indexed *numerically*, as if it were a sequence
+        instead of a dictionary. This means that KEY can also be an integer or a slice.
+        This returns a new FilterChain with the relevant item(s). This is primarily a
+        convenience for the FilterChain class itself, but other code is also welcome to
+        use it. In this case, ONLY_FIRST and FORGIVE_MISSING are nonsensical and must be
+        left at their default values.
         """
-        try:
-            if not self.filterchain:        # Underlying representation is Falsey? FilterChain does not contain KEY.
-                raise KeyError(f"FilterChain {self} does not contain key: {key.strip()}")
-            assert isinstance(self.filterchain, list), f"FilterChain {self} has corrupt non-list underlying representation {self.filterchain}!"
+        if isinstance(key, str):
+            try:
+                if not self.filterchain:        # Underlying representation is Falsey? FilterChain does not contain KEY.
+                    raise KeyError(f"FilterChain {self} does not contain key: {key.strip()}")
+                assert isinstance(self.filterchain, list), (f"FilterChain {self} has corrupt non-list underlying "
+                                                            f"representation {self.filterchain}!")
 
-            ret = list()
+                ret = list()
 
-            for item in self.filterchain:
-                assert len(item) < 3, f"FilterChain {self} has malformed underlying representation containing too many components in parameter {item}!"
-                if len(item) == 2:
-                    rep_key, value = item
-                    if rep_key.strip() != key.strip():
-                        continue
-                    if only_first:
-                        return value.strip()
-                    ret.append(value.strip())
-                else:
-                    if key.strip() == item[0].strip():
+                for item in self.filterchain:
+                    assert len(item) < 3, (f"FilterChain {self} has malformed underlying representation containing too "
+                                           f"many components in parameter {item}!")
+                    if len(item) == 2:
+                        rep_key, value = item
+                        if rep_key.strip() != key.strip():
+                            continue
                         if only_first:
-                            return True
-                        else:
-                            ret.append(True)
+                            return value.strip()
+                        ret.append(value.strip())
+                    else:
+                        if key.strip() == item[0].strip():
+                            if only_first:
+                                return True
+                            else:
+                                ret.append(True)
 
-            if (only_first) or (not ret):       # If we had found anything, we'd have already returned it.
-                raise KeyError(f"FilterChain {self} does not contain key {key.strip().upper()}")
-            if len(ret) > 1:
-                return ret
-            return ret[0]
-        except KeyError:
+                if only_first or (not ret):       # If we had found anything, we'd have already returned it.
+                    raise KeyError(f"FilterChain {self} does not contain key {key.strip().upper()}")
+                if len(ret) > 1:
+                    return ret
+                return ret[0]
+            except KeyError:
+                if forgive_missing:
+                    return None
+                raise
+        else:
+            assert isinstance(key, (int, slice))
+            if not only_first:
+                raise ValueError("ONLY_FIRST cannot be specified when indexing a FilterChain numerically!")
             if forgive_missing:
-                return None
-            raise
+                raise ValueError("FORGIVE_MISSING cannot be specified when indexing a FilterChain numerically!")
+
+            if isinstance(key, slice):      # the simple case: List[Tuple[str]][slice] gives List[Tuple[str]]
+                return FilterChain._from_tuples(self.filterchain[key])
+            else:           # key is an int; slightly different because List[Tuple[str]][int] gives Tuple[str]
+                return FilterChain._from_tuples([self.filterchain[key]])
 
     def get_first(self, key: str) -> Union[str, bool, None]:
         """Get only the first result when indexing SELF for KEY. Returns a string value if
@@ -458,6 +529,9 @@ class FilterChain(collections.abc.MutableMapping):
         is placed immediately before the first-occurring item from BEFORE, if any occur.
         If none do, the new key-value pair is placed at the end. In neither case are any
         other occurrences of the key touched.
+
+        __getitem__ allows passing a numeric or slice-based key as a convenience, but
+        *this* function does not offer that possibility.
         """
         assert isinstance(key, str), "Non-string KEY passed to FilterChain.__setitem__() !"
         if not value:
@@ -525,12 +599,14 @@ class FilterChain(collections.abc.MutableMapping):
         nothing. If it is not set, add it to the end of the current FilterChain plan.
         """
         self.__setitem__(key, value=(), allow_repeated=False)
+        self.clean_filterchain()
 
     def append_flag(self, key: str) -> None:
         """Sets a flag-type option in SELF, named by KEY. It does not matter if the flag is
         already set; it adds the flag to the end of the current FilterChain plan anyway.
         """
         self.__setitem__(key, value=(), allow_repeated=True)
+        self.clean_filterchain()
 
     def set_key_value_pair(self, key: str,
                            value: str,
@@ -540,6 +616,7 @@ class FilterChain(collections.abc.MutableMapping):
         to __setitem__().
         """
         self.__setitem__(key=key, value=value, allow_repeated=allow_repeated, before=before)
+        self.clean_filterchain()
 
     def __delitem__(self, key: str,
                     only_first: bool = False) -> None:
@@ -565,32 +642,34 @@ class FilterChain(collections.abc.MutableMapping):
                     new_filterchain.append(tuple([item.strip() for item in i]))
         finally:
             self.filterchain = new_filterchain
+        self.clean_filterchain()
 
     def del_first(self, key: str) -> None:
         """Deletes only the first instance of KEY from the SELF FilterChain.
         """
         self.__delitem__(key, only_first=True)
+        self.clean_filterchain()
 
     def del_all(self, key: str) -> None:
         """Deletes all instances of KEY from the SELF FilterChain.
         """
         self.__delitem__(key, only_first=False)
+        self.clean_filterchain()
 
     def index(self, what: str,
               all_occurrences: bool = False,
               error_if_not_found: bool = True) -> Union[int, List[int], None]:
         """Returns the (zero-based) index where the key WHAT occurs in the SELF
-        filterchain, if it does occur.
-
-        If ERROR_IF_NOT_FOUND is True, raises ValueError if WHAT does not occur in the
-        filterchain. Otherwise, returns None (if ALL_OCCURRENCES is False) or an empty
-        list (if ALL_OCCURRENCES is True).
+        filterchain, if it does in fact occur and if ALL_OCCURRENCES is False.
 
         If ALL_OCCURRENCES is True, returns a list of all indices in the filterchain
         where WHAT occurs as a key, instead of the index of the first item only. If WHAT
         occurs only once, the list will be of one item; if it does not occur at all and
-        ERROR_IF_NOT_FOUND is False, it will be a list of zero items. (If it does not
-        occur at all and ERROR_IF_NOT_FOUND is True, ValueError will be raised instead.)
+        ERROR_IF_NOT_FOUND is False, it will be a list of zero items.
+
+        If ERROR_IF_NOT_FOUND is True, raises ValueError if WHAT does not occur in the
+        filterchain. Otherwise, returns None (if ALL_OCCURRENCES is False) or an empty
+        list (if ALL_OCCURRENCES is True).
         """
         keys = [i[0] for i in self.filterchain]
         if what not in keys:
@@ -611,6 +690,10 @@ class FilterChain(collections.abc.MutableMapping):
 
     def __len__(self):
         return len(self.filterchain)
+
+    def __add__(self, other: 'FilterChain') -> 'FilterChain':
+        assert isinstance(other, FilterChain), "FilterChains can only be added to other FilterChains!"
+        return FilterChain._from_tuples(self.filterchain + other.filterchain)
 
 
 def get_video_filterchain(arguments: List[str]) -> FilterChain:
@@ -654,20 +737,25 @@ def get_video_dim_after_processing(which_db: 'MetadataStore',
                                    which_file: Path) -> Tuple[int, int]:
     """Returns a (width, height) tuple indicating the size that the video will be after
     processing occurs. Takes resizing into account.
-
-    #FIXME: Does not take planned clipping into account, but it should.
     """
     filters = get_video_filterchain(which_db[which_file]['next_processing'])
     movie_metadata = which_db[which_file]['movie_metadata']
     if frame_size_is_changing(which_db, which_file):
         if 'scale' in filters:
             return tuple(int(n.strip()) for n in filters['scale'].split(':'))
+        elif 'crop' in filters:
+            # format is: {self.width}:{self.height}:{self.left}:{self.top}
+            width, height, l, r = filters['crop'].split(':')
+            return int(width.strip()), int(height.strip())
 
-    return (movie_metadata['frame width'], movie_metadata['frame height'])
+    return movie_metadata['frame width'], movie_metadata['frame height']
 
 
 def video_duration_from_ffprobe(which_video: Union[Path, str]) -> Union[float, Type[BaseException]]:
     """Use ffprobe to get the duration of the movie in seconds.
+
+    If ffprobe cannot determine the length of the movie, return the Exception object
+    generated during the process, instead.
     """
     assert which_video
     cmd = [pref('ffprobe_loc'), "-v", "error", "-show_entries", "format=duration", "-of",
@@ -675,7 +763,8 @@ def video_duration_from_ffprobe(which_video: Union[Path, str]) -> Union[float, T
     try:
         res = utils.run_process(cmd, universal_newlines=True)
         if res.returncode:
-            raise RuntimeError(f"Cannot get duration of file {which_video}: got result code {res.returncode}. The system said {res.stdout}")
+            raise RuntimeError(f"Cannot get duration of file {which_video}: got result code {res.returncode}. "
+                               f"The system said {res.stdout}")
         else:
             return float(res.stdout)
     except (Exception,) as errrr:
@@ -690,9 +779,9 @@ def _get_codec_list_text(direction: Literal['encode', 'decode']) -> List[str]:
     """
     data = utils.run_process(['ffmpeg', f'-{direction}rs'], print_output=False)
     lines = data.stdout.split('\n')
-    sep = [l for l in lines if "------" in l]
+    sep = [lines for lines in lines if "------" in lines]
     begin = 1 + lines.index(sep[0])
-    return [l for l in lines[begin:] if l.strip()]
+    return [lines for lines in lines[begin:] if lines.strip()]
 
 
 @functools.lru_cache
@@ -703,10 +792,10 @@ def get_codecs(kind: Literal['audio', 'video', 'subtitle', 'all'],
     Parses FFmpeg output directly and is therefore rather fragile. #FIXME
     """
     selectors = {
-        'audio': lambda flags: flags[0] == 'A',
-        'video': lambda flags: flags[0] == 'V',
-        'subtitle': lambda flags: flags[0] == 'S',
-        'all': lambda flags: True,
+        'audio': lambda flgs: flgs[0] == 'A',
+        'video': lambda flgs: flgs[0] == 'V',
+        'subtitle': lambda flgs: flgs[0] == 'S',
+        'all': lambda flgs: True,
     }
 
     t_sel = selectors[kind]
@@ -716,14 +805,14 @@ def get_codecs(kind: Literal['audio', 'video', 'subtitle', 'all'],
         codec_text = _get_codec_list_text('encode') + _get_codec_list_text('decode')
     else:
         codec_text = _get_codec_list_text(direction)
-    for c in codec_text:
+    for codec in codec_text:
         try:
-            if c.strip():
-                flags, identifier, text_name = c[:8].strip(), c[8:29].strip(), c[29:].strip()
+            if codec.strip():
+                flags, identifier, text_name = codec[:8].strip(), codec[8:29].strip(), codec[29:].strip()
         except (IndexError,):
             continue
         else:
-            if (flags and identifier and text_name):
+            if flags and identifier and text_name:
                 if t_sel(flags):
                     codecs += [(flags, identifier, text_name)]
 
@@ -740,14 +829,14 @@ def get_codec_lists() -> Tuple[Set[str], Set[str], Set[str]]:
     Does not make any attempt to distinguish between codecs for encoding and
     codecs for decoding.
     """
-    return ({c[1] for c in get_codecs('audio', 'all')},
-            {c[1] for c in get_codecs('video', 'all')},
-            {c[1] for c in get_codecs('subtitle', 'all')})
+    return ({codec[1] for codec in get_codecs('audio', 'all')},
+            {codec[1] for codec in get_codecs('video', 'all')},
+            {codec[1] for codec in get_codecs('subtitle', 'all')})
 
 
 @functools.lru_cache(maxsize=None)
 def get_ffmpeg_presets() -> List[str]:
-    """Return a list of available encoding presets that the currently installed FFmpeg
+    """Return a list of available encoding presets that the currently installed ffmpeg
     supports. Construct this list by running FFmpeg and parsing its output.
 
     We cache the results the first time this function is called because the results
@@ -758,8 +847,8 @@ def get_ffmpeg_presets() -> List[str]:
     data = utils.run_process([pref('ffmpeg_loc'), '-hide_banner', '-f', 'lavfi', '-i', 'nullsrc',
                               '-c:v', 'libx264', '-preset', 'help', '-f', 'mp4', '-'], print_output=False)
     output = data.stdout.strip().casefold()
-    lines = [l.strip() for l in output.split('\n') if l.strip()]
-    relevant_lines = [l for l in lines if "possible presets:" in l]
+    lines = [line.strip() for line in output.split('\n') if line.strip()]
+    relevant_lines = [lines for lines in lines if "possible presets:" in lines]
     if not relevant_lines:
         return list()
     line = relevant_lines[0]
@@ -773,16 +862,30 @@ def get_audio_codec_encoding_sample_rates(codec: str) -> Tuple[int]:
 
     Parses FFmpeg output directly and therefore is rather fragile. #FIXME
     """
-    assert codec in {i[1] for i in get_codecs('audio', 'encode')}, f"ERROR! {codec.strip().upper()} is not a codec that can be used for audio encoding!"
+    if codec not in {i[1] for i in get_codecs('audio', 'encode')}:
+        raise RuntimeError(f"ERROR! {codec.strip().upper()} is not a codec that can be used for audio encoding!")
     data = utils.run_process(['ffmpeg', '-h', f'encoder={codec}'], print_output=False).stdout.strip()
-    output_lines = [l.strip().casefold() for l in data.split('\n') if l.strip()]
-    relevant_line = [l for l in output_lines if l.startswith('supported sample rates:')][0]
+    output_lines = [line.strip().casefold() for line in data.split('\n') if line.strip()]
+    relevant_line = [line for line in output_lines if line.startswith('supported sample rates:')][0]
     rates = [int(r) for r in relevant_line[len('supported sample rates:'):].strip().split(' ')]
     return tuple(sorted(rates))
 
 
 if __name__ == "__main__":
     print("Running self-test code")
+    b = FilterChain(['scale=1202:676', 'crop=504:391:29:15'])
+    print(b)
+    print(b[:])
+    print(b[1])
+    print(b[0])
+    print(b[0:])
+
+    b.clean_filterchain()
+    print(b, '\n\n\n\n\n')
+
+    c = FilterChain(['herp=derp',]) + b + FilterChain(['why=not'])
+    c.clean_filterchain()
+
     a = FilterChain('hflip,scale=640:360')
     a.__setitem__('vflip', ())
     print(a)
