@@ -89,29 +89,29 @@ class PrefsWindow(tk.Toplevel):
         'file locations':
             [
                 {'label': 'ffmpeg_loc', 'validator': gd.executable_file_validator,
-                 'kind': Path, 'masseuse':gd.none_or_str, 'display': 'location of FFmpeg',
+                 'kind': Path, 'masseuse': gd.none_or_str, 'display': 'location of FFmpeg',
                  'tooltip':
                      f'Full path to the ffmpeg{".exe" if utils.running_under_windows() else ""} program.'
                  },
                 {'label': 'ffprobe_loc', 'validator': gd.executable_file_validator,
-                 'kind': Path, 'masseuse':gd.none_or_str, 'display': 'location of FFprobe',
+                 'kind': Path, 'masseuse': gd.none_or_str, 'display': 'location of FFprobe',
                  'tooltip':
                      f'Full path to the ffprobe{".exe" if utils.running_under_windows() else ""} program.'
                  },
                 {'label': 'nice_loc', 'validator': gd.executable_file_validator,
-                 'kind': Path, 'masseuse':gd.none_or_str, 'display': 'location of nice',
+                 'kind': Path, 'masseuse': gd.none_or_str, 'display': 'location of nice',
                  'tooltip':
                      'Full path to the "nice" program. As there is no equivalent to "nice" under Windows, should '
                      'be left blank under that operating system.'
                  },
                 {'label': 'plugins_loc', 'validator': gd.directory_exists_validator,
-                 'kind': Path, 'masseuse':gd.none_or_str, 'display': 'plugins directory',
+                 'kind': Path, 'masseuse': gd.none_or_str, 'display': 'plugins directory',
                  'tooltip':
                      'Path (either full, or relative to the VideoDataStore installation folder) to the VideoDataStore'
                      ' "plugins" directory.'
                  },
                 {'label': 'media-viewer', 'validator': gd.executable_file_validator,
-                 'kind': Path, 'masseuse':gd.none_or_str, 'display': 'location of media viewer',
+                 'kind': Path, 'masseuse': gd.none_or_str, 'display': 'location of media viewer',
                  'tooltip':
                      'Full path to your preferred media-playing application.'
                  },
@@ -235,11 +235,10 @@ class PrefsWindow(tk.Toplevel):
             [
                 {'label': 'num_ffmpeg_threads', 'kind': int, 'display': 'Number of FFmpeg threads',
                  'tooltip':
-                     'Number of threads to ask FFmpeg to use while encoding. This should be a small number, less than'
+                     'Number of threads to ask FFmpeg to use while encoding. This should be a small number, less than '
                      'the total number of processors (or cores) on your system. A lower number will make your computer'
-                     'more usable for other tasks while FFmpeg is encoding; a higher number (up to a point) will'
-                     'result in FFmpeg finishing sooner.'}
-                ,
+                     ' more usable for other tasks while FFmpeg is encoding; a higher number (up to a point) will '
+                     'result in FFmpeg finishing sooner.'},
                 {'label': 'nice_value', 'kind': int, 'display': 'Niceness parameter',
                  'validator': gd.bounded_integer_validator_factory(-20, 19),
                  'tooltip':

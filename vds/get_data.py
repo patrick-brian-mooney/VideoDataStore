@@ -32,7 +32,7 @@ import tkinter.simpledialog as simpledialog
 import tkinter.ttk as ttk
 
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Literal, Optional, Type, Union
+from typing import Any, Callable, Collection, Dict, Iterable, List, Literal, Optional, Type, Union
 
 import vds.gui_utils as gu
 import vds.ffmpeg_utils as fu
@@ -74,7 +74,8 @@ def is_valid_extension(value: Any) -> bool:
         assert value.strip().startswith('.')
         assert len(value.strip()) > 1
     except (AssertionError,):
-        gu.error_message_box(f"A file extension needs to start with a dot and contain at least one more character!", None)
+        gu.error_message_box(f"A file extension needs to start with a dot and contain at least one more character!",
+                             None)
         return False
     return True
 
@@ -92,7 +93,7 @@ def ffmpeg_preset_validator_func(value: Any) -> bool:
     return True
 
 
-def is_valid_encoding_codec(value: Any, kind: str) -> bool:
+def is_valid_encoding_codec(value: Any, kind: Literal['audio', 'video', 'subtitle', 'all']) -> bool:
     try:
         if not isinstance(value, str):
             value = str(value)
@@ -185,7 +186,8 @@ def bounded_integer_validator_factory(lower: int, upper: int) -> Callable:
                 value = int(value)
             assert lower <= value <= upper
         except (AssertionError, ValueError, TypeError) as errrr:
-            gu.error_message_box(f"The value {value} is not valid! It must be an integer between {lower} and {upper}.")
+            gu.error_message_box(explanatory_text=f"The value {value} is not valid! It must be an integer between "
+                                                  f"{lower} and {upper}.", system_error=errrr)
             return False
         return True
 
@@ -393,7 +395,7 @@ class DataGetter(ttk.Frame, gu.AbstractUnifiedWidget):
 
         For Separator:
             0   1               2               3
-        (blank) (a ttk.Spearator across both)   (blank)
+        (blank) (a ttk.Separator across both)   (blank)
 
         For embedded DataGetter panes:
             0   1               2               3
@@ -413,7 +415,11 @@ class DataGetter(ttk.Frame, gu.AbstractUnifiedWidget):
             if constraints['tooltip']:
                 assert isinstance(constraints['tooltip'], str)
             if 'addfunc' in constraints:
-                assert constraints['kind'] == gu.EditableListPane, f"ERROR! An addfunc parameter was specified to the DataGetter constructor for the prompt '{name}', but this prompt is supposed to be of type {constraints['kind']}, not type EditableListPane!"
+                assert constraints['kind'] == gu.EditableListPane, (f"ERROR! An addfunc parameter was specified to the "
+                                                                    f"DataGetter constructor for the prompt '{name}', "
+                                                                    f"but this prompt is supposed to be of type "
+                                                                    f"{constraints['kind']}, not type "
+                                                                    f"EditableListPane!")
 
             if constraints['kind'] not in (bool, DataGetter, Separator):    # these don't get a label
                 label_field = ttk.Label(grid, text=(name.strip() + ": " if name.strip() else name.strip()))
@@ -445,22 +451,28 @@ class DataGetter(ttk.Frame, gu.AbstractUnifiedWidget):
             elif constraints['kind'] == Path:
                 content_field = gu.WrappedEntry(grid, width=40)
                 content_field.grid(column=2, row=row_num, sticky=(tk.W + tk.E))
-                choose_file_button = ttk.Button(grid, text="Choose ...", command=fill_selected_file_path_button_factory(content_field))
+                choose_file_button = ttk.Button(grid, text="Choose ...",
+                                                command=fill_selected_file_path_button_factory(content_field))
                 choose_file_button.grid(column=3, row=row_num, sticky=(tk.W + tk.E))
 
             elif constraints['kind'] == 'pathdir':
                 content_field = gu.WrappedEntry(grid, width=40)
                 content_field.grid(column=2, row=row_num, sticky=(tk.W + tk.E))
-                choose_file_button = ttk.Button(grid, text="Choose ...", command=fill_selected_directory_path_button_factory(content_field))
+                choose_file_button = ttk.Button(grid, text="Choose ...",
+                                                command=fill_selected_directory_path_button_factory(content_field))
                 choose_file_button.grid(column=3, row=row_num, sticky=(tk.W + tk.E))
 
             elif constraints['kind'] == list:
-                assert constraints['validator'] is None, f"Item {name} requested from DataGetter is a ListBox, but was passed a VALIDATOR function, which is not allowed!"
-                assert isinstance(constraints['initial'], Iterable), f"Item {name} requested from DataGetter is supposed to be a Combobox, but specified Combobox options don't make sense"
-                assert len(constraints['initial']) >= 1, f"Item {name} is supposed to be a ListBox, but fewer than one option were provided to the constructor!"
+                assert constraints['validator'] is None, (f"Item {name} requested from DataGetter is a ListBox, but was"
+                                                          f" passed a VALIDATOR function, which is not allowed!")
+                assert isinstance(constraints['initial'], Iterable), (f"Item {name} requested from DataGetter is "
+                                                                      f"supposed to be a Combobox, but specified "
+                                                                      f"Combobox options don't make sense")
+                assert len(constraints['initial']) >= 1, (f"Item {name} is supposed to be a ListBox, but fewer than "
+                                                          f"one option were provided to the constructor!")
 
                 content_field = gu.WrappedCombobox(grid, height=min(5, len(constraints['initial'])),
-                                                 exportselection=False)
+                                                   exportselection=False)
                 content_field['values'] = constraints['initial']
                 content_field.state(['readonly'])
                 content_field.bind('<<ComboboxSelected>>', lambda *args: content_field.selection_clear())
@@ -514,13 +526,16 @@ class DataGetter(ttk.Frame, gu.AbstractUnifiedWidget):
                 constraints['tooltip'] = gu.Tooltip(content_field, tooltip)
 
             if ('initial' in constraints) and (constraints['initial'] is not None):
-                if isinstance(constraints['initial'], str) and (isinstance(constraints['kind'], type)) and (constraints['kind'] != str):
-                    try:
-                        _ = constraints['kind'](constraints['initial'])
-                    except (ValueError,):
-                        raise ValueError(f'DataGetter was requested to get data of type {constraints["kind"]} for '
-                                         f'label {name} but passed incompatible initial value {constraints["initial"]}'
-                                         f' of type {constraints["initial"].__class__.__name__}!')
+                if isinstance(constraints['initial'], str):
+                    if isinstance(constraints['kind'], type):
+                        if constraints['kind'] != str:
+                            try:
+                                _ = constraints['kind'](constraints['initial'])
+                            except (ValueError,):
+                                raise ValueError(f'DataGetter was requested to get data of type {constraints["kind"]} '
+                                                 f'for label {name} but passed incompatible initial value '
+                                                 f'{constraints["initial"]} of type '
+                                                 f'{constraints["initial"].__class__.__name__}!')
 
                 if do_validate_defaults:
                     if (constraints['validator']) and (not constraints['validator'](constraints['initial'])):
@@ -560,7 +575,9 @@ class DataGetter(ttk.Frame, gu.AbstractUnifiedWidget):
                     try:
                         _ = constraints['widget']._getval()
                     except (ValueError,) as errrr:
-                        gu.error_message_box(f'Cannot break the entered text "{constraints["widget"].params_field}" down into components.', None)
+                        gu.error_message_box(explanatory_text=f'Cannot break the entered text '
+                                                              f'"{constraints["widget"].params_field}" down into '
+                                                              f'components.', system_error=errrr)
                         return False
                 elif constraints['kind'] in ('pathdir',):
                     _ = Path(constraints['widget']._getval())
@@ -570,10 +587,11 @@ class DataGetter(ttk.Frame, gu.AbstractUnifiedWidget):
                 elif constraints['kind'] not in (bool, list, 'text'):
                     _ = constraints['kind'](constraints['widget']._getval())
             except (ValueError,) as errrr:
-                gu.error_message_box(f"Parameter {name} needs to be of type {constraints['kind'].__name__}!", errrr)
+                gu.error_message_box(explanatory_text=f"Parameter {name} needs to be of type "
+                                     f"{constraints['kind'].__name__}!", system_error=errrr)
                 return False
             except (BaseException,) as errrr:
-                gu.error_message_box(f"Unable to complete task! The system said: {errrr}")
+                gu.error_message_box(explanatory_text="Unable to complete task!", system_error=errrr)
             if constraints['validator']:
                 if not constraints['validator'](constraints['widget']._getval()):
                     return False
@@ -845,7 +863,7 @@ def get_data_from_user(data_needed: Dict[str, dict],
         pass
 
     data_form_window = DataEntryWindow()
-    returned_data = None
+    returned_data: Optional[Dict] = None
 
     def handle_ok():
         """Handle the OK button: destroy the window and, if there have been any changes,
@@ -885,8 +903,7 @@ def get_data_from_user(data_needed: Dict[str, dict],
         return False
 
 
-def do_tag_files(which_files: Iterable[Path],
-                 which_database: mh.MetadataStore) -> Union[List[str], bool, None]:
+def do_tag_files(which_files: Collection[Path]) -> Union[List[str], bool, None]:
     """Assemble a dialog box to ask for tags that will be applied to each file in
     WHICH_FILES. The tags are entered in a single text field, space-separated;
     POSIX-shell-like quoting allows whitespace inside of tags.
@@ -907,7 +924,8 @@ def do_tag_files(which_files: Iterable[Path],
         '':
             {'kind': 'text',
              'validator': None,
-             'initial': f"Enter tags for {'these' if multiple else 'this'} {len(which_files)} file{'s' if multiple else ''}",
+             'initial': f"Enter tags for {'these' if multiple else 'this'} {len(which_files)} "
+                        f"file{'s' if multiple else ''}",
              },
         "Tags to add":
             {'kind': gu.FileTaggerPane, 'validator': None, 'initial': None,
@@ -936,9 +954,11 @@ def schedule_video_resize(which_database: mh.MetadataStore,
                     'kind': int,
                     'validator': positive_integer_validator_func,
                     'initial': which_database[which_file]['movie_metadata']['frame width']
-                }}, window_title=f"New video dimensions for {utils.relative_to_with_name(which_database.file_location, which_file)}")
+                }}, window_title=f"New video dimensions for "
+                                 f"{utils.relative_to_with_name(which_database.file_location, which_file)}")
     if data:
-        which_database.schedule_video_resize(which_file, new_height=data['height'], new_width=data['width'], suppress_write=True)
+        which_database.schedule_video_resize(which_file, new_height=data['height'],
+                                             new_width=data['width'], suppress_write=True)
 
 
 def schedule_audio_downsampling(which_database: mh.MetadataStore,
@@ -980,7 +1000,8 @@ def schedule_aspect_ratio_change(database: mh.MetadataStore,
                                      'initial': ['16:9', '4:3', '1:1', '16:10', '2.21:1', '2.35:1', '2.39:1', '5:4',
                                                  '9:16', '3:4', '10:16', '1:2.21', '1:2.35', '1:2.39', '4:5'],
                                      'tooltip':
-                                         'The new (width-to-height) aspect ratio for the video, after it is processed.'},
+                                         'The new (width-to-height) aspect ratio for the video, after it '
+                                         'is processed.'},
                 're-encode video': {'kind': bool, 'validator': None, 'initial': True,
                                     'tooltip':
                                         'Re-encoding video is time-consuming and lossy, but works in all video '
@@ -1023,9 +1044,11 @@ def _schedule_cut(database: mh.MetadataStore,
         just_saved = False
         database.ensure_next_processing(f)
         old_params = database[f]['next_processing']
-        already_reencoding, selected_vcodec = not fu.is_only_copying_video(old_params), fu.specified_video_codec(old_params)
+        already_reencoding = not fu.is_only_copying_video(old_params)
+        selected_vcodec = fu.specified_video_codec(old_params)
         dn = {'seconds to trim': {'kind': str, 'initial': 0,
-                                  'validator': positive_number_validator_func,  #FIXME! should be possible to enter a HH:MM:SS.frac string!
+                                  # FIXME! should be possible to enter a HH:MM:SS.frac string!
+                                  'validator': positive_number_validator_func,
                                   'tooltip':
                                       'Re-encoding is slow and degrades quality, but ensures the cut is exactly at the '
                                       'specified time; choosing not to re-encode might mean the cut has to be moved '
@@ -1050,7 +1073,7 @@ def _schedule_cut(database: mh.MetadataStore,
                 new_params = fu.set_argument_parameter(new_params, '-vcodec', pref('default_video_codec'))
             else:
                 new_params = fu.set_argument_parameter(new_params, '-vcodec', 'copy')
-            selected_vcodec = fu.specified_video_codec(new_params)
+
         new_params = fu.set_argument_parameter(new_params, command_line_switch, data['seconds to trim'])
         database[f]['next_processing'] = new_params
         if ((i + 1) % 10) == 0:
@@ -1085,9 +1108,13 @@ def schedule_end_cut(database: mh.MetadataStore,
 def generic_change_ffmpeg_parameters(which_database: mh.MetadataStore,
                                      which_file: Path) -> None:
     """Prompt the user to free-enter parameters to be passed to ffmpeg on the next
-    processing run. Does no validation.
+    processing run. Does no validation whatsoever.
     """
-    already_sched_params = which_database[which_file]['next_processing'] if ('next_processing' in which_database[which_file]) else list()
+    if 'next_processing' in which_database[which_file]:
+        already_sched_params = which_database[which_file]['next_processing']
+    else:
+        already_sched_params = list()
+
     data = get_data_from_user(data_needed={
         'parameters':
             {'kind': str,
@@ -1140,7 +1167,10 @@ def rename_tag(database: mh.MetadataStore, main_window: 'MainWindow',
         return False
 
     changed = 0
-    cmp_func = utils.case_insensitive_tag_comparator if (data['case-insensitive match']) else utils.case_sensitive_tag_comparator
+    if data['case-insensitive match']:
+        cmp_func = utils.case_insensitive_tag_comparator
+    else:
+        cmp_func = utils.case_sensitive_tag_comparator
     to_rename, rename_to = data['tag to rename'], data['rename to']
 
     which_files = database.get_files_with_tag(to_rename)

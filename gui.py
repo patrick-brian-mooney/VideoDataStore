@@ -10,7 +10,8 @@ version. See the file LICENSE.md for details.
 
 
 try:
-    import pyximport; pyximport.install()           # FIXME! decide whether we actually want to do this
+    import pyximport
+    pyximport.install()           # FIXME! decide whether we actually want to do this
 except ImportError:
     pass
 
@@ -30,7 +31,7 @@ import sys
 import textwrap
 import time
 
-from typing import Callable, Generator, Iterable, List, Literal, Optional, Tuple, Type, Union
+from typing import Callable, Generator, Iterable, List, Literal, Optional, Sequence, Tuple, Type, Union
 
 import tkinter as tk
 from tkinter import ttk
@@ -82,9 +83,9 @@ class MainTreeview(gu.FlexibleTreeview):
         """Handle the 'delete video' command by getting the ID of the currently
         selected video and passing that off to self.delete_video().
         """
-        for id in self._root().yield_current_selection():
-            self.delete_video(id, suppress_write=True)
-            self.master.delete_list_item(id)
+        for file_id in self._root().yield_current_selection():
+            self.delete_video(file_id, suppress_write=True)
+            self.master.delete_list_item(file_id)
         if not suppress_write:
             self.master.master.master.displayed_database.write_data()
 
@@ -101,7 +102,8 @@ class MainTreeview(gu.FlexibleTreeview):
         copy of the same window.
         """
         if len(self._root().entire_current_selection()) > pref('max-windows-opened-unwarned'):
-            if not gu.confirm_prompt(f"Really open {len(self._root().entire_current_selection())} windows?", parent=self):
+            if not gu.confirm_prompt(f"Really open {len(self._root().entire_current_selection())} windows?",
+                                     parent=self):
                 self._root().set_window_status_to_canceled()
                 return
         for f in self._root().yield_current_selection():
@@ -130,8 +132,8 @@ class MainTreeview(gu.FlexibleTreeview):
             return
         data_requested = {
             'Playlist type': {'kind': list,
-                               'validator': None,
-                               'initial': ['.m3u, relative', '.m3u, absolute', '.m3u8, relative', '.m3u8, absolute'],
+                              'validator': None,
+                              'initial': ['.m3u, relative', '.m3u, absolute', '.m3u8, relative', '.m3u8, absolute'],
                               'tooltip':
                                   'Playlists in .m3u8 format are encoded using Unicode\'s UTF-8 encoding scheme; '
                                   'playlists in .m3u format are encoded in your operating system\'s native encoding'
@@ -156,20 +158,23 @@ class MainTreeview(gu.FlexibleTreeview):
                     'kind': list, 'validator': None, 'initial': list(pref('helper-apps').keys()),
                     'tooltip':
                         'If "Open palylist in helper app" is checked above, this program will be used to open the '
-                        'playlist after it is created.',}})
+                        'playlist after it is created.',
+                }}
+            )
+
         data = gd.get_data_from_user(data_needed=data_requested,
                                      window_title=f'Create playlist for {len(which_files)} files...')
         if not data:
             self._root().set_window_status_to_canceled(True, True)
             return
         if data['Playlist type'] == '.m3u, relative':
-            format, relative = 'm3u', True
+            fmt, relative = 'm3u', True
         elif data['Playlist type'] == '.m3u, absolute':
-            format, relative = 'm3u', False
+            fmt, relative = 'm3u', False
         elif data['Playlist type'] == '.m3u8, relative':
-            format, relative = 'm3u8', True
+            fmt, relative = 'm3u8', True
         elif data['Playlist type'] == '.m3u8, absolute':
-            format, relative = 'm3u8', False
+            fmt, relative = 'm3u8', False
         else:
             raise RuntimeError("Impossible playlist format somehow selected!")
         if data['Open playlist in default player']:
@@ -180,16 +185,15 @@ class MainTreeview(gu.FlexibleTreeview):
             if data['Open playlist in helper app']:
                 helper_apps = pref('helper-apps')
                 app_name = data['Which helper application']
-                app_path = str(helper_apps[app_name])
-                apps_to_open.append(pref('helper-apps')[data['Which helper application']])
+                apps_to_open.append(str(helper_apps[app_name]))
         save_location = filedialog.asksaveasfilename(parent=self)
         if not save_location:
             self._root().set_window_status_to_canceled(True, True)
             return
         save_location = Path(save_location)
-        utils.produce_playlist([Path(p) for p in which_files], save_location, format, not relative)
+        utils.produce_playlist([Path(p) for p in which_files], save_location, fmt, not relative)
         for a in apps_to_open:
-            subprocess.Popen([str(a), str(save_location)])
+            subprocess.Popen([a, str(save_location)])
 
     @gu.trap_and_report_errors
     def handle_tag(self) -> None:
@@ -200,12 +204,13 @@ class MainTreeview(gu.FlexibleTreeview):
         """
         sel = self._root().entire_current_selection()
         db = self._root().displayed_database
-        tags = gd.do_tag_files(sel, db)
+        tags = gd.do_tag_files(sel)
         if tags:
             for f in sel:
                 db.add_tags(f, tags, suppress_write=True)
                 self.master.rebuild_single_list_item(f, db)
-                gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_tags_change', which_file=f, exception_windows=(self.master,))
+                gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_tags_change', which_file=f,
+                                                      exception_windows=(self.master,))
             self.master.master.master.displayed_database.write_data()
 
     @gu.trap_and_report_errors
@@ -218,7 +223,8 @@ class MainTreeview(gu.FlexibleTreeview):
             for p in sel:
                 db.clear_tags(p)
                 self.master.rebuild_single_list_item(p, db)
-                gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_tags_change', which_file=p, exception_windows=[self.master])
+                gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_tags_change', which_file=p,
+                                                      exception_windows=[self.master])
 
     @gu.trap_and_report_errors
     def tag_this_now(self) -> None:
@@ -279,7 +285,8 @@ class MainTreeview(gu.FlexibleTreeview):
     def schedule_aspect_ratio_change(self) -> None:
         """A convenience wrapper for the friendly version near the top of this module.
         """
-        gd.schedule_aspect_ratio_change(self._root().displayed_database, self.master.master.master.yield_current_selection())
+        gd.schedule_aspect_ratio_change(self._root().displayed_database,
+                                        self.master.master.master.yield_current_selection())
 
     def schedule_beginning_cut(self) -> None:
         """A convenience wrapper for the friendly version in gui_utils.
@@ -294,7 +301,8 @@ class MainTreeview(gu.FlexibleTreeview):
     def schedule_frame_trim(self) -> None:
         """A convenience wrapper for the friendly version in gui_utils.
         """
-        subwindows.schedule_frame_trim(self._root(), self._root().displayed_database, self.master.master.master.yield_current_selection())
+        subwindows.schedule_frame_trim(self._root(), self._root().displayed_database,
+                                       self.master.master.master.yield_current_selection())
 
     @gu.trap_and_report_errors
     def schedule_video_rotation(self, how_much: int) -> None:
@@ -356,7 +364,7 @@ class MainTreeview(gu.FlexibleTreeview):
                 {'kind': str, 'validator': None, 'initial': '',
                  'tooltip':
                      'The name of the program to display in menus.',
-                  },
+                 },
             'program location':
                 {'kind': Path, 'validator': gd.executable_file_validator, 'initial': '',
                  'tooltip':
@@ -364,12 +372,13 @@ class MainTreeview(gu.FlexibleTreeview):
             '':
                 {'kind': 'text',
                  'validator': None,
-                 'initial': 'Full path to program executable' },
+                 'initial': 'Full path to program executable'},
         }, window_title="Helper application to add")
         if not data:
             self._root().set_window_status_to_canceled(True, True)
             return
-        utils.prefs.set_helper_app(executable_path=data['program location'], executable_description=data['displayed name'])
+        utils.prefs.set_helper_app(executable_path=data['program location'],
+                                   executable_description=data['displayed name'])
         gu.redirect_prints_to_status_bar(self._root().status_bar, True, utils.prefs.save_preferences)
         self.rebuild_helper_apps_menu()
 
@@ -411,9 +420,11 @@ class MainTreeview(gu.FlexibleTreeview):
         self.column_body_popup.add_separator()
         self.column_body_popup.add_command(label="Tag video(s) ...", command=self.handle_tag)
         self.column_body_popup.add_command(label="Clear tags ...", command=self.clear_tags)
-        self.column_body_popup.add_command(label="Move to front of incremental tagging queue", command=self.tag_this_now)
+        self.column_body_popup.add_command(label="Move to front of incremental tagging queue",
+                                           command=self.tag_this_now)
         self.column_body_popup.add_separator()
-        self.column_body_popup.add_command(label="Create playlist for selected videos ...", command=self.handle_create_playlist)
+        self.column_body_popup.add_command(label="Create playlist for selected videos ...",
+                                           command=self.handle_create_playlist)
         self.column_body_popup.add_separator()
 
         menu_schedule = tk.Menu(self.column_body_popup, tearoff=pref('allow-tearoffs'))
@@ -429,8 +440,10 @@ class MainTreeview(gu.FlexibleTreeview):
         menu_resize.add_command(label="180° clockwise", command=lambda: self.schedule_video_rotation(how_much=180))
         menu_resize.add_command(label="270° clockwise", command=lambda: self.schedule_video_rotation(how_much=270))
         menu_resize.add_separator()
-        menu_resize.add_command(label="Flip horizontally", command=lambda: self.schedule_video_flip(horizontal=True, vertical=False))
-        menu_resize.add_command(label="Flip vertically", command=lambda: self.schedule_video_flip(horizontal=False, vertical=True))
+        menu_resize.add_command(label="Flip horizontally",
+                                command=lambda: self.schedule_video_flip(horizontal=True, vertical=False))
+        menu_resize.add_command(label="Flip vertically",
+                                command=lambda: self.schedule_video_flip(horizontal=False, vertical=True))
 
         menu_schedule.add_separator()
         menu_schedule.add_command(label="Change aspect ratio ...", command=self.schedule_aspect_ratio_change)
@@ -463,7 +476,7 @@ class MainTreeview(gu.FlexibleTreeview):
         """Override the superclass's method: we inherit, then update the status bar after
         filtering is done.
         """
-        if not self._root().displayed_database:        # If we're not yet displaying a database, nothing needs to be filtered.
+        if not self._root().displayed_database:        # not yet displaying a database? nothing needs to be filtered.
             return
         gu.FlexibleTreeview.filter(self, filter_proc)
         self._root().set_default_window_status()
@@ -483,10 +496,11 @@ class VideoFilter(ttk.Frame):
         ttk.Label(self, text="Quick filter: ").pack(side=tk.LEFT, expand=tk.NO)
 
         self.match_mode = gu.WrappedCombobox(self)
-        self.match_mode.filter_procs = { 'Exact phrase': self._filter_list_by_exact_phrase,
-                                         'All words': self._filter_list_by_every_word,
-                                         'Any word': self._filter_list_by_any_word,
-                                         'RegEx': self._filter_list_by_regex, }
+        self.match_mode.filter_procs = {'Exact phrase': self._filter_list_by_exact_phrase,
+                                        'All words': self._filter_list_by_every_word,
+                                        'Any word': self._filter_list_by_any_word,
+                                        'RegEx': self._filter_list_by_regex,
+                                        }
         self.match_mode['values'] = list(self.match_mode.filter_procs.keys())
         self.match_mode.current(0)
         self.match_mode.state(['readonly'])
@@ -501,7 +515,7 @@ class VideoFilter(ttk.Frame):
         self.pack(side=tk.TOP, expand=tk.NO, fill=tk.X)
 
     def _filter_list_by_exact_phrase(self, match_text: str,
-                                     id: str) -> bool:
+                                     item_id: str) -> bool:
         """Loosely matches the items in the MainTreeView against the string MATCH_TEXT.
         More specifically, MATCH_TEXT matches an item with ID if MATCH_TEXT case-
         insensitively and without considering diacritics appears in the name of that
@@ -512,17 +526,17 @@ class VideoFilter(ttk.Frame):
         This is perhaps counterintuitive: it is the boolean inverse of the question
         "should this item be in the list?"
         """
-        assert id in self._root().displayed_database
+        assert item_id in self._root().displayed_database
         comparator = utils.default_sort(match_text).strip()
-        if comparator in id:
+        if comparator in item_id:
             return False
-        for t in self._root().displayed_database.get_tags(Path(id)):
+        for t in self._root().displayed_database.get_tags(Path(item_id)):
             if comparator in utils.default_sort(t).strip():
                 return False
         return True
 
     def _filter_list_by_any_word(self, match_text: str,
-                                 id: str) -> bool:
+                                 item_id: str) -> bool:
         """Loosely matches the items in the MainTreeView against the string MATCH_TEXT,
         where MATCH_TEXT is a whitespace-separated list of words, any of which may (case
         insensitively) match the file name or any tag associated with the file.
@@ -531,18 +545,20 @@ class VideoFilter(ttk.Frame):
         functions: True means it SHOULD BE FILTERED (i.e., not appear on the list), and
         False means it SHOULD NOT BE FILTERED (i.e., should appear on the list).
         """
-        assert id in self._root().displayed_database
+        assert item_id in self._root().displayed_database
         comparator = set([utils.default_sort(i).strip() for i in utils.default_sort(match_text).strip().split()])
-        title = Path(id)
-        title_comparator = set([title.parent] + [utils.default_sort(i).strip() for i in utils.default_sort(title.name).strip().split()])
+        title = Path(item_id)
+        title_comparator = set([title.parent] + [utils.default_sort(i).strip()
+                                                 for i in utils.default_sort(title.name).strip().split()])
         if comparator.intersection(title_comparator):
             return False
-        if comparator.intersection(set([utils.default_sort(i).strip() for i in self._root().displayed_database.get_tags(Path(id))])):
+        if comparator.intersection(set([utils.default_sort(i).strip()
+                                        for i in self._root().displayed_database.get_tags(Path(item_id))])):
             return False
         return True
 
     def _filter_list_by_every_word(self, match_text: str,
-                                   id: str) -> bool:
+                                   item_id: str) -> bool:
         """Loosely matches the items in the MainTreeView against the string MATCH_TEXT,
         where a match means that every word in the whitespace-separated textual list
         provided in the string MATCH_TEXT appears in either the name of the file or the
@@ -552,9 +568,10 @@ class VideoFilter(ttk.Frame):
         functions: True means it SHOULD BE FILTERED (i.e., not appear on the list), and
         False means it SHOULD NOT BE FILTERED (i.e., should not appear on the list).
         """
-        assert id in self._root().displayed_database
-        id_comparator = utils.default_sort(id).strip()
-        tags_comparator = [utils.default_sort(i).strip() for i in self._root().displayed_database.get_tags(Path(id))]
+        assert item_id in self._root().displayed_database
+        id_comparator = utils.default_sort(item_id).strip()
+        tags_comparator = [utils.default_sort(i).strip()
+                           for i in self._root().displayed_database.get_tags(Path(item_id))]
         for w in [utils.default_sort(i).strip() for i in utils.default_sort(match_text).strip().split()]:
             if w in id_comparator:
                 continue
@@ -563,7 +580,7 @@ class VideoFilter(ttk.Frame):
         return False
 
     def _filter_list_by_regex(self, match_text: str,
-                              id: str) -> bool:
+                              item_id: str) -> bool:
         """(Non-loosely) matches the items in the MainTreeView against the regular
         expression MATCH_TEXT, where "a match" means that the MATCH_TEXT regex matches
         either the filename or else one of the tags associated with that file in the
@@ -576,11 +593,11 @@ class VideoFilter(ttk.Frame):
         functions: True means it SHOULD BE FILTERED (i.e., not appear on the list), and
         False means it SHOULD NOT BE FILTERED (i.e., should not appear on the list).
         """
-        assert id in self._root().displayed_database
+        assert item_id in self._root().displayed_database
         regex = utils.regex_compile(match_text)
-        if re.match(regex, Path(id).name):
+        if re.match(regex, Path(item_id).name):
             return False
-        for t in self._root().displayed_database.get_tags(Path(id)):
+        for t in self._root().displayed_database.get_tags(Path(item_id)):
             if re.match(regex, t):
                 return False
         return True
@@ -738,9 +755,9 @@ class VideoScroller(ttk.Frame):
         ret = [Path(which_file).name, ]
         try:
             ret.append(str(which_database[which_file]['movie_metadata']['length']).strip())
-        except(KeyError,):
+        except (KeyError,):
             ret.append('')
-        except(Exception,) as errrr:
+        except (Exception,) as errrr:
             pass
 
         ret.append(', '.join(which_database.get_tags(Path(which_file))))
@@ -785,13 +802,13 @@ class VideoScroller(ttk.Frame):
         prev_sel = old_iid in self.the_list.selection()
 
         try:                # we SHOULD be calling this AFTER renaming ...
-            prev_vis = bool(self.the_list.bbox(new_iid))    # ... but if we can't find data based on the new name, check the old name too.
+            prev_vis = bool(self.the_list.bbox(new_iid))    # can't find data based on new name? check old name too.
         except (KeyError, tk.TclError) as errrr:
             prev_vis = bool(self.the_list.bbox(old_iid))
 
         try:
             data = list(self._entry_data(new_iid))
-        except (KeyError, Exception) as errrr:          #FIXME! Do we EVER catch anything other than KeyError?
+        except (KeyError, Exception) as errrr:          # FIXME! Do we EVER catch anything other than KeyError?
             data = list(self._entry_data(old_iid))
         data[0] = Path(new_iid).name
 
@@ -1029,13 +1046,13 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         """Rebuild the entry list for WHICH_FILE.
         """
         assert isinstance(which_file, Path)
-        self.video_list.scroller.rebuild_single_list_item(which_file, self.displayed_database)
+        self.video_list.scroller.rebuild_single_list_item(str(which_file), self.displayed_database)
 
     def EVENT_file_change_on_disk(self, which_file: Path) -> None:
         """Rebuild the entry list for WHICH_FILE.
         """
         assert isinstance(which_file, Path)
-        self.video_list.scroller.rebuild_single_list_item(which_file, self.displayed_database)
+        self.video_list.scroller.rebuild_single_list_item(str(which_file), self.displayed_database)
 
     def EVENT_file_processing_parameters_change(self, which_file: Path) -> None:
         """Currently, we don't deal with processing parameters in any way.
@@ -1160,7 +1177,8 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         try:
             self.set_window_status("Waiting for save to finish ...", immediate=True)
             self.displayed_database.writer.join()
-        except (AttributeError,):           # If displayed_database.writer is None, or becomes None, never mind: we don't need to wait for the writer to finish.
+        except (AttributeError,):
+            # If .writer is None, or becomes None, never mind: we don't need to wait for the writer to finish.
             pass
         tk.Tk.quit(self)
 
@@ -1234,7 +1252,8 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         filenames to shell-quoted strings representing the tags for those files.
         """
         self._copy_multi_file_data(lambda d: shlex.join(self.displayed_database.get_tags(d)),
-                                   lambda d: utils.jsonify({str(f): shlex.join(self.displayed_database.get_tags(f)) for f in d}))
+                                   lambda d: utils.jsonify({str(f): shlex.join(self.displayed_database.get_tags(f))
+                                                            for f in d}))
 
     def do_copy_JSON_data(self) -> None:
         """Copy the full data stored about any selected files in the database to the
@@ -1244,7 +1263,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
                                    lambda d: utils.jsonify({str(f): self.displayed_database[f] for f in d}))
 
     @gu.trap_and_report_errors
-    def do_new(self, event = None) -> None:
+    def do_new(self, event=None) -> None:
         """Handle the File/New command by closing the current document (saving first if
         necessary), emptying the displayed list, and resetting file-based information
         about the current save file.
@@ -1288,15 +1307,16 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
             }},
             window_title="Add files to new database")
         if options:
+            db = self.displayed_database
             recurse = options['Search subdirectories']
-            self.displayed_database.settings['include video'] = options['Include video files']
-            self.displayed_database.settings['include audio'] = options['Include audio files']
-            self.displayed_database.settings['include others'] = options['Include other files']
-            self.displayed_database.populate_all_data(Path(loc), recurse=recurse,
-                                                      include_video_files=self.displayed_database.settings['include video'],
-                                                      include_audio_files=self.displayed_database.settings['include audio'],
-                                                      include_other_files=self.displayed_database.settings['include others'])
-            self.displayed_database.write_data()
+            db.settings['include video'] = options['Include video files']
+            db.settings['include audio'] = options['Include audio files']
+            db.settings['include others'] = options['Include other files']
+            db.populate_all_data(Path(loc), recurse=recurse,
+                                 include_video_files=db.settings['include video'],
+                                 include_audio_files=db.settings['include audio'],
+                                 include_other_files=db.settings['include others'])
+            db.write_data()
         self.rebuild_list()
         self.set_title()
         self.untarnish()
@@ -1412,7 +1432,8 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
             self.set_window_status("Scheduling re-containerization of videos in deprecated formats ...", True, False)
             gu.redirect_prints_to_status_bar(self.status_bar, True, mh.schedule_deprecated_recontainerizing,
                                              self.displayed_database, data['Re-containerize even if size increases'],
-                                             add_callback=lambda f: gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_processing_parameters_change', f))
+                                             add_callback=lambda f: gu.BasicWindowMessagingMixIn.dispatch(
+                                                 'EVENT_file_processing_parameters_change', f))
             self.set_default_window_status(False)
         else:
             self.set_window_status_to_canceled(True)
@@ -1443,9 +1464,9 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
                                              'tooltip':
                                                  'Normally, VideoDataStore skips downsizing videos if it knows that it '
                                                  'has already recompressed them, because every time a file is '
-                                                 'recompressed, quality is lost. Check this box if you want to downsize '
-                                                 'large files even if VDS has already recompressed them, even though '
-                                                 'this will result in further quality reduction.'},
+                                                 'recompressed, quality is lost. Check this box if you want to '
+                                                 'downsize large files even if VDS has already recompressed them, even '
+                                                 'though this will result in further quality reduction.'},
             "": {'kind': 'text', 'validator': None,
                  'initial': 'Videos larger in either dimension will be resized to fit within the specified size'},
         })
@@ -1453,7 +1474,8 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
             mh.schedule_large_downsizing(which_store=self.displayed_database, max_width=data['maximum width'],
                                          max_height=data['maximum height'],
                                          even_if_size_increase=data['even if size goes up'],
-                                         add_callback=lambda p: gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_processing_parameters_change', p))
+                                         add_callback=lambda p: gu.BasicWindowMessagingMixIn.dispatch(
+                                             'EVENT_file_processing_parameters_change', p))
         else:
             self.set_window_status_to_canceled(True)
 
@@ -1473,8 +1495,9 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
                                                                    'new version even if it is larger on disk.'}})
         if data:
             mh.schedule_hi_bitrate_downsizing(self.displayed_database, data['even if size goes up'],
-                                              add_callback=lambda p: gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_processing_parameters_change', p,
-                                                                                                             exception_windows=(self,)))
+                                              add_callback=lambda p: gu.BasicWindowMessagingMixIn.dispatch(
+                                                  'EVENT_file_processing_parameters_change', p,
+                                                  exception_windows=(self,)))
         else:
             self.set_window_status_to_canceled(True)
 
@@ -1560,12 +1583,14 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
             files_to_tag = gd.get_incremental_tag_mode(self.displayed_database)
             if not files_to_tag:
                 return
-            pruned_files = [f for f in files_to_tag if ('incrementally_tagged' not in self.displayed_database[f]) or (not self.displayed_database[f]['incrementally_tagged'])]
+            db = self.displayed_database
+            pruned_files = [f for f in files_to_tag if ('incrementally_tagged' not in db[f]) or
+                            (not db[f]['incrementally_tagged'])]
             if not pruned_files:
                 gu.error_message_box('There are no files that need to be incrementally tagged in this database!', None)
                 return
             w = subwindows.MultiFileTaggingWindow(files_to_tag=pruned_files,
-                                                  database_to_modify=self.displayed_database,
+                                                  db=self.displayed_database,
                                                   num_already_tagged_files=(len(files_to_tag) - len(pruned_files)),
                                                   parent_window=self,
                                                   preferred_files=self.entire_current_selection())
@@ -1593,7 +1618,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         self.set_window_status('Marking all files as incrementally tagged ...', immediate=True)
         for i, f in enumerate(self.displayed_database, start=1):
             if i % 100 == 0:
-                self.set_window_status(f"Marked {i} files incrementally tagged", immediate = True)
+                self.set_window_status(f"Marked {i} files incrementally tagged", immediate=True)
             self.displayed_database[f]['incrementally_tagged'] = True
         self.set_window_status("Marked all files as incrementally tagged!", immediate=True)
         self.do_save()
@@ -1616,7 +1641,8 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         """Mark every file in the database that has any tags at all as being incrementally
         tagged.
         """
-        if not gu.confirm_prompt("Really mark all tagged files as having already been incrementally tagged?", parent=self):
+        if not gu.confirm_prompt("Really mark all tagged files as having already been incrementally tagged?",
+                                 parent=self):
             self.set_window_status_to_canceled(immediate=True, then_set_default=True)
             return
         self.set_window_status("Marking all files with tags as incrementally tagged", immediate=True)
@@ -1834,7 +1860,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         """Clear the processing queue, so that we no longer have any plans to process any
         videos.
         """
-        previously_scheduled_to_process = self.displayed_database.videos_to_process()
+        previously_scheduled_to_process = self.displayed_database.videos_to_process
         if gu.confirm_prompt("Are you sure you want to empty the processing queue and forget all plans to reprocess videos?", "Really Empty Queue?", parent=self):
             self.displayed_database.empty_processing_queue(confirm=True)
             self.set_window_status("Processing queue emptied.", True, True)
@@ -2214,7 +2240,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
                     return
                 self.subwindows['incremental tag'].done_tagging()
             self.subwindows['incremental tag'] = subwindows.MultiFileTaggingWindow(files_to_tag=moved_files,
-                                                                                   database_to_modify=self.displayed_database,
+                                                                                   db=self.displayed_database,
                                                                                    num_already_tagged_files=0,
                                                                                    parent_window=self)
         self.rebuild_list()     # FIXME: would be better to add files to list as they are added to the DB.
@@ -2479,7 +2505,7 @@ def setup(main_window_datafile: Optional[Path] = None) -> MainWindow:
     return ret
 
 
-def parse_args(args: Iterable) -> MainWindow:
+def parse_args(args: Sequence[str]) -> MainWindow:
     """Parse the command-line arguments, creating the main window if a database can be
     found, and searching upward in the tree for databases if the command-line
     arguments don't immediately specify the database. If a database is specified or

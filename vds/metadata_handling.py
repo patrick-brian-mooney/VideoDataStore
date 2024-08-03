@@ -2478,7 +2478,7 @@ class MetadataStore(collections.abc.MutableMapping):
         return [Path(f) for f in self._raw_incrementally_tagged_list]
 
     @property
-    def _num_incrementally_tagged_files(self) -> int:
+    def num_incrementally_tagged_files(self) -> int:
         """Returns the number of files that have been incrementally tagged.
         """
         return len(list(self._raw_incrementally_tagged_list))
@@ -2792,7 +2792,7 @@ def schedule_hi_bitrate_downsizing(which_store: MetadataStore,
         bitrate by a large enough amount to be worth re-encoding for space savings.
 
         Sanity checks: if we don't know the height or width, or can't make integers of
-        them, we shouldn't touch the video. This is obviously not nearly enough error-
+        them, we shouldn't touch the video. This is obviously not nearly enough error
         checking, and yet it's all we're currently doing.
         """
         if ('frame height' not in rec) or ('frame width' not in rec) or ('bitrate' not in rec):

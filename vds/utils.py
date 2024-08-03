@@ -25,7 +25,7 @@ import textwrap
 import unicodedata
 
 from pathlib import Path
-from typing import Any, Generator, Hashable, Iterable, Iterator, List, Mapping, Optional, Tuple, Union
+from typing import Any, Collection, Generator, Hashable, Iterable, Iterator, List, Mapping, Optional, Tuple, Union
 
 
 # The metadata store itself, and other filesystem data that's necessary
@@ -44,62 +44,89 @@ prefs_file_name = __progname__ + " preferences"
 website_URL = "https://bitbucket.org/patrick-brian-mooney/videodatastore/"
 
 defaults = {
-    # Some constants that affect decision-making
-    'max_postcomp_size_ratio': 0.90,    # A ratio of 0.85, for instance, means a recompressed video may be at most 85% of its original size. If not, we try again.
-    'max_kush_gauge_leeway': 1.1,       # 1.2 means: if a video's bitrate is more than 20% over what its Kush gauge value says the bitrate should be, it's a "high bitrate" video.
+    # Some constants that affect decision-making in video processing
+    'max_video_width': 1366,            # maximum width to target when resizing videos.
+    'max_video_height': 676,            # maximum height to target when resizing videos.
+    'video_size_factor': 2,             # Constrain video height and width to be a multiple of this when resizing.
+
+    'single_CRF_value': 23,             # What CRF value to use when making an attempt at one-pass encoding
+    'max_postcomp_size_ratio': 0.90,    # Controls how big a file can be after processing and still be considered to
+                                        # be a meaningful reduction in size. A ratio of 0.85, for instance, means a
+                                        # recompressed video may be at most 85% of its original size.
+
     'kush_gauge_motion_prediction': 15, # How much to anticipate motion within a video when calculating upper bitrate?
-    'max_video_width': 1366,
-    'max_video_height': 676,
-    'video_size_factor': 2,             # Video height and width must be a multiple of this.
+                                        # Larger numbers are needed to avoid degrading quality for videos with more
+                                        # motion.
+    'max_kush_gauge_leeway': 1.1,       # Controls how tightly constrained by the Kush gauge calculation the "is this
+                                        # video's bitrate within acceptable parameters" is. 1.2 means: if a video's
+                                        # bitrate is more than 20% over what its Kush gauge value says the bitrate
+                                        # should be, it's a "high bitrate" video.
+
+
+    # parameters used to control how the ffmpeg process spawned, and what it creates.
     'num_ffmpeg_threads': 2,            # Number of threads ffmpeg is allowed to use.
     'ffmpeg_preset': "slow",
-    'single_CRF_value': 23,             # What CRF value to use when making an attempt at one-pass encoding
     'proc_file_ext': '.mp4',            # Extension to use on re-encoded videos. Anything but .mp4 is VERY experimental.
     'default_video_codec': 'libx264',   # codec name (as understood by ffmpeg) to use when re-encoding video
     'default_audio_codec': 'aac',       # codec name (as understood by ffmpeg) to use when re-encoding audio
-    'deprecated_containers': ['3gp', '480', '720', 'flv', 'mpg', 'avi', 'fid', 'mpeg', 'ms-wmv', 'webm', 'wmv'],
-    'strippable_separators': "-—@",     # iterable of chars to strip when stripping prefixes/suffixes from files names.
+    'nice_value': 15,                   # `nice` value to use when launching ffmpeg on systems with `nice` installed.
+    'max-consecutive-batch-errors': 20, # If > 0, stop batch processing after many consecutive processing failures.
+
+    # general parameters that control what extensions are treated as different general kinds of files.
     'deprecated_audio_codecs': ['adpcm_', 'pcm_'],
     'known_video_types': ['.3gp', '.3g2', '.avi', '.fid', '.flv', '.iso', '.m4v', '.mkv', '.mov', '.mp4', '.mpg',
                           '.mpeg', '.ms-wmv', '.ogm', '.rmvb', '.sfv', '.swf', '.webm', '.wmv', ],
     'known_audio_types': ['.flac', '.m4a', '.mp3', '.wav', '.wma', '.ogg', '.aa', '.m4p', '.ape'],
     'never_process_types': ['.iso', ],
+
+    'deprecated_containers': ['3gp',    # extensions for container types that will be replaced with the preferred
+                              '480', '720', 'flv', 'mpg',       # container type with the 're-containerize deprecated
+                              'avi', 'fid', 'mpeg', 'ms-wmv',   # formats' command.
+                              'webm', 'wmv'],
+
+    'strippable_separators': "-—@",     # iterable of chars to strip when stripping prefixes/suffixes from file names.
+
+    # locations of things on disk.
     'ffmpeg_loc': None,                 # if not overridden in another config file, try to find it with WHICH.
     'ffprobe_loc': None,                # As above.
     'nice_loc': None,                   # As above, for the Unix `nice` program.
-    'plugins_loc': 'plugins/',          # plugins directory, either absolute, or relative to the script's home directory
-    'nice_value': 15,                   # `nice` value to use when launching ffmpeg on systems with `nice` installed.
-    'max-consecutive-batch-errors': 20, # If non-zero, stop batch processing if this many consecutive files can't be processed.
+    'plugins_loc': 'plugins/',          # plugins directory, either absolute, or relative to the script's home dir
 
     'UNSAFE_use_pickle_save': False,    # Use much faster, but unsafe, save format.
     'UNSAFE_allow_pickle_load': False,  # Allow pickled save files to be loaded. Must be True if the above is.
     'UNSAFE_pickle_version': -1,        # Zero to five (as of Py 3.8), or else -1 to use the highest version.
 
-    'debugging': False,                  # Are we currently adding debugging code?
-
     # Now, some preferences for the GUI
-    'window-geometry': "300x200+40+40",
-    'allow-tearoffs': False,
-    'right-click-mode': 0,              # 0 for auto-detect, 1 for X11/Windows, 2 for macOS/Aqua.
-    'statusbar-delay': 10,              # seconds that a message will be displayed in the GUI status bar before rotating to the next queued message, if there is one.
-    'statusbar-font': ('system', 8, 'italic'),                          # Font info for the status bar label.
-    'output-font': 'TkFixedFont',                                       # Bug with TkFixedFont prevents also specifying size and style.
-    # 'output-font': ('courier', 9, 'normal'),                            # Font info for functions printing to a text output window.
-    'column-weights': {'Name': -100, 'Tags': 0, 'Location': 100},       # Each column's affinity for the RIGHT side of the display.
+    'debugging': False,                 # Currently adding debugging code? Also adds "debug" menu to main menubar.
+    'allow-tearoffs': False,            # Use ugly old-style tearoff menus?
+    'column-weights': {'Name': -100, 'Tags': 0, 'Location': 100},   # Each column's affinity for the RIGHT side
     'hidden-columns': [],               # columns to hide by default.
+    'output-font': 'TkFixedFont',       # Bug with TkFixedFont prevents also specifying size and style.
+    'title-font': ('system', 14, 'bold'),           # Font for graphically significant titles, e.g. in about box.
+    'label-font': ('system', 10, 'bold'),           # Font info for GUI labels.
+    'small-label-font': ('system', 8, 'italic'),    # Font info for GUI labels.
+    'tooltip-font': ('system', 8, 'italic'),        # Font info for GUI labels.
+    'tooltip-width': 70,  # characters
+
+    'window-geometry': "300x200+40+40",
+    'right-click-mode': 0,              # 0 for auto-detect, 1 for X11/Windows, 2 for macOS/Aqua.
+
+    'statusbar-delay': 10,              # seconds that a message will be displayed in the GUI status bar before
+                                        # rotating to the next queued message, if there is one.
+    'statusbar-font': ('system', 8, 'italic'),      # Font info for the status bar label.
+
     'media-viewer': 'vlc',              # viewer to open from GUI to view media.
+
     'confirm_delete_db_entry': True,    # whether to confirm removing a file from the database
     'delete_file_with_db_entry': True,  # whether to also delete the file represented by the DB entry
     'confirm_file_deletion': True,      # whether to confirm before deleting a file
-    'auto-play-when-tagging': True,     # whether to automatically play new file when advancing during incremental tagging
-    'helper-apps': dict(),              # helper applications displayed in the Open With ... right-click menu. Format of dict is name: path to executable.
-    'max-windows-opened-unwarned': 10,  # maximum number of GUI windows to pop up at once without asking the user if they really want to open {however many} windows.
+    'auto-play-when-tagging': True,     # whether to auto-play new file when advancing during incremental tagging
 
-    'title-font': ('system', 14, 'bold'),  # Font for graphically significant titles, e.g. in about box.
-    'label-font': ('system', 10, 'bold'),  # Font info for GUI labels.
-    'small-label-font': ('system', 8, 'italic'),  # Font info for GUI labels.
-    'tooltip-font': ('system', 8, 'italic'),  # Font info for GUI labels.
-    'tooltip-width': 70,                    # characters
+    'helper-apps': dict(),              # helper applications displayed in the Open With ... right-click menu. Format
+                                        # of dict is name: path to executable.
+    'max-windows-opened-unwarned': 10,  # maximum number of GUI windows to pop up at once without confirming
+                                        # the user really wants to open {however many} windows.
+
 
     'default-vis-width': 800,
     'default-vis-height': 600,
@@ -111,8 +138,8 @@ defaults = {
 config_directories = [                  # directories in which we search for configuration files.
     Path('/etc') / __progname__,                                            # Unix
     Path('/Library/Preferences') / __progname__,                            # macOS
-    Path(__file__).resolve().parent.parent,                                       # application installation directory
-    Path(os.path.expanduser('~')),                                                # any
+    Path(__file__).resolve().parent.parent,                                 # application installation directory
+    Path(os.path.expanduser('~')),                                          # any
     Path(os.path.expanduser('~')) / 'Library/Preferences' / __progname__,   # macOS
     Path(os.path.expanduser('~')) / ('.' + __progname__),                   # Unix
     Path(os.path.expanduser('~')) / '.config' / __progname__,               # Unix
@@ -171,7 +198,7 @@ def running_under_posix() -> bool:
     return 'posix' in os.name.casefold()
 
 
-def _flatten_list(l: Iterable[Any]) -> Generator[Any, None, None]:
+def _flatten_list(the_list: Iterable[Any]) -> Generator[Any, None, None]:
     """Regardless of how deep the list (or other iterable) L is, yield the non-list (or
     other iterable) atoms that compose L (and its sub-iterables, if any, to any
     depth). No matter how deeply nested L is, the yielded elements list will not
@@ -184,7 +211,7 @@ def _flatten_list(l: Iterable[Any]) -> Generator[Any, None, None]:
     similarly named convenience wrapper flatten_list, below, may be a better choice
     if an actual list is desired (i.e., usually).
     """
-    for elem in l:
+    for elem in the_list:
         if isinstance(elem, collections.Iterable) and not isinstance(elem, (str, bytes)):
             for sub in _flatten_list(elem):
                 yield sub
@@ -192,11 +219,11 @@ def _flatten_list(l: Iterable[Any]) -> Generator[Any, None, None]:
             yield elem
 
 
-def flatten_list(l: Iterable[Any]) -> Iterable[Any]:
+def flatten_list(the_list: Iterable[Any]) -> Iterable[Any]:
     """Convenience function to wrap _flatten_list and return an actual list. More often
     than not, this is what's desired.
     """
-    return list(_flatten_list(l))
+    return list(_flatten_list(the_list))
 
 
 def jsonify(what: Any, *,
@@ -260,13 +287,14 @@ def clean_name(suggested_name: Path,
                     new_name = new_name[len(strip):].strip().strip(pref('strippable_separators')).strip()
                     changed = True
                 if new_name.casefold().endswith(strip.casefold()):
-                    new_name = new_name[:len(new_name) - len(strip)].strip().strip(pref('strippable_separators')).strip()
+                    new_name = new_name[:len(new_name) - len(strip)]
+                    new_name = new_name.strip().strip(pref('strippable_separators')).strip()
                     changed = True
 
     if auto_rename:
         count = 0
         base_name = new_name
-        while suggested_name.with_name(new_name + suffix).exists():  # Vulnerable to race conditions, but what else can we do?
+        while suggested_name.with_name(new_name + suffix).exists():  # Vulnerable to race conditions. What can you do?
             count += 1
             new_name = f"{base_name} {'(' + str(count) + ')'}".strip()
 
@@ -321,20 +349,20 @@ def unicode_of(what: Union[str, bytes]) -> str:
 
     try:
         what = what.decode()
-    except Exception as errrr:
+    except (UnicodeDecodeError,):
         try:
             what = what.decode('utf-8')
-        except Exception as errrr:
+        except (UnicodeDecodeError,):
             try:
                 from bs4 import UnicodeDammit       # https://www.crummy.com/software/BeautifulSoup/bs4/doc/
                 return UnicodeDammit(what).unicode_markup
-            except Exception as errrr:
+            except (ImportError, UnicodeDecodeError):
                 try:
                     import chardet
                     char_info = chardet.detect(what)
                     what = what.decode(char_info['encoding'])
-                except Exception as errrr:
-                    what = what.decode('latin-1')
+                except (ImportError, UnicodeDecodeError):
+                    what = what.decode('latin-1')   # last resort: pretend it's this common encoding that never fails
     return what
 
 
@@ -406,8 +434,8 @@ def relative_to(from_where: Path,
     In fact, os.path.relpath() assumes both components are directories, which is
     kind of weird, so we test and correct both FROM_WHERE and TO_WHERE.
     """
-    assert isinstance(from_where, Path), (f"relative_to() was passed {from_where} as a FROM_WHERE argument, and that is "
-                                          f"of type {type(from_where)}, not a Path!")
+    assert isinstance(from_where, Path), (f"relative_to() was passed {from_where} as a FROM_WHERE argument, and that "
+                                          f"is of type {type(from_where)}, not a Path!")
     assert isinstance(to_where, Path), (f"relative_to() was passed {to_where} as a TO_WHERE argument, and that is of "
                                         f"of type {type(to_where)}, not a Path!")
 
@@ -576,9 +604,11 @@ class PrefsTracker(collections.abc.MutableMapping):
         whether the column is being shown (True) or hidden (False).
         """
         if visible:
-            if column_name in self['hidden-columns']: self['hidden-columns'].remove(column_name)
+            if column_name in self['hidden-columns']:
+                self['hidden-columns'].remove(column_name)
         else:
-            if column_name not in self['hidden-columns']: self['hidden-columns'].append(column_name)
+            if column_name not in self['hidden-columns']:
+                self['hidden-columns'].append(column_name)
 
     def change_column_position_weight(self, column_name: str, delta_weight: float) -> None:
         """Record the change in the column's affinity for the right side of the window.
@@ -675,8 +705,8 @@ def get_video_play_length(which_file: Path) -> str:
         return ""
 
     data = data[data.find("Input #"):]  # Chop off the program info data at the beginning
-    data = [l.strip() for l in data.split('\n')[1:]]  # Convert to list, omitting header row, stripping whitespace
-    duration_line = [l for l in data if l.casefold().startswith('duration:')][0]
+    data = [line.strip() for line in data.split('\n')[1:]]  # omit header row, strip whitespace
+    duration_line = [line for line in data if line.casefold().startswith('duration:')][0]
     d, _, br = [i.strip() for i in duration_line.split(',')]
 
     # FIXME: .lstrip() doesn't strip the specified string, but the characters in it! Works for now, tho.
@@ -711,16 +741,17 @@ def get_video_frame_size(which_file: Path) -> int:
 
         assert "Input #" in data, "ERROR: ffprobe output does not conform to expected format!"
         data = data[data.find("Input #"):]  # Chop off the program info data at the beginning
-        data = [l.strip() for l in data.split('\n')[1:]]  # Convert to list, omitting header row, stripping whitespace
-        video_lines = [l for l in data if "stream #" in l.casefold() and "video:" in l.casefold()]
+        data = [line.strip() for line in data.split('\n')[1:]]  # omit header row, strip whitespace
+        video_lines = [line for line in data if "stream #" in line.casefold() and "video:" in line.casefold()]
 
-        f_width, f_height= re.findall(r"""[0-9]{2,}x[0-9]{2,}""", video_lines[0])[0].casefold().split('x')
+        f_width, f_height = re.findall(r"""[0-9]{2,}x[0-9]{2,}""", video_lines[0])[0].casefold().split('x')
         f_width, f_height = int(f_width), int(f_height)
 
         return f_width * f_height
 
     except (IOError, AttributeError, ValueError, TypeError):
         return -1
+
 
 # Now, some miscellaneous utilities for dealing with terminal-related stuff, mostly used by batch.py.
 def terminal_width(default=80):
@@ -781,15 +812,15 @@ def menu_choice(choice_menu: Mapping,
             if len(text_lines) == 1:
                 current_line = current_line + text_lines[0]
             else:
-                current_line = current_line + text_lines.pop(0)     # Finish the line with the first line of the description
+                current_line = current_line + text_lines.pop(0)     # Finish line with first line of the description
                 left_padding = '\n' + (' ' * (menu_column_width + spacing_column_width))
-                current_line = current_line + left_padding + left_padding.join(text_lines)     # Add in the rest of the lines
+                current_line = current_line + left_padding + left_padding.join(text_lines)     # Add in remaining lines
         print(current_line)
     print()
 
     # Now, get the user's choice
     choice = 'not a legal option'
-    legal_options = [ k.casefold() for k, v in choice_menu.items() if ((k != '--') or (v != '--')) ]
+    legal_options = [k.casefold() for k, v in choice_menu.items() if ((k != '--') or (v != '--'))]
     tried_yet = False
     while choice.casefold() not in legal_options:
         if tried_yet:           # If the user has got it wrong at least once...
@@ -978,7 +1009,7 @@ class Rect(object):
             self.left = self.right
 
 
-def oxford_comma_list_of(what: Iterable[str],
+def oxford_comma_list_of(what: Collection[str],
                          conjunction: str = "and",
                          quote_char: Optional[str] = None) -> str:
     """Assemble a textual list of the elements of WHAT, separated by commas according
@@ -1002,4 +1033,3 @@ def oxford_comma_list_of(what: Iterable[str],
             ret += f"{conjunction} "
 
     return ret
-

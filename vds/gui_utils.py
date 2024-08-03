@@ -24,7 +24,7 @@ import weakref
 import webbrowser
 
 from pathlib import Path
-from typing import Any, Callable, Iterable, List, Optional, Tuple, Type, Union
+from typing import Any, Callable, Container, Iterable, List, Optional, Tuple, Type, Union
 
 import tkinter as tk
 import tkinter.ttk as ttk
@@ -178,25 +178,24 @@ def do_about_box() -> None:
     this_label = ttk.Label(content, text='Python version:')
     this_label.grid(sticky=tk.E, columnspan=2, row=4)
     this_label.config(font=utils.prefs['label-font'])
-    ttk.Label(content, text='{} ({}; {})'.format(platform.python_implementation(), platform.python_version(),
-                                                 platform.python_build())).grid(row=4, column=2, columnspan=3, sticky=tk.W)
+    ttk.Label(content, text=f'{platform.python_implementation()} ({platform.python_version(),}; '
+                            f'{platform.python_build()})').grid(row=4, column=2, columnspan=3, sticky=tk.W)
 
     this_label = ttk.Label(content, text='Tcl/Tk version:')
     this_label.grid(sticky=tk.E, columnspan=2, row=5, column=0)
     this_label.config(font=utils.prefs['label-font'])
-    ttk.Label(content, text='{} / {}'.format(tk.TclVersion, tk.TkVersion)).grid(row=5, column=2, columnspan=3, sticky=tk.W)
+    ttk.Label(content, text=f'{tk.TclVersion} / {tk.TkVersion}').grid(row=5, column=2, columnspan=3, sticky=tk.W)
 
     this_label = ttk.Label(content, text='Platform:')
     this_label.grid(sticky=tk.E, columnspan=2, row=6, column=0)
     this_label.config(font=utils.prefs['label-font'])
-    ttk.Label(content, text='{}'.format(platform.platform(aliased=True))).grid(row=6, column=2, columnspan=3,
-                                                                               sticky=tk.W)
+    ttk.Label(content, text=f'{platform.platform(aliased=True)}').grid(row=6, column=2, columnspan=3, sticky=tk.W)
 
     this_label = ttk.Label(content, text='Windowing system:')
     this_label.grid(sticky=tk.E, columnspan=2, row=7, column=0)
     this_label.config(font=utils.prefs['label-font'])
-    ttk.Label(content, text="{}".format(box.tk.call('tk', 'windowingsystem'))).grid(row=7, column=2, columnspan=3,
-                                                                                    sticky=tk.W)
+    ttk.Label(content, text="{box.tk.call('tk', 'windowingsystem')}".format).grid(row=7, column=2, columnspan=3,
+                                                                                  sticky=tk.W)
 
     this_label = ttk.Label(content, text='FFmpeg version:')
     this_label.grid(sticky=tk.E, columnspan=2, row=8, column=0)
@@ -206,18 +205,18 @@ def do_about_box() -> None:
     next_row = 20
     if any(utils.flatten_list(platform.java_ver())):
         ttk.Label(content, text='Java version:').grid(sticky=tk.E, columnspan=2, row=next_row, column=0)
-        ttk.Label(content, text='{}'.format(platform.java_ver())).grid(row=next_row, columnspan=3, sticky=tk.W,
-                                                                       column=2)
+        ttk.Label(content, text=f'{platform.java_ver()}').grid(row=next_row, columnspan=3, sticky=tk.W,
+                                                               column=2)
         next_row += 1
     if any(utils.flatten_list(platform.win32_ver())):
         ttk.Label(content, text='Windows version:').grid(sticky=tk.E, columnspan=2, row=next_row, column=0)
-        ttk.Label(content, text='{}'.format(platform.win32_ver())).grid(columnspan=3, sticky=tk.W, row=next_row,
-                                                                        column=2)
+        ttk.Label(content, text=f'{platform.win32_ver()}').grid(columnspan=3, sticky=tk.W, row=next_row,
+                                                                column=2)
         next_row += 1
     if any(utils.flatten_list(platform.mac_ver())):
         ttk.Label(content, text='macOS version:').grid(sticky=tk.E, columnspan=2, row=next_row, column=0)
-        ttk.Label(content, text='{}'.format(platform.mac_ver())).grid(columnspan=3, sticky=tk.W, row=next_row,
-                                                                      column=2)
+        ttk.Label(content, text=f'{platform.mac_ver()}').grid(columnspan=3, sticky=tk.W, row=next_row,
+                                                              column=2)
         next_row += 1
 
     ttk.Button(content, text="Got it", command=box.destroy).grid(sticky=tk.E, column=3, columnspan=2)
@@ -251,7 +250,7 @@ def running_under_aqua(w: Type[tk.Widget]) -> bool:
     this is not quite the same thing as determining whether we're running under
     macOS, which can theoretically use other window managers, including X11.
     """
-    return (w.tk.call('tk', 'windowingsystem') == 'aqua')
+    return w.tk.call('tk', 'windowingsystem') == 'aqua'
 
 
 def right_click_bind(w: Type[tk.Widget], callback: Callable) -> None:
@@ -383,6 +382,7 @@ def delete_video(which_database: mh.MetadataStore,
         which_file.unlink()
         BasicWindowMessagingMixIn.dispatch('EVENT_file_deleted', which_file=which_file,
                                            exception_windows=[parent_window,] if parent_window else ())
+        parent_window._root().set_window_status(f"Deleted {which_file}.", True, True)
     finally:
         if not suppress_write:
             which_database.write_data()
@@ -447,7 +447,7 @@ class BasicWindowMessagingMixIn(abc.ABC):
     @classmethod
     def dispatch(cls, message: str,
                  *args,
-                 exception_windows: Iterable[Union[Type[type], Type['BasicWindowMessagingMixIn']]] = (),
+                 exception_windows: Container[Union[Type[type], Type['BasicWindowMessagingMixIn']]] = (),
                  **kwargs) -> None:
         """Dispatch MESSAGE, a message, to all interested windows, along with any required
         additional information in *ARGS and **KWARGS. MESSAGE is the name of the method to
@@ -461,8 +461,10 @@ class BasicWindowMessagingMixIn(abc.ABC):
         which case no windows of those classes will receive the message.
         """
         assert isinstance(message, str)
-        assert hasattr(cls, message), "ERROR! the MESSAGE passed to BasicWindowMessagingMixIn.dispatch() must be an attribute of that class!"
-        assert callable(getattr(cls, message)), "ERROR! the MESSAGE passed to BasicWindowMessagingMixIn.dispatch() must represent a callable method!"
+        assert hasattr(cls, message), ("ERROR! the MESSAGE passed to BasicWindowMessagingMixIn.dispatch() must be "
+                                       "an attribute of that class!")
+        assert callable(getattr(cls, message)), ("ERROR! the MESSAGE passed to BasicWindowMessagingMixIn.dispatch() "
+                                                 "must represent a callable method!")
         assert isinstance(exception_windows, Iterable)
 
         found_dead = False
@@ -574,7 +576,8 @@ class WrappedCheckbutton(ttk.Checkbutton, AbstractUnifiedWidget):
     state. It also provides a _setval() method to set its state.
     """
     def __init__(self, *pargs, **kwargs):
-        assert 'variable' not in kwargs, "The WrappedCheckbutton constructor cannot take a VARIABLE parameter! Use a standard Tkinter Checkbutton if you want to do that."
+        assert 'variable' not in kwargs, ("The WrappedCheckbutton constructor cannot take a VARIABLE parameter! Use "
+                                          "a standard Tkinter Checkbutton if you want to do that.")
         self.underlying_variable = tk.IntVar()
         ttk.Checkbutton.__init__(self, variable=self.underlying_variable, *pargs, **kwargs)
 
@@ -602,7 +605,7 @@ class WrappedListbox(tk.Listbox, AbstractUnifiedWidget):
                  options: Iterable[Any],
                  **kwargs):
         tk.Listbox.__init__(self, *pargs, **kwargs)
-        opts = [str(l) for l in options]
+        opts = [str(item) for item in options]
         self.insert(tk.END, *opts)
         self.selection_set(0)
 
@@ -1049,12 +1052,12 @@ class FlexibleTreeview(ttk.Treeview):
                 col = self['columns'][0]
         self.default_sort = (col, reverse)              # Make this the new default sort for the list.
 
-        l = [(self.set(k, col), k) for k in self.get_children()]
-        if not l:           # If we're dealing with an empty database, don't bother trying to sort, which will throw errors anyway.
+        line = [(self.set(k, col), k) for k in self.get_children()]
+        if not line:   # don't bother trying to sort an empty database, which will throw errors anyway.
             return
-        l.sort(key=lambda t: utils.default_sort(t[0]), reverse=reverse)
+        line.sort(key=lambda t: utils.default_sort(t[0]), reverse=reverse)
 
-        for index, (_, k) in enumerate(l):                                                  # rearrange items in sorted positions
+        for index, (_, k) in enumerate(line):           # rearrange items in sorted positions
             self.move(k, '', index)
 
         self.heading(col, command=lambda *args: self.sort_by_column(col, not reverse))      # next time, reverse sort
@@ -1294,6 +1297,7 @@ def textbox_redirector(window_title: Optional[str] = 'output') -> Callable:
         return wrapper
     return decorator
 
+
 # This next class is a version of TextBoxStreamRedirector that is safe to use from a thread other than the main
 # GUI thread. It's followed by a convenience function that uses it to safely call redirect_prints_to_text_box from
 # a thread other than the main GUI thread.
@@ -1392,7 +1396,8 @@ class Tooltip:
     attached to a widget, and causes the attached tooltip to pop up when the mouse
     pointer hovers over the widget it's attached to.
 
-    Based on https://blog.finxter.com/5-best-ways-to-display-a-message-when-hovering-over-something-with-mouse-cursor-in-tkinter-python/
+    Based on
+    https://blog.finxter.com/5-best-ways-to-display-a-message-when-hovering-over-something-with-mouse-cursor-in-tkinter-python/
     """
     def __init__(self, widget, text):
         self.widget = widget
@@ -1512,14 +1517,16 @@ def get_video_thumbnail(which_video: Union[str, Path],
         new_path = tempdir / str(Path(str(uuid.uuid4())).with_suffix('.png'))
         if not new_path.exists():
             rendered_image_path = new_path
-    arguments = [pref('ffmpeg_loc'), '-ss', str(random.random() * 0.8 * fu.video_duration_from_ffprobe(which_video)), '-i', str(which_video)]
+    arguments = [pref('ffmpeg_loc'), '-ss', str(random.random() * 0.8 * fu.video_duration_from_ffprobe(which_video)),
+                 '-i', str(which_video)]
     if try_hard:
         arguments += ['-vf', "thumbnail"]
     arguments += ['-frames:v', '1', str(rendered_image_path)]
     try:
         completed = utils.run_process(arguments, universal_newlines=True)
         if completed.returncode:
-            raise RuntimeError(f"Got non-zero return code {completed.returncode} from ffmpeg! It said: {completed.stdout}.")
+            raise RuntimeError(f"Got non-zero return code {completed.returncode} from ffmpeg! "
+                               f"It said: {completed.stdout}.")
         if not rendered_image_path.exists():
             raise RuntimeError("Asked ffmpeg to produce a thumbnail, but it was unable to!")
     except (Exception,) as errrr:

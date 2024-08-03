@@ -69,7 +69,7 @@ def parse_args(args: List[str]) -> None:
 
 
 if __name__ == "__main__":
-    if True:       # quick-and-dirty test harness
+    if False:       # quick-and-dirty test harness
         parse_args(["--prune", """path to a MetadataStore"""])
         sys.exit()
 

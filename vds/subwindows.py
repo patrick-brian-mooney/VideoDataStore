@@ -18,6 +18,7 @@ import sys
 
 import tkinter as tk
 from tkinter import ttk
+from tkinter import filedialog
 
 from pathlib import Path
 from typing import Callable, Iterable, List, Optional, Tuple, Type, Union
@@ -45,6 +46,7 @@ class GraphicDisplayWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
                  forcesize: Tuple[int, int] = (),
                  *pargs, **kwargs):
         tk.Toplevel.__init__(self, master=parent, *pargs, **kwargs)
+        self.parent_window = parent
         self.title(title)
         self.zoom_factor = 1.0
         self.make_top_level_menus()
@@ -108,38 +110,38 @@ class GraphicDisplayWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         scrwide, scrhigh = self.maxsize()
         imgwide, imghigh = self.working_image_copy.size
         newwide, newhigh = scaler(scrwide, scrhigh, imgwide, imghigh)
-        if (newwide * newhigh < imgwide * imghigh):
-            filter = Image.ANTIALIAS
+        if (newwide * newhigh) < (imgwide * imghigh):
+            fltr = Image.ANTIALIAS
         else:
-            filter = Image.BICUBIC
-        self.working_image_copy = self.working_image_copy.resize((newwide, newhigh), filter)
+            fltr = Image.BICUBIC
+        self.working_image_copy = self.working_image_copy.resize((newwide, newhigh), fltr)
         self.draw_image()
 
     def on_size_to_display_height(self, event: tk.Event) -> None:
         """Resize, fitting to the computed new height of the embedded canvas.
         """
-        def scaleHigh(scrwide: numbers.Real,
-                      scrhigh: numbers.Real,
-                      imgwide: numbers.Real,
-                      imghigh: numbers.Real) -> Tuple[numbers.Real, numbers.Real]:
+        def scale_high(scrwide: numbers.Real,
+                       scrhigh: numbers.Real,
+                       imgwide: numbers.Real,
+                       imghigh: numbers.Real) -> Tuple[numbers.Real, numbers.Real]:
             newhigh = scrhigh
             newwide = int(scrhigh * (imgwide / imghigh))
-            return (newwide, newhigh)
+            return newwide, newhigh
 
-        self.size_to_display_side(scaleHigh)
+        self.size_to_display_side(scale_high)
 
     def on_size_to_display_width(self, event: tk.Event) -> None:
         """Resize, fitting ot the computed new width of the embedded canvas.
         """
-        def scaleWide(scrwide: numbers.Real,
-                      scrhigh: numbers.Real,
-                      imgwide: numbers.Real,
-                      imghigh: numbers.Real) -> Tuple[numbers.Real, numbers.Real]:
+        def scale_wide(scrwide: numbers.Real,
+                       scrhigh: numbers.Real,
+                       imgwide: numbers.Real,
+                       imghigh: numbers.Real) -> Tuple[numbers.Real, numbers.Real]:
             newwide = scrwide
             newhigh = int(scrwide * (imghigh / imgwide))
-            return (newwide, newhigh)
+            return newwide, newhigh
 
-        self.size_to_display_side(scaleWide)
+        self.size_to_display_side(scale_wide)
 
     def zoom(self, delta: float) -> None:
         """Zoom in or out, based on the value of DELTA, the amount to apply geometrically
@@ -196,7 +198,7 @@ class GraphicDisplayWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         """Make a 'View' menu for the visualization window.
         """
         view_menu = tk.Menu(top_level_menu, tearoff=pref('allow-tearoffs'))
-        view_menu.add_command(label="Zoom in", command=self.on_zoom_in)  # , accelertor="Ctrl-+"
+        view_menu.add_command(label="Zoom in", command=self.on_zoom_in)  # , accelerator="Ctrl-+"
         view_menu.bind_all("<Control-plus>", lambda *a: self.on_zoom_in())
         view_menu.add_command(label="Zoom out", command=self.on_zoom_out)  # , accelerator="Ctrl+-"
         view_menu.bind_all("<Control-minus>", lambda *a: self.on_zoom_out())
@@ -224,7 +226,7 @@ class GraphicDisplayWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         """
         assert isinstance(which_file, Path)
 
-        which_file = utils.relative_to_with_name(self.parent_window.displayed_database.file_location, which_file)
+        which_file = utils.relative_to_with_name(self._root().displayed_database.file_location, which_file)
         if which_file == self.image_location:
             self.handle_close()
 
@@ -339,7 +341,7 @@ class DatabaseInfoWindow(tk.Toplevel):
         self.when_created_label.config(text=self.which_database.metadata['database created'])
         self.num_files_tracked_label.config(text=str(len(self.which_database)))
         self.num_to_process_label.config(text=str(self.which_database.num_videos_to_process))
-        self.tagged_files_label.config(text=f"{self.which_database._num_incrementally_tagged_files} "
+        self.tagged_files_label.config(text=f"{self.which_database.num_incrementally_tagged_files} "
                                             f"({self.which_database._num_incrementally_skipped_files} "
                                             f"temporarily skipped)")
         self.num_tags_label.config(text=str(len(self.which_database.all_tags)))
@@ -366,9 +368,9 @@ class DatabaseInfoWindow(tk.Toplevel):
         self.which_database.metadata['database description'] = self.db_desc_entry._getval().strip()
 
         if re_scan_files:
-            if gu.ask_yes_or_no("You have changed which types of files are being tracked in this database. Would you like "
-                             "to re-scan the folders containing files and update the database?",
-                             title="Update database?", parent=self):
+            if gu.ask_yes_or_no("You have changed which types of files are being tracked in this database. "
+                                "Would you like to re-scan the folders containing files and update the database?",
+                                title="Update database?", parent=self):
                 self.parent_window.set_window_status("Updating database ...", True, False)
                 gu.redirect_prints_to_status_bar(self.parent_window.status_bar, False,
                                                  self.which_database.prune_missing_files)
@@ -523,11 +525,11 @@ def get_video_trim_size(parent_window: Union[Type[tk.Tk], Type[tk.Toplevel], Typ
         better to allow it.
         """
         def __init__(self, parent: Union[tk.Tk, tk.Toplevel, ttk.Frame, None],
-                     video_location: Union[Path, str],
+                     video_loc: Union[Path, str],
                      title: str,
                      *pargs, **kwargs):
-            self.which_video = video_location
-            image_location = gu.get_video_thumbnail(video_location, True)
+            self.which_video = video_loc
+            image_location = gu.get_video_thumbnail(video_loc, True)
             GraphicDisplayWindow.__init__(self, parent=parent, image_location=image_location, title=title,
                                           *pargs, **kwargs)
 
@@ -540,7 +542,8 @@ def get_video_trim_size(parent_window: Union[Type[tk.Tk], Type[tk.Toplevel], Typ
             """Return a (T, L, B, R) tuple of the selection coordinates represented in the
             window.
             """
-            return tuple(int(n._getval()) for n in [self.coords['top'], self.coords['left'], self.coords['bottom'], self.coords['right']])
+            return (int(self.coords['top']._getval()), int(self.coords['left']._getval()),
+                    int(self.coords['bottom']._getval()), int(self.coords['right']._getval()))
 
         def handle_ok(self) -> None:
             nonlocal ret
@@ -562,7 +565,8 @@ def get_video_trim_size(parent_window: Union[Type[tk.Tk], Type[tk.Toplevel], Typ
                     if not isinstance(new_thumb, Path):
                         tries += 1
                         if tries > 10:
-                            print(f"Unable to get a thumbnail for {self.which_video}! The most recent error is:\n\n{new_thumb}")
+                            print(f"Unable to get a thumbnail for {self.which_video}! The most recent "
+                                  f"error is:\n\n{new_thumb}")
                             self.destroy()
                             return
                 self.set_image_from_file(new_thumb)
@@ -590,9 +594,12 @@ def get_video_trim_size(parent_window: Union[Type[tk.Tk], Type[tk.Toplevel], Typ
             """
             bottom_pane = ttk.Frame(self)
             bottom_pane.pack(side=tk.BOTTOM, expand=tk.YES, fill=tk.X)
-            ttk.Button(bottom_pane, text="New thumbnail", command=self.handle_new_thumbnail).grid(column=0, row=0, sticky=(tk.W + tk.S + tk.E + tk.N))
-            ttk.Button(bottom_pane, text="Zoom in", command=gu.not_implemented_GUI).grid(column=1, row=0, sticky=(tk.W + tk.S + tk.E + tk.N))
-            ttk.Button(bottom_pane, text="Zoom out", command=gu.not_implemented_GUI).grid(column=2, row=0, sticky=(tk.W + tk.S + tk.E + tk.N))
+            b = ttk.Button(bottom_pane, text="New thumbnail", command=self.handle_new_thumbnail)
+            b.grid(column=0, row=0, sticky=(tk.W + tk.S + tk.E + tk.N))
+            b = ttk.Button(bottom_pane, text="Zoom in", command=gu.not_implemented_GUI)
+            b.grid(column=1, row=0, sticky=(tk.W + tk.S + tk.E + tk.N))
+            b = ttk.Button(bottom_pane, text="Zoom out", command=gu.not_implemented_GUI)
+            b.grid(column=2, row=0, sticky=(tk.W + tk.S + tk.E + tk.N))
 
             coords = {'top': gu.WrappedEntry(bottom_pane, width=8),
                       'left': gu.WrappedEntry(bottom_pane, width=8),
@@ -617,8 +624,10 @@ def get_video_trim_size(parent_window: Union[Type[tk.Tk], Type[tk.Toplevel], Typ
             self.current_color_widget._setval(self.current_color)
             self.current_color_widget.bind('<FocusOut>', self.validate_and_change_selection_color)
 
-            ttk.Button(bottom_pane, text="OK", command=self.handle_ok).grid(column=30, row=0, sticky=(tk.W + tk.S + tk.E + tk.N))
-            ttk.Button(bottom_pane, text="Cancel", command=self.handle_cancel).grid(column=31, row=0, sticky=(tk.W + tk.S + tk.E + tk.N))
+            ttk.Button(bottom_pane, text="OK", command=self.handle_ok).grid(column=30, row=0,
+                                                                            sticky=(tk.W + tk.S + tk.E + tk.N))
+            ttk.Button(bottom_pane, text="Cancel", command=self.handle_cancel).grid(column=31, row=0,
+                                                                                    sticky=(tk.W + tk.S + tk.E + tk.N))
 
             for r in (10, 19):
                 bottom_pane.columnconfigure(r, weight=1)
@@ -641,7 +650,8 @@ def get_video_trim_size(parent_window: Union[Type[tk.Tk], Type[tk.Toplevel], Typ
             if self.selection_rect:
                 self.canvas.itemconfig(self.selection_rect, outline=new_color)
             else:
-                self.set_coords_entries(utils.Rect(utils.Point(0, 0), utils.Point(self.canvas.winfo_width(), self.canvas.winfo_height())))
+                self.set_coords_entries(utils.Rect(utils.Point(0, 0),
+                                                   utils.Point(self.canvas.winfo_width(), self.canvas.winfo_height())))
                 self.draw_sel_rect_from_coords()
 
         def start_dragging(self, event: tk.Event) -> None:
@@ -669,7 +679,8 @@ def get_video_trim_size(parent_window: Union[Type[tk.Tk], Type[tk.Toplevel], Typ
             if self.selection_rect:
                 self.canvas.delete(self.selection_rect)
             y1, x1, y2, x2 = self.get_coordinates()
-            self.selection_rect = self.canvas.create_rectangle(x1, y1, x2, y2, fill=None, width=5, outline=self.current_color)
+            self.selection_rect = self.canvas.create_rectangle(x1, y1, x2, y2, fill='', width=5,
+                                                               outline=self.current_color)
 
         def set_coords_entries(self, the_coords: utils.Rect):
             """Set the entries in the .coords Entry fields to the coordinates in the
@@ -729,7 +740,8 @@ def get_video_trim_size(parent_window: Union[Type[tk.Tk], Type[tk.Toplevel], Typ
             """
             assert isinstance(which_file, Path)     # intentionally ignore this event
 
-    box = TrimVideoSelectionWindow(parent=parent_window, video_location=video_location, title=f"Set trim size for {video_location.name}")
+    box = TrimVideoSelectionWindow(parent=parent_window, video_loc=video_location,
+                                   title=f"Set trim size for {video_location.name}")
     box.lift()
     box.focus_set()
     box.grab_set()
@@ -751,7 +763,8 @@ def schedule_frame_trim(parent_window: Union[Type[tk.Tk], Type[tk.Toplevel], Typ
         for f in which_files:
             new_dim = get_video_trim_size(parent_window, f)
             if new_dim:
-                database.set_vf_option(f, 'crop', new_dim.as_colon_delim(), before=('scale',), suppress_write=True)       # FIXME! Check whether this is reliably placed before a 'scale' argument!
+                # FIXME! Check whether this is reliably placed before a 'scale' argument!
+                database.set_vf_option(f, 'crop', new_dim.as_colon_delim(), before=('scale',), suppress_write=True)
                 database.validate_crop_dimensions(f)
                 changed = True
     finally:
@@ -879,7 +892,10 @@ class FileInfoWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         self.which_database = which_database
         self.parent_window = parent_window
         self.initial_tags = set(which_database.get_tags(which_file))
-        self.initial_processing = which_database[which_file]['next_processing'] if 'next_processing' in which_database[which_file] else [][:]
+        if 'next_processing' in which_database[which_file]:
+            self.initial_processing = which_database[which_file]['next_processing']
+        else:
+            self.initial_processing = [][:]
         self.protocol("WM_DELETE_WINDOW", self.handle_cancel)
 
         # now create widgets inside the window.
@@ -1029,7 +1045,11 @@ class FileInfoWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         abandoned. If there have been no meaningful changes, return False; if there have
         been any meaningful changes, return True.
         """
-        return (self.initial_tags != set(self.tags_pane.extract_tags())) or (self.initial_processing != self.params_pane.extract_params())
+        if self.initial_tags != set(self.tags_pane.extract_tags()):
+            return True
+        if self.initial_processing != self.params_pane.extract_params():
+            return True
+        return False
 
     def handle_cancel(self) -> None:
         """Handle the cancel button in the dialog box (or the close-window event).
@@ -1114,30 +1134,31 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
     user actions and putting changes into the underlying database.
     """
     def __init__(self, files_to_tag: Iterable[Union[str, Path]],
-                 database_to_modify: mh.MetadataStore,
+                 db: mh.MetadataStore,
                  num_already_tagged_files: int,
                  parent_window: 'MainWindow',
                  preferred_files: Iterable[Union[Path, str]] = (),
                  *pargs, **kwargs):
         tk.Toplevel.__init__(self, *pargs, **kwargs)
         self.protocol("WM_DELETE_WINDOW", self.done_tagging)
-        self.title(f"Tagging {database_to_modify.file_location.name}")
+        self.title(f"Tagging {db.file_location.name}")
 
         preferred_files = set(f if isinstance(f, str) else str(f) for f in preferred_files)
-        self.files_to_skip = [f if (isinstance(f, str)) else str(f) for f in files_to_tag if (('incremental_temp_skip' in database_to_modify[f] and (database_to_modify[f]['incremental_temp_skip'])))]
-        self.files_to_skip = sorted(self.files_to_skip, key=lambda i: i in preferred_files, reverse=True)
+        f_to_skip = [f for f in files_to_tag if db[f].get('incremental_temp_skip')]
+        self.files_to_skip = [f if (isinstance(f, str)) else str(f) for f in f_to_skip]
+        self.files_to_skip.sort(key=lambda i: i in preferred_files, reverse=True)
         # testing for inclusion is a set is much faster than in a list, so build a set to test
-        files_to_skip = set(self.files_to_skip)
+        to_skip = set(self.files_to_skip)
 
         # All right, put together the list of files to tag. Put any "preferred files" in first, then others.
-        self.files_to_tag = sorted([f if isinstance(f, str) else str(f) for f in files_to_tag if f not in files_to_skip],
+        self.files_to_tag = sorted([f if isinstance(f, str) else str(f) for f in files_to_tag if f not in to_skip],
                                    key=lambda i: i in preferred_files, reverse=True)
 
         # Now replace both lists with Path() equivalents
         self.files_to_skip = [Path(p) for p in self.files_to_skip]
         self.files_to_tag = [Path(p) for p in self.files_to_tag]
 
-        self.database_to_modify = database_to_modify
+        self.database_to_modify = db
         self.current_file = None
         self.num_already_tagged_files = num_already_tagged_files
         self.parent_window = parent_window
@@ -1168,7 +1189,7 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         bottom_pane.pack(side=tk.BOTTOM, expand=True, fill=tk.BOTH)
 
         content.columnconfigure(0, weight=1)
-        content.grid(row=0, column=0, sticky=(tk.W, tk.N, tk.E, tk.S))
+        content.grid(row=0, column=0, sticky=(tk.W + tk.N + tk.E + tk.S))
 
         self.display_next_file()
 
@@ -1189,7 +1210,7 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         schedule_menu.add_separator()
         schedule_menu.add_command(label="Schedule audio removal ...", command=self.schedule_audio_removal)
         schedule_menu.add_command(label="Schedule audio downsampling ...", command=self.schedule_audio_downsampling)
-        schedule_menu.add_command(label="Schedule video resize ...", command=lambda: gd.schedule_video_resize(self.database_to_modify, self.current_file))
+        schedule_menu.add_command(label="Schedule video resize ...", command=lambda: self.schedule_video_resize)
         schedule_menu.add_separator()
 
         menu_resize = tk.Menu(schedule_menu, tearoff=pref('allow-tearoffs'))
@@ -1199,8 +1220,10 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         menu_resize.add_command(label="180° clockwise", command=lambda: self.schedule_video_rotation(how_much=180))
         menu_resize.add_command(label="270° clockwise", command=lambda: self.schedule_video_rotation(how_much=270))
         menu_resize.add_separator()
-        menu_resize.add_command(label="Flip horizontally", command=lambda: self.schedule_video_flip(horizontal=True, vertical=False))
-        menu_resize.add_command(label="Flip vertically", command=lambda: self.schedule_video_flip(horizontal=False, vertical=True))
+        menu_resize.add_command(label="Flip horizontally", command=lambda: self.schedule_video_flip(horizontal=True,
+                                                                                                    vertical=False))
+        menu_resize.add_command(label="Flip vertically", command=lambda: self.schedule_video_flip(horizontal=False,
+                                                                                                  vertical=True))
         menu_resize.add_separator()
         menu_resize.add_command(label="Add raw FFmpeg parameters ...", command=self.schedule_raw_ffmpeg_params)
 
@@ -1219,30 +1242,42 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         """Clear out any processing plans for the currently displayed file.
         """
         self.database_to_modify.clear_next_processing(self.current_file)
-        gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_processing_parameters_change', which_file=self.current_file,
-                                              exception_windows=(self,))
+        gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_processing_parameters_change',
+                                              which_file=self.current_file, exception_windows=(self,))
+        self._root().set_window_status(f"Cleared all processing plans for {self.current_file}.", True, True)
 
     @gu.trap_and_report_errors
     def schedule_audio_removal(self) -> None:
         """Friendly wrapper for database functionality.
         """
         self.database_to_modify.schedule_audio_removal(self.current_file, suppress_write=True)
+        self._root().set_window_status(f"Scheduled audio removal for {self.current_file}.", True, True)
 
     @gu.trap_and_report_errors
     def schedule_audio_downsampling(self) -> None:
-        """Wrapper for friendly interface to audio-downsampling code above.
+        """Wrapper for friendly interface to audio-downsampling code.
         """
         gd.schedule_audio_downsampling(self.database_to_modify, self.current_file, suppress_write=False)
-        gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_processing_parameters_change', self.current_file,
-                                              exception_windows=(self,))
+        gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_processing_parameters_change',
+                                              self.current_file, exception_windows=(self,))
+        self._root().set_window_status(f"Scheduled audio downsampling for {self.current_file}.", True, True)
+
+    def schedule_video_resize(self) -> None:
+        """Wrapper for friendly interface to video-resizing code
+        """
+        gd.schedule_video_resize(self.database_to_modify, self.current_file)
+        gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_processing_parameters_change',
+                                              self.current_file, exception_windows=(self,))
+        self._root().set_window_status(f"Scheduled video resizing for {self.current_file}.", True, True)
 
     @gu.trap_and_report_errors
     def schedule_video_rotation(self, how_much: int) -> None:
         """Wrapper for friendly interface to video-rotation code above.
         """
         self.database_to_modify.schedule_video_rotation(self.current_file, how_much=how_much, suppress_write=False)
-        gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_processing_parameters_change', self.current_file,
-                                              exception_windows=(self,))
+        gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_processing_parameters_change',
+                                              self.current_file, exception_windows=(self,))
+        self._root().set_window_status(f"Scheduled {self.current_file} to be rotated.", True, True)
 
     @gu.trap_and_report_errors
     def schedule_video_flip(self, horizontal: bool = False,
@@ -1253,6 +1288,7 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
                                                     suppress_write=False)
         gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_processing_parameters_change', self.current_file,
                                               exception_windows=(self,))
+        self._root().set_window_status(f"Scheduled {self.current_file} to be flipped.", True, True)
 
     @gu.trap_and_report_errors
     def schedule_raw_ffmpeg_params(self) -> None:
@@ -1260,28 +1296,44 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         """
         gd.generic_change_ffmpeg_parameters(self.database_to_modify, self.current_file)
         self.database_to_modify.write_data()
+        gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_processing_parameters_change', self.current_file,
+                                              exception_windows=(self,))
+        self._root().set_window_status(f"Added processing parameters for {self.current_file} for next processing run.",
+                                       True, True)
 
     @gu.trap_and_report_errors
     def schedule_aspect_ratio_change(self) -> None:
         """Convenience wrapper for top-level function near beginning of this module.
         """
         gd.schedule_aspect_ratio_change(self.database_to_modify, [self.current_file])
+        gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_processing_parameters_change', self.current_file,
+                                              exception_windows=(self,))
+        self._root().set_window_status(f"Scheduled aspect ratio change for {self.current_file}.", True, True)
 
     @gu.trap_and_report_errors
     def schedule_beginning_cut(self) -> None:
         """A convenience wrapper for the friendly version in gui_utils.
         """
         gd.schedule_beginning_cut(self.database_to_modify, [self.current_file])
+        gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_processing_parameters_change', self.current_file,
+                                              exception_windows=(self,))
+        self._root().set_window_status(f"Scheduled video trim for {self.current_file}.", True, True)
 
     def schedule_end_cut(self) -> None:
         """A convenience wrapper for the friendly version in gui_utils.
         """
         gd.schedule_end_cut(self.database_to_modify, [self.current_file])
+        gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_processing_parameters_change', self.current_file,
+                                              exception_windows=(self,))
+        self._root().set_window_status(f"Scheduled video trim for {self.current_file}.", True, True)
 
     def schedule_frame_trim(self) -> None:
         """A convenience wrapper for the friendly version in gui_utils.
         """
         schedule_frame_trim(self, self.database_to_modify, [self.current_file])
+        gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_processing_parameters_change', self.current_file,
+                                              exception_windows=(self,))
+        self._root().set_window_status(f"Scheduled video frame trim for {self.current_file}.", True, True)
 
     @gu.trap_and_report_errors
     def move_files_to_front(self, which_files: Iterable[Path]) -> None:
@@ -1304,7 +1356,8 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         """
         assert isinstance(which_files, Iterable)
         for f in which_files:
-            assert isinstance(f, Path), f"ERROR! {self.__class__.__name__}.move_files_to_front was passed {f}, but that is of type {f.__class__.__name__}, not a Path!"
+            assert isinstance(f, Path), (f"ERROR! {self.__class__.__name__}.move_files_to_front was passed {f}, but "
+                                         f"that is of type {f.__class__.__name__}, not a Path!")
 
         valid_files = [f for f in which_files if f.exists() and f.is_file() and not f.samefile(self.current_file)]
         valid_files_absolute = {f.resolve() for f in valid_files}
@@ -1327,14 +1380,15 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
             self.files_to_tag = [self.current_file] + valid_files
 
         self.update_status_labels()
-        self._root().set_window_status(f"Added {len(valid_files)} file{'s' if (len(valid_files) > 1) else ''} to front of queue! Not displacing file currently being tagged.", immediate=True)
+        self._root().set_window_status(f"Added {len(valid_files)} file{'s' if (len(valid_files) > 1) else ''} to "
+                                       f"front of queue! Not displacing file currently being tagged.", immediate=True)
 
     @gu.trap_and_report_errors
     def do_rename(self) -> None:
         """Rename the file we're currently tagging.
         """
-        old_name = self.current_file
         # CHECKED! This code path properly results in a call to change_item_iid
+        old_name = self.current_file
         new_name = gu.rename_video(self.current_file, self.database_to_modify, parent_window=self)
         if new_name:
             try:
@@ -1348,6 +1402,7 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
                 pass
             self.current_file = new_name
             self.update_status_labels()
+            self._root().set_window.set_window_status(f"Renamed {old_name} to {new_name}.", True, True)
         else:
             self.parent_window.set_window_status_to_canceled(True, True)
 
@@ -1366,7 +1421,8 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         """
         if self.current_file:
             self.current_file_name_label['text'] = f"Currently tagging: {self.current_file}"
-        self.completion_label['text'] = f"Tagged / Remaining / Skipped: {self.num_already_tagged_files} / {len(self.files_to_tag)} / {len(self.files_to_skip)}"
+        self.completion_label['text'] = (f"Tagged / Remaining / Skipped: {self.num_already_tagged_files} / "
+                                         f"{len(self.files_to_tag)} / {len(self.files_to_skip)}")
 
     def _populate_tags(self, tags: List[str]) -> None:
         """Put the tags from TAGS into SELF's tags pane's editable tags field.
@@ -1403,7 +1459,9 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
                 self._root().video_list.scroller.rebuild_single_list_item(self.current_file)
                 if self.current_file in self.files_to_tag:
                     self.files_to_tag.remove(self.current_file)
-                self.database_to_modify[self.current_file]['incrementally_tagged'] = datetime.datetime.now().isoformat(' ')
+
+                cur_t = datetime.datetime.now().isoformat(' ')
+                self.database_to_modify[self.current_file]['incrementally_tagged'] = cur_t
                 self.num_already_tagged_files += 1
                 if 'incremental_temp_skip' in self.database_to_modify[self.current_file]:
                     del self.database_to_modify[self.current_file]['incremental_temp_skip']
@@ -1433,18 +1491,21 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
             self.files_to_tag.extend(self.files_to_skip)
             self.files_to_skip = list()
             self._root().status_bar.set_text(f"Moved {len(self.files_to_tag)} files back to the to-tag list.",
-                                             immediate=True)
-            self._root().status_bar.queue_default_text()
+                                             True, True)
 
         if self.files_to_tag:
             while (len(self.files_to_tag) > 0) and (not self.files_to_tag[0].exists()):
-                self.files_to_tag.pop(0)    # Underlying db may have changed; make sure the file we're switching to still exists. Keep trying until it does or until we run out of files to try.
+                # Underlying db may have changed; make sure the file we're switching to still exists. Keep trying
+                # until it does or until we run out of files to try.
+                self.files_to_tag.pop(0)
             self.current_file = self.files_to_tag[0]
             self._populate_tags(self.database_to_modify.get_tags(self.current_file))
             self.update_status_labels()
             if self.parent_window.video_list.scroller.the_list.exists(self.current_file):
-                self.parent_window.scheduler.queue_task(self.parent_window.video_list.scroller.the_list.selection_set, self.current_file)
-                self.parent_window.scheduler.queue_task(self.parent_window.video_list.scroller.the_list.see, self.current_file)
+                self.parent_window.scheduler.queue_task(self.parent_window.video_list.scroller.the_list.selection_set,
+                                                        self.current_file)
+                self.parent_window.scheduler.queue_task(self.parent_window.video_list.scroller.the_list.see,
+                                                        self.current_file)
             if pref('auto-play-when-tagging'):
                 self.view_current_file_button_handler()
         else:
@@ -1532,13 +1593,17 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
             self.files_to_skip[self.files_to_skip.index(old_name)] = new_name
         if old_name in self.files_to_tag:
             self.files_to_tag[self.files_to_tag.index(old_name)] = new_name
-        if self.current_file == old_name:       # FIXME! old_name has been modified to be relative to database, and now self.current_file cannot possibly match the modified version!
+        # FIXME! old_name has been modified to be relative to database, and now self.current_file cannot possibly
+        # match the modified old_name!
+        if self.current_file == old_name:
             self.current_file = new_name
         self.update_status_labels()
 
     def EVENT_file_tags_change(self, which_file: Path) -> None:
         assert isinstance(which_file, Path)
-        if self.current_file and which_file.samefile(self.current_file):        # FIXME! We should be ADDING NEW TAGS TO THE FIELD, not overwriting tags currently in the field!
+
+        # FIXME! We should be ADDING NEW TAGS TO THE FIELD, not overwriting tags currently in the field!
+        if self.current_file and which_file.samefile(self.current_file):
             self._populate_tags(self.database_to_modify.get_tags(which_file))
 
     def EVENT_file_change_on_disk(self, which_file: Path) -> None:
@@ -1602,7 +1667,8 @@ class ProcessingQueueWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
 
     def delete_item(self) -> None:
         cur_sel = self.processing_list.selection()
-        if not gu.confirm_prompt('Clear all processing plans for ' + (f'{cur_sel[0]}' if (len(cur_sel) == 1) else f'these {len(cur_sel)} files') + '?',
+        if not gu.confirm_prompt(f'Clear all processing plans for '
+                                 f'{cur_sel[0] if (len(cur_sel) == 1) else "these {len(cur_sel)} files"}?',
                                  parent=self):
             self.parent_window.set_window_status_to_canceled(True, True)
             return
@@ -1636,7 +1702,8 @@ class ProcessingQueueWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
                 }}, window_title=f"Processing parameters for {f}:")
             if not data:
                 if (i == len(cur_sel)) or gu.ask_yes_or_no(title="Cancel parameter change?",
-                                                           message="Do you want to abandon adusting parameters for other files you haven't seen yet?"):
+                                                           message="Do you want to abandon adusting parameters for "
+                                                                   "other files you haven't seen yet?"):
                     self.parent_window.set_window_status_to_canceled(True, True)
                     return
                 else:
@@ -1779,15 +1846,15 @@ class TagsTreeView(gu.FlexibleTreeview):
     def sort_by_column(self, col: str, reverse: bool = False) -> None:
         self.default_sort = (col, reverse)  # Make this the new default sort for the list.
 
-        l = [(self.set(k, col), k) for k in self.get_children()]
-        if not l:  # Dealing with an empty database? Don't bother trying to sort, which will throw errors anyway.
+        line = [(self.set(k, col), k) for k in self.get_children()]
+        if not line:  # Dealing with an empty database? Don't bother trying to sort, which will throw errors anyway.
             return
         if col == "tag":
-            l.sort(key=lambda t: utils.default_sort(t[0]), reverse=reverse)
+            line.sort(key=lambda t: utils.default_sort(t[0]), reverse=reverse)
         elif col == "count":
-            l.sort(key=lambda t: int(t[0]), reverse=reverse)
+            line.sort(key=lambda t: int(t[0]), reverse=reverse)
 
-        for index, (_, k) in enumerate(l):  # rearrange items in sorted positions
+        for index, (_, k) in enumerate(line):  # rearrange items in sorted positions
             self.move(k, '', index)
 
         self.heading(col, command=lambda *args: self.sort_by_column(col, not reverse))  # next time, reverse sort
@@ -1807,7 +1874,7 @@ class TagsTreeView(gu.FlexibleTreeview):
             else:
                 t = t.strip()
                 colon_loc = t.find(':')
-                prefix, postfix =  t[:colon_loc+1], t[colon_loc+1:]
+                prefix, postfix = t[:colon_loc+1], t[colon_loc+1:]
                 if prefix not in self.get_children():    # prefix not yet in top-level list? create an entry for it!
                     self.insert('', 'end', iid=prefix, values=(prefix, "―"))
                 self.insert(prefix, 'end', iid=t, values=(f"     {t}", str(count)))   # FIXME: config'ble spacing
@@ -1878,14 +1945,16 @@ class TagsTreeView(gu.FlexibleTreeview):
         """Make the popup menu that's held in reserve for right-clicks.
         """
         self.column_body_popup = tk.Menu(self, tearoff=False)
-        self.column_body_popup.add_command(label="Select files with this tag in main window", command=self.do_select_items_with_tag)
+        self.column_body_popup.add_command(label="Select files with this tag in main window",
+                                           command=self.do_select_items_with_tag)
         self.column_body_popup.add_separator()
         self.column_body_popup.add_command(label="Rename tag ...", command=self.do_rename_tag)
         self.column_body_popup.add_command(label="Delete tag ...", command=self.do_delete_tag)
         self.column_body_popup.add_separator()
         self.column_body_popup.add_command(label="Refresh tag list", command=self.rebuild_list)
         gu.right_click_bind(self, self.popup)
-        # No need to inherit superclass's method here -- it only handles column heading right-clicks, and we don't have any column headings!
+        # No need to inherit superclass's method here -- it only handles column heading right-clicks,
+        # and we don't have any column headings!
 
     def popup(self, event: tk.Event):
         """Pop up the popup menu.
