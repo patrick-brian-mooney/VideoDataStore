@@ -184,10 +184,30 @@ def bounded_integer_validator_factory(lower: int, upper: int) -> Callable:
         try:
             if not isinstance(value, int):
                 value = int(value)
-            assert lower <= value <= upper
-        except (AssertionError, ValueError, TypeError) as errrr:
+            if not (lower <= value <= upper):
+                raise ValueError
+        except (ValueError, TypeError) as errrr:
             gu.error_message_box(explanatory_text=f"The value {value} is not valid! It must be an integer between "
                                                   f"{lower} and {upper}.", system_error=errrr)
+            return False
+        return True
+
+    return on_call
+
+
+def bounded_float_validator_factory(lower: float, upper: float) -> Callable:
+    """A factory function that returns functions that validate that the provided VALUE
+    is a float between LOWER and UPPER, inclusive.
+    """
+    def on_call(value: Any) -> bool:
+        try:
+            if not isinstance(value, (int, float)):
+                value = float(value)
+            if not (lower <= value <= upper):
+                raise ValueError
+        except (ValueError, TypeError) as errrr:
+            gu.error_message_box(explanatory_text=f"The value {value} is not valid! It must be between {lower} "
+                                                  f"and {upper}.", system_error=errrr)
             return False
         return True
 
@@ -440,7 +460,7 @@ class DataGetter(ttk.Frame, gu.AbstractUnifiedWidget):
                     focus_given = True
 
             elif constraints['kind'] == bool:
-                tk.Label(grid, text='     ').grid(column=0, row=row_num)
+                ttk.Label(grid, text='     ').grid(column=0, row=row_num)
                 content_field = gu.WrappedCheckbutton(grid, text=name.strip())
                 content_field.grid(column=1, row=row_num, sticky=tk.W, columnspan=3)
 
@@ -493,7 +513,7 @@ class DataGetter(ttk.Frame, gu.AbstractUnifiedWidget):
                     focus_given = True
 
             elif constraints['kind'] == DataGetter:
-                tk.Label(grid, text='     ').grid(column=0, row=row_num)        # for spacing. Same as checkboxes.
+                ttk.Label(grid, text='     ').grid(column=0, row=row_num)        # for spacing. Same as checkboxes.
                 content_field = SwitchableDataGetter(parent=grid, checkbox_name=name,
                                                      data_needed=constraints['initial'])
                 content_field.grid(column=1, row=row_num, sticky=(tk.W + tk.E), columnspan=3)
@@ -694,7 +714,7 @@ class SwitchableDataGetter(ttk.Frame, gu.AbstractUnifiedWidget):
         self.checkbox._setval(enabled)
         self.checkbox.grid(row=0, column=0, sticky=tk.W, columnspan=2)
 
-        tk.Label(self, text='     ').grid(column=0, row=1)      # blank label for spacing
+        ttk.Label(self, text='     ').grid(column=0, row=1)      # blank label for spacing
         self.embedded_pane = DataGetter(parent=self, data_needed=data_needed)
         self.embedded_pane.grid(row=1, column=1, sticky=tk.W)
         self.columnconfigure(1, weight=1)
@@ -1257,8 +1277,8 @@ def get_incremental_tag_mode(which_store: mh.MetadataStore) -> Iterable[Union[st
         'Random': lambda item: random.random(),
         'Folder by folder': str,
         'By video play time': which_store.get_video_play_time,
-        'By file size': which_store.get_video_file_size,
-        'By video frame size': which_store.get_video_frame_size,
+        'By file size': lambda item: which_store.get_video_file_size(Path(item)),
+        'By video frame size': lambda item: which_store.get_video_frame_size(Path(item)),
     }
 
     options = get_data_from_user(data_needed={
@@ -1280,6 +1300,25 @@ def get_incremental_tag_mode(which_store: mh.MetadataStore) -> Iterable[Union[st
 
     return sorted([i for i in which_store], key=sort_types[options['Video order']],
                   reverse=options['Reverse order'])
+
+
+def get_loudness_normalization_params(num_files: int) -> Union[dict, Literal[False]]:
+    """Get the parameters for a loudness normalization operation on NUM_FILES files.
+    """
+    opts = get_data_from_user(data_needed={
+        'Loudness target': {'kind': float, 'initial': -24.0, 'validator': bounded_float_validator_factory(-70, -5),
+                            'tooltip': 'The Integrated Loudness Target is an overall measure of how loud the audio '
+                                       'is, relative to the maximum possible loudness for the trck.'},
+        'Loudness range': {'kind': float, 'initial': 7, 'validator': bounded_float_validator_factory(1, 50),
+                           'tooltip': 'Target variation in loudness throughout the audio track.'},
+        'True peak': {'kind': float, 'initial': -2.0, 'validator': bounded_float_validator_factory(-9, 0),
+                      'tooltip': 'The desired true peak value of the resulting audio stream, between -9 and 0.'},
+        'Dual mono': {'kind': bool, 'initial': False,
+                      'tooltip': 'Calculate single-channel audio streams more accurately.'}
+    }, window_title=f"Loudness normalization for {'this' if num_files==1 else 'these'} "
+                    f"{num_files if (num_files > 1) else ''} file{'s' if (num_files > 1) else ''}")
+
+    return opts or False
 
 
 if __name__ == "__main__":

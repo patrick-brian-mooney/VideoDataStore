@@ -15,6 +15,7 @@ import numbers
 import shlex
 import subprocess
 import sys
+import textwrap
 
 import tkinter as tk
 from tkinter import ttk
@@ -477,7 +478,8 @@ class BatchProcessingProgressWindow(tk.Toplevel):
         self.canceling_label.config(font=utils.prefs['label-font'])
         self.canceling_label.pack(side=tk.LEFT, expand=tk.NO)
 
-        self.redirector = gu.ThreadSafeStreamRedirector(scheduler=self.parent.scheduler, parent=self)
+        # self.redirector = gu.ThreadSafeStreamRedirector(scheduler=self.parent.scheduler, parent=self)
+        self.redirector = gu.ThreadSafeStreamRedirector(scheduler=self.parent.scheduler)
 
     def handle_cancel(self) -> None:
         self.parent.set_window_status("Canceling batch processing ...", True, False)
@@ -499,7 +501,7 @@ class BatchProcessingProgressWindow(tk.Toplevel):
 
 
 # Other special-purpose window-creation code.
-def get_video_trim_size(parent_window: Union[Type[tk.Tk], Type[tk.Toplevel], Type[ttk.Frame], None],
+def get_video_trim_size(parent_window: Optional[Union[Type[tk.Tk], Type[tk.Toplevel], Type[ttk.Frame]]],
                         video_location: Union[Path, str]
                         ) -> Union[None, utils.Rect]:
     """Display a graphical window with a video thumbnail, allowing the user to click
@@ -516,7 +518,7 @@ def get_video_trim_size(parent_window: Union[Type[tk.Tk], Type[tk.Toplevel], Typ
     assert video_location
     ret = None
 
-    class TrimVideoSelectionWindow(GraphicDisplayWindow):
+    class TrimVideoSelectionWindow(GraphicDisplayWindow, gu.BasicWindowMessagingMixIn):
         """Display a thumbnail of a particular video and allow the user to drag to select
         a rectangular area that will be used as the boundaries at which the video file
         will be trimmed.
@@ -1018,7 +1020,10 @@ class FileInfoWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         ask the user if they want to cancel changes. Just destroys the window and
         updates the parent window's window list.
         """
-        del self.parent_window.subwindows[self.which_file]
+        if self.which_file in self.parent_window.subwindows:
+            del self.parent_window.subwindows[self.which_file]
+        else:
+            print(f"WARNING! {self.which_file} was never registered in window dictionary on main application window!")
         self.destroy()
 
     @gu.trap_and_report_errors
@@ -1224,8 +1229,15 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
                                                                                                     vertical=False))
         menu_resize.add_command(label="Flip vertically", command=lambda: self.schedule_video_flip(horizontal=False,
                                                                                                   vertical=True))
-        menu_resize.add_separator()
-        menu_resize.add_command(label="Add raw FFmpeg parameters ...", command=self.schedule_raw_ffmpeg_params)
+
+        schedule_menu.add_separator()
+        volume_menu = tk.Menu(schedule_menu, tearoff=pref('allow-tearoffs'))
+        schedule_menu.add_cascade(menu=volume_menu, label="Adjust volume")
+        volume_menu.add_command(label="Adjust volume ...", command=self.do_adjust_volume)
+        volume_menu.add_command(label="Normalize volume", command=self.do_normalize_volume)
+
+        schedule_menu.add_separator()
+        schedule_menu.add_command(label="Add raw FFmpeg parameters ...", command=self.schedule_raw_ffmpeg_params)
 
         schedule_menu.add_command(label="Change aspect ratio ...", command=self.schedule_aspect_ratio_change)
 
@@ -1235,6 +1247,9 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
 
         schedule_menu.add_separator()
         schedule_menu.add_command(label="Trim video frame size ...", command=self.schedule_frame_trim)
+
+        schedule_menu.add_separator()
+        schedule_menu.add_command(label="Re-containerize ...", command=self.schedule_recontainerize)
         base_menu.add_cascade(label="Schedule processing", menu=schedule_menu)
 
     @gu.trap_and_report_errors
@@ -1291,6 +1306,33 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         self._root().set_window_status(f"Scheduled {self.current_file} to be flipped.", True, True)
 
     @gu.trap_and_report_errors
+    def do_adjust_volume(self) -> None:
+        """Get parameters and schedule a volume change for the next processing run.
+        """
+        do_volume_change(media_loc=Path(self.current_file), which_db=self.database_to_modify, parent=self)
+        gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_processing_parameters_change',
+                                              which_file=Path(self.current_file))
+
+    @gu.trap_and_report_errors
+    def do_normalize_volume(self) -> None:
+        """Schedule an audio normalization for this file the next time a procesing run
+        occurs.
+        """
+        opts = gd.get_loudness_normalization_params(1)
+        if not opts:
+            self._root().set_window_status_to_canceled(True, True)
+            return
+
+        which_db = self._root().displayed_database
+        self.database_to_modify.schedule_audio_normalization(which_file=self.current_file, dual_mono=opts['Dual mono'],
+                                                             target=opts['Loudness target'],
+                                                             range=opts['Loudness range'], true_peak=opts['True peak'])
+        gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_processing_parameters_change',
+                                              which_file=self.current_file)
+        which_db.write_data()
+        self._root().set_window_status(f"Scheduled audio normalization for {self.current_file.name}", True, True)
+
+    @gu.trap_and_report_errors
     def schedule_raw_ffmpeg_params(self) -> None:
         """Wrapper for friendly interface to "add raw FFmpeg parameters" dialog, above.
         """
@@ -1327,6 +1369,7 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
                                               exception_windows=(self,))
         self._root().set_window_status(f"Scheduled video trim for {self.current_file}.", True, True)
 
+    @gu.trap_and_report_errors
     def schedule_frame_trim(self) -> None:
         """A convenience wrapper for the friendly version in gui_utils.
         """
@@ -1334,6 +1377,46 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_processing_parameters_change', self.current_file,
                                               exception_windows=(self,))
         self._root().set_window_status(f"Scheduled video frame trim for {self.current_file}.", True, True)
+
+
+    @gu.trap_and_report_errors
+    def schedule_recontainerize(self) -> None:
+        """Schedule copying video/audio data into a new container. Sometimes helpful
+        if there's something wrong with the container, e.g. if incorrect video
+        timestamps are shown in media players.
+        """
+        def do_recontainerize(db: mh.MetadataStore,
+                              which_file: Path,
+                              even_if_size_increase: bool=False) -> None:
+            """Just wraps the steps required to schedule re-containerization into a
+            sub-function so it can be passed to redirect_prints_to_status_bar.
+            """
+            db.ensure_next_processing(which_file)
+            db.validate_codec_specs(which_file)
+            db.set_argument_parameter(which_file, '-acodec', 'copy', only_if_absent=True)
+            db.set_argument_parameter(which_file, '-vcodec', 'copy', only_if_absent=True)
+
+            # On this next setting: if the answer is "No," we don't want to turn it off for this file if another
+            # processing step has already turned it on.
+            allow_increase = even_if_size_increase or db[which_file]['next_processing_params']['allow_size_increase']
+            db[which_file]['next_processing_params']['allow_size_increase'] = allow_increase
+
+        data = gd.get_data_from_user({'Re-containerize even if size increases':
+                                          {'kind': bool, 'initial': True, 'validator': None,
+                                           'tooltip':
+                                               'Normally, if VideoDataStore discovers that putting the data into a new '
+                                               'container increases the overall file size, it instead keeps the old '
+                                               'file in its old container. If this box is checked, it will instead '
+                                               'keep the new file even if that file is larger on disk.'}})
+        if data:
+            gu.redirect_prints_to_status_bar(self._root().status_bar, True, func=do_recontainerize,
+                                             db=self.database_to_modify, which_file = self.current_file,
+                                             even_if_size_increase=data['Re-containerize even if size increases'],)
+            gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_processing_parameters_change',
+                                                  self.current_file)
+            self._root().set_window_status(f"Scheduled re-containerizing for {self.current_file}.", True, True)
+        else:
+            self._root().set_window_status_to_canceled(True)
 
     @gu.trap_and_report_errors
     def move_files_to_front(self, which_files: Iterable[Path]) -> None:
@@ -1402,7 +1485,7 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
                 pass
             self.current_file = new_name
             self.update_status_labels()
-            self._root().set_window.set_window_status(f"Renamed {old_name} to {new_name}.", True, True)
+            self._root().set_window_status(f"Renamed {old_name} to {new_name}.", True, True)
         else:
             self.parent_window.set_window_status_to_canceled(True, True)
 
@@ -1490,8 +1573,8 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
                     del self.database_to_modify[f]['incremental_temp_skip']
             self.files_to_tag.extend(self.files_to_skip)
             self.files_to_skip = list()
-            self._root().status_bar.set_text(f"Moved {len(self.files_to_tag)} files back to the to-tag list.",
-                                             True, True)
+            self._root().set_window_status(f"Moved {len(self.files_to_tag)} files back to the to-tag list.",
+                                           True, True)
 
         if self.files_to_tag:
             while (len(self.files_to_tag) > 0) and (not self.files_to_tag[0].exists()):
@@ -1965,6 +2048,201 @@ class TagsTreeView(gu.FlexibleTreeview):
         else:
             self.column_body_popup.post(event.x_root, event.y_root)
             self.column_body_popup.focus_set()
+
+    def do_select_all(self) -> None:
+        """Currently, we have no way to select every row in the TreeView, because
+        the code that does so in the parent class assumes a single-level TreeView.
+        #FIXME
+        """
+        gu.not_implemented_GUI()
+
+    def do_select_none(self) -> None:
+        """Currently, we have no way to deselect every row in the TreeView, because
+        the code that does so in the parent class assumes a single-level TreeView.
+        #FIXME
+        """
+        gu.not_implemented_GUI()
+
+    def do_invert_selection(self) -> None:
+        """Currently, we have no way to invert the selection in the TreeView, because
+        the code that does so in the parent class assumes a single-level TreeView.
+        #FIXME
+        """
+        gu.not_implemented_GUI()
+
+
+def do_volume_change(media_loc: Path,
+                     which_db: 'MetadataStore',
+                     parent: Optional[Union[Type[tk.Tk], Type[tk.Toplevel], Type[ttk.Frame]]] = None) -> None:
+    """Allow the user to adjust the volume of the file specified by the MEDIA_FILE parameter. #FIXME: better docstring
+    """
+    assert isinstance(media_loc, Path)
+    ret = None
+
+    class VolumeAdjustmentWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
+        """Display options allowing the user to adjust the volume of an audio file.
+        """
+        def __init__(self, *pargs, **kwargs):
+
+            assert isinstance(media_loc, Path)
+            self.media_loc = media_loc
+            self.which_db = which_db
+            tk.Toplevel.__init__(self, parent, *pargs, **kwargs)
+
+            background = ttk.Frame(self)
+            background.grid(row=1, column=1, sticky=(tk.W, tk.N, tk.E, tk.S))
+            background.rowconfigure(0, weight=1)
+            background.columnconfigure(0, weight=1)
+
+            self.status_bar = gu.StatusBar(background, initial_messages=('',))
+            self.status_bar.pack(side=tk.BOTTOM, expand=tk.YES, fill=tk.X)
+
+            button_pane = ttk.Frame(background)
+            ttk.Button(button_pane, text="OK", command=self.handle_ok).pack(side=tk.RIGHT, expand=tk.NO)
+            ttk.Button(button_pane, text="Cancel", command=self.handle_cancel).pack(side=tk.RIGHT, expand=tk.NO)
+            ttk.Button(button_pane, text="Analyze", command=self.do_analyze).pack(side=tk.LEFT, expand=tk.NO)
+            button_pane.pack(side=tk.BOTTOM, expand=tk.YES, fill=tk.X)
+
+            controls_pane = ttk.Frame(background)
+            ttk.Label(controls_pane, text='Adjust volume by').grid(column=0, row=0, sticky=(tk.E,))
+
+            self.adjust_value_field = gu.WrappedEntry(controls_pane, width=8)
+            self.adjust_value_field._setval("0.0")
+            self.adjust_value_field.grid(column=1, row=0, sticky=(tk.W, tk.E))
+            controls_pane.columnconfigure(1, weight=2)
+
+            t_text = '\n'.join(textwrap.wrap("""Enter the amount by which to adjust the audio volume in this """
+                                             """field. A positive number increases the """
+                                             """volume, and a negative number decreases it.\n\nTo determine the """
+                                             """maximum amount by which the volume can safely be raised (without """
+                                             """audio clipping), click the "Analyze" button.""",
+                                             width=pref('tooltip-width'), replace_whitespace=False))
+            self.adjust_value_field.tooltip = gu.Tooltip(self.adjust_value_field, t_text)
+
+            self.adj_type = gu.WrappedCombobox(controls_pane, height=2, exportselection=False)
+            self.adj_type['values'] = ('decibels', 'percent')
+            self.adj_type.state(['readonly'])
+            self.adj_type.bind('<<ComboboxSelected>>', lambda *args: self.adj_type.selection_clear())
+            self.adj_type._setval('decibels')
+            self.adj_type.grid(column=2, row=0, sticky=(tk.W,))
+            controls_pane.columnconfigure(2, weight=1)
+
+            t_text = '\n'.join(textwrap.wrap("""To adjust the volume by a percent of its existing volume, choose""" 
+                                             """ "percent" in this menu; to adjust it by a specific number of """
+                                             """decibels, choose "decibels" instead.""",
+                                             width=pref('tooltip-width'), replace_whitespace=False))
+            self.adjust_value_field.tooltip = gu.Tooltip(self.adj_type, t_text)
+            controls_pane.pack(side=tk.LEFT, expand=tk.YES, fill=tk.X)
+
+            info_pane = ttk.Frame(background)
+            ttk.Label(info_pane, text="   Maximum volume: ").grid(row=0, column=0, sticky=(tk.E,))
+            ttk.Label(info_pane, text="   Average volume: ").grid(row=1, column=0, sticky=(tk.E,))
+            self.max_volume_label = gu.WrappedLabel(info_pane, text="???")
+            self.max_volume_label.grid(row=0, column=1, sticky=(tk.W,))
+            self.avg_volume_label = gu.WrappedLabel(info_pane, text="???")
+            self.avg_volume_label.grid(row=1, column=1, sticky=(tk.W,))
+            info_pane.pack(side=tk.RIGHT, expand=tk.YES, fill=tk.X)
+            t_text = "\n".join(textwrap.wrap('This pane displays information about the average and maximum volume '
+                                             'of the media file, relative to the maximum possible volume the file '
+                                             'can record. To avoid clipping audio in the louder parts of the file, '
+                                             'avoid raising the volume by more than the amount by which the maximum '
+                                             'voume is below the maximum possible volume. (For instance, if the '
+                                             'maximum volume is listed as -7.1 dB, then do not raise the volume by '
+                                             'more than 7.1 dB.'))
+            info_pane.tooltip = gu.Tooltip(info_pane, t_text)
+
+        def do_analyze(self) -> None:
+            """Analyze the media file in question to determine the maximum safe volume boost.
+
+            #FIXME: directly parses ffmpeg output and is therefore rather fragile.
+            """
+            self.status_bar.set_text(f'Analyzing {self.media_loc.name}...', immediate=True)
+
+            res = utils.run_process([pref('ffmpeg_loc'), '-i', str(self.media_loc.resolve()),
+                                     '-filter:a', 'volumedetect', '-f', 'null', '/dev/null'])
+            try:
+                avg_vol_line = [l for l in res.stdout.casefold().split('\n') if 'mean_volume' in l][-1]
+            except (TypeError, IndexError):
+                avg_vol_line = None
+
+            try:
+                max_vol_line = [l for l in res.stdout.casefold().split('\n') if 'max_volume' in l][-1]
+            except (TypeError, IndexError):
+                max_vol_line = None
+
+            if avg_vol_line:
+                avg_label, unit = "mean_volume:", "db"
+                avg_vol = avg_vol_line[avg_vol_line.find(avg_label) + len(avg_label):avg_vol_line.find(unit)].strip()
+                self.avg_volume_label._setval(avg_vol)
+            if max_vol_line:
+                max_label, unit = "max_volume:", "db"
+                max_vol = max_vol_line[max_vol_line.find(max_label) + len(max_label):max_vol_line.find(unit)].strip()
+                self.max_volume_label._setval(max_vol)
+            self.status_bar.set_default_text(immediate=False)
+
+        def handle_ok(self) -> None:
+            try:
+                if self.adj_type._getval() == "percent":
+                    val = float(self.adjust_value_field._getval())
+                    self.which_db.set_af_option(self.media_loc, 'volume', str(val/100))
+                    self._root().status_bar.set_text(f"Scheduled increase of {val/100:.2f}%% for "
+                                                     f"file {self.media_loc.name}.", immediate=True)
+                elif self.adj_type._getval() == "decibels":
+                    val = float(self.adjust_value_field._getval())
+                    self.which_db.set_af_option(self.media_loc, 'volume', f'{val}dB')
+                    self._root().status_bar.set_text(f"Scheduled increase of {val}dB for file {self.media_loc.name}.",
+                                                     immediate=True)
+            except (ValueError, TypeError):
+                gu.error_message_box(f"Cannot interpret the value {self.adjust_value_field._getval()} as an amount"
+                                     f" to change volume!")
+                return
+            except (BaseException,) as errrr:
+                gu.error_message_box("Unable to set amount for volume change!", errrr)
+            self.destroy()
+
+        def handle_cancel(self) -> None:
+            self.destroy()
+
+        # and handlers for the BasicWindowMessagingMixIn protocol
+        def EVENT_file_deleted(self, which_file: Path) -> None:
+            """If the file we're displaying was deleted, destroy the window.
+            """
+            assert isinstance(which_file, Path)
+            if which_file.samefile(self.media_loc):
+                self.handle_cancel()
+
+        def EVENT_filename_changed(self, old_name: Path,
+                                   new_name: Path) -> None:
+            """If the name of the video we're displaying has been updated, or the
+            current image thumbnail, update our references to it.
+            """
+            assert isinstance(old_name, Path)
+            assert isinstance(new_name, Path)
+
+            if old_name.samefile(self.media_loc):
+                self.media_loc = new_name
+
+        def EVENT_file_tags_change(self, which_file: Path) -> None:
+            """Nothing to do here: we don't deal with file tags in any way.
+            """
+            assert isinstance(which_file, Path)     # intentionally ignore this event
+
+        def EVENT_file_change_on_disk(self, which_file: Path) -> None:
+            """If the file we're displaying changed on disk, reload it.
+            """
+            assert isinstance(which_file, Path)     # probably, we need not do anything here.
+
+        def EVENT_file_processing_parameters_change(self, which_file: Path) -> None:
+            """Nothing to do here: we don't deal with file processing parameters.
+            """
+            assert isinstance(which_file, Path)     # intentionally ignore this event
+
+    box = VolumeAdjustmentWindow()
+    box.title(f"Adjust audio volume for {media_loc.name}")
+    box.lift()
+    box.focus_set()
+    box.grab_set()
+    box.wait_window()
 
 
 if __name__ == "__main__":

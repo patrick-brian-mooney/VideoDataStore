@@ -698,7 +698,8 @@ def move_files_from_holding_dir(files_to_move: Iterable[Path],
                                 auto_rename: bool = False,
                                 parent_window: 'MainWindow' = None,
                                 max_files_moved: Optional[int] = None,
-                                sort_func: Union[Callable, None] = lambda f: default_cmp_func(str(f)),
+                                sort_func: Optional[Callable] = lambda f: default_cmp_func(str(f)),
+                                replace_func: Optional[Callable] = None
                                 ) -> List[Path]:
     """A high-level interface to the 'move files from holding directory and into the
     database' functionality.
@@ -733,6 +734,11 @@ def move_files_from_holding_dir(files_to_move: Iterable[Path],
     If SORT_FUNC is specified, it must be a key function to be used to sort
     FILES_TO_MOVE. If SORT_FUNC is None, files will be processed in exactly the
     order that they appear in FILES_TO_MOVE.
+
+    If REPLACE_FUNC is specified, it will be called immediately before a file is
+    overwritten by another file with the same name.
+
+    Returns a list of (the new Paths of) the files that were successfully moved.
     """
     for f in files_to_move:
         assert isinstance(f, Path)
@@ -752,6 +758,16 @@ def move_files_from_holding_dir(files_to_move: Iterable[Path],
         try:
             current_file = files_to_move.pop(0)
             new_file_path = renaming_proc(dir_to_move_files_to, current_file, strip_phrases, auto_rename, parent_window)
+
+            if new_file_path.exists():
+                # we're replacing, so do necessary housekeeping .
+                which_database[new_file_path]['recompressed'] = False
+                which_database[new_file_path]['process history'] = dict(collections.ChainMap(
+                    {datetime.datetime.now().isoformat(' '): 'replaced with new file'},
+                    which_database[new_file_path].get('process history', dict())))
+
+                if replace_func:
+                    replace_func(new_file_path)
 
             new_file_path = shutil.move(src=current_file, dst=new_file_path)  # Move the file, get its new Path.
             new_file_rel_loc = utils.relative_to(from_where=which_database.file_location,
@@ -1977,21 +1993,23 @@ class MetadataStore(collections.abc.MutableMapping):
                     ret.append(Path(f))
         return ret
 
-    def get_video_play_time(self, which_file: Union[str, Path]) -> datetime.time:
+    def get_video_play_time(self, which_file: Union[str, Path]) -> float:
         """Get the cached video play time for WHICH_FILE, assuming it is cached in SELF.
         """
         try:
             ret = datetime.datetime.strptime(self[which_file]["movie_metadata"]["length"], '%H:%M:%S.%f')
-            return ret.time()
+            return (ret - datetime.datetime(1900, 1, 1, 0)).total_seconds()
         except (KeyError, ValueError,):
-            return datetime.time()      # FIXME! This isn't the video play time!
+            return -1
 
-    def get_video_file_size(self, which_file: Union[str, Path]) -> int:
+    def get_video_file_size(self, which_file: Path) -> int:
         """Get the cached video file size for WHICH_FILE, assuming it is cached in SELF.
 
         If it is not cached, simply return 0, without making any effort to determine
         the correct answer.
         """
+        assert isinstance(which_file, Path)
+
         try:
             return self[which_file]["file_metadata"]["cache_size"]
         except (KeyError,):
@@ -2312,6 +2330,25 @@ class MetadataStore(collections.abc.MutableMapping):
         self.set_argument_parameter(which_file, "-acodec", audio_codec or pref('default_audio_codec'))
         self.set_argument_parameter(which_file, "-ar", str(bitrate))
         self.validate_codec_specs(which_file)
+        if not suppress_write:
+            self.write_data()
+
+    def schedule_audio_normalization(self, which_file: Path,
+                                     target: float,
+                                     range: float,
+                                     true_peak: float,
+                                     dual_mono: bool,
+                                     suppress_write: bool = False) -> None:
+        """Given the relevant parameters, schedule an audio normalization event for the
+        next processing run.
+        """
+        assert isinstance(which_file, Path)
+
+        params = f"""i={target},LRA={range},TP={true_peak}"""
+        if dual_mono:
+            params += ",dual_mono"
+
+        self.set_af_option(which_file, 'loudnorm', params, suppress_write=True)
         if not suppress_write:
             self.write_data()
 

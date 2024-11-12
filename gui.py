@@ -288,6 +288,40 @@ class MainTreeview(gu.FlexibleTreeview):
         gd.schedule_aspect_ratio_change(self._root().displayed_database,
                                         self.master.master.master.yield_current_selection())
 
+    @gu.trap_and_report_errors
+    def do_adjust_volume(self) -> None:
+        """Convenience function to invoke the volume-adjusting code sequentially on each
+        selected file.
+        """
+        for item in self._root().yield_current_selection():
+            subwindows.do_volume_change(media_loc=Path(item), which_db=self._root().displayed_database,
+                                        parent=self._root())
+            gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_processing_parameters_change',
+                                                  which_file=Path(item))
+
+    @gu.trap_and_report_errors
+    def do_normalize_volume(self) -> None:
+        """Prompt the user for parameters, then schedule a volume normalization operation
+        for the next processing run.
+        """
+        cur_sel = self._root().entire_current_selection()
+
+        opts = gd.get_loudness_normalization_params(len(cur_sel))
+        if not opts:
+            self._root().set_window_status_to_canceled(True, True)
+            return
+
+        which_db = self._root().displayed_database
+        for f in cur_sel:
+            which_db.schedule_audio_normalization(which_file=Path(f), target=opts['Loudness target'],
+                                                  range=opts['Loudness range'], true_peak=opts['True peak'],
+                                                  dual_mono=opts['Dual mono'], suppress_write=True)
+            gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_processing_parameters_change',
+                                                  which_file=Path(f))
+        which_db.write_data()
+        self._root().set_window_status(f"Scheduled audio normalization for {len(cur_sel)} "
+                                       f"file{'s' if (len(cur_sel) > 1) else ''}", True, True)
+
     def schedule_beginning_cut(self) -> None:
         """A convenience wrapper for the friendly version in gui_utils.
         """
@@ -427,38 +461,45 @@ class MainTreeview(gu.FlexibleTreeview):
                                            command=self.handle_create_playlist)
         self.column_body_popup.add_separator()
 
-        menu_schedule = tk.Menu(self.column_body_popup, tearoff=pref('allow-tearoffs'))
-        self.column_body_popup.add_cascade(menu=menu_schedule, label="Schedule processing")
-        menu_schedule.add_command(label="Schedule audio removal ...", command=self.schedule_audio_removal)
-        menu_schedule.add_command(label="Schedule audio downsampling ...", command=self.schedule_audio_downsampling)
-        menu_schedule.add_command(label="Schedule video resize ...", command=self.schedule_video_resize)
-        menu_schedule.add_separator()
+        schedule_menu = tk.Menu(self.column_body_popup, tearoff=pref('allow-tearoffs'))
+        self.column_body_popup.add_cascade(menu=schedule_menu, label="Schedule processing")
+        schedule_menu.add_command(label="Schedule audio removal ...", command=self.schedule_audio_removal)
+        schedule_menu.add_command(label="Schedule audio downsampling ...", command=self.schedule_audio_downsampling)
+        schedule_menu.add_command(label="Schedule video resize ...", command=self.schedule_video_resize)
+        schedule_menu.add_separator()
 
-        menu_resize = tk.Menu(menu_schedule, tearoff=pref('allow-tearoffs'))
-        menu_schedule.add_cascade(menu=menu_resize, label="Rotate and flip")
-        menu_resize.add_command(label=" 90° clockwise", command=lambda: self.schedule_video_rotation(how_much=90))
-        menu_resize.add_command(label="180° clockwise", command=lambda: self.schedule_video_rotation(how_much=180))
-        menu_resize.add_command(label="270° clockwise", command=lambda: self.schedule_video_rotation(how_much=270))
-        menu_resize.add_separator()
-        menu_resize.add_command(label="Flip horizontally",
+        resize_menu = tk.Menu(schedule_menu, tearoff=pref('allow-tearoffs'))
+        schedule_menu.add_cascade(menu=resize_menu, label="Rotate and flip")
+        resize_menu.add_command(label=" 90° clockwise", command=lambda: self.schedule_video_rotation(how_much=90))
+        resize_menu.add_command(label="180° clockwise", command=lambda: self.schedule_video_rotation(how_much=180))
+        resize_menu.add_command(label="270° clockwise", command=lambda: self.schedule_video_rotation(how_much=270))
+        resize_menu.add_separator()
+        resize_menu.add_command(label="Flip horizontally",
                                 command=lambda: self.schedule_video_flip(horizontal=True, vertical=False))
-        menu_resize.add_command(label="Flip vertically",
+        resize_menu.add_command(label="Flip vertically",
                                 command=lambda: self.schedule_video_flip(horizontal=False, vertical=True))
 
-        menu_schedule.add_separator()
-        menu_schedule.add_command(label="Change aspect ratio ...", command=self.schedule_aspect_ratio_change)
+        schedule_menu.add_separator()
+        schedule_menu.add_command(label="Change aspect ratio ...", command=self.schedule_aspect_ratio_change)
+        schedule_menu.add_separator()
 
-        menu_schedule.add_separator()
-        menu_schedule.add_command(label="Cut beginning of video ...", command=self.schedule_beginning_cut)
-        menu_schedule.add_command(label="Cut end of video ...", command=self.schedule_end_cut)
+        volume_menu = tk.Menu(schedule_menu, tearoff=pref('allow-tearoffs'))
+        schedule_menu.add_cascade(menu=volume_menu, label="Adjust volume")
+        volume_menu.add_command(label="Adjust volume ...", command=self.do_adjust_volume)
+        volume_menu.add_command(label="Normalize volume", command=self.do_normalize_volume)
 
-        menu_schedule.add_separator()
-        menu_schedule.add_command(label="Trim video frame size ...", command=self.schedule_frame_trim)
 
-        menu_schedule.add_separator()
-        menu_schedule.add_command(label="Add raw FFmpeg parameters ...", command=self.schedule_raw_ffmpeg_params)
-        menu_schedule.add_separator()
-        menu_schedule.add_command(label="Clear scheduled processing ...", command=self.clear_scheduled_processing)
+        schedule_menu.add_separator()
+        schedule_menu.add_command(label="Cut beginning of video ...", command=self.schedule_beginning_cut)
+        schedule_menu.add_command(label="Cut end of video ...", command=self.schedule_end_cut)
+
+        schedule_menu.add_separator()
+        schedule_menu.add_command(label="Trim video frame size ...", command=self.schedule_frame_trim)
+
+        schedule_menu.add_separator()
+        schedule_menu.add_command(label="Add raw FFmpeg parameters ...", command=self.schedule_raw_ffmpeg_params)
+        schedule_menu.add_separator()
+        schedule_menu.add_command(label="Clear scheduled processing ...", command=self.clear_scheduled_processing)
         self.column_body_popup.bind("<FocusOut>", lambda *args: self.column_body_popup.unpost())
         gu.FlexibleTreeview.make_popups(self)
 
@@ -683,6 +724,7 @@ class VideoScroller(ttk.Frame):
         # now, make widgets inside the Frame.
         the_list = MainTreeview(self)
         the_list['show'] = 'headings'
+
         the_list.bind('<<TreeviewSelect>>', self.master.master.set_default_window_status)
         the_list.bind('<<TreeviewOpen>>', self.master.master.set_default_window_status)
         the_list.bind('<<TreeviewClose>>', self.master.master.set_default_window_status)
@@ -997,9 +1039,12 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         self.make_top_level_menu()
         self.status_bar = MainWindowStatusBar(self)
         self.status_bar.pack(side=tk.BOTTOM, fill=tk.X)
+
         self.video_list = VideoList(self)
+        self.video_list.scroller.the_list.bind("<Control-a>", self.do_sel_all)
         self.video_list.scroller.the_list.bind("<Delete>", lambda *e: self.video_list.do_delete())
         self.video_list.pack(side=tk.BOTTOM, expand=tk.YES, fill=tk.BOTH)
+
         self.protocol("WM_DELETE_WINDOW", self.quit)
         self.scheduler = gu.TaskScheduler(self)
         self.batch_processing_thread = None
@@ -1103,6 +1148,22 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         self.set_window_status("Rebuilding media list ...", immediate=True, then_set_default=False)
         self.video_list.scroller._rebuild_list()
         self.set_default_window_status(immediate=True)
+
+    def do_sel_all(self, *event) -> None:
+        """Convenience function to select all items in the displayed scroller list.
+        """
+        self.video_list.scroller.the_list.do_select_all()
+
+    def do_sel_none(self, *event) -> None:
+        """Convenience function to deselect all items in the displayed scroller list.
+        """
+        self.video_list.scroller.the_list.do_select_none()
+
+    def do_inv_sel(self, *event) -> None:
+        """Convenience function to invert the selection of items in the displayed
+        scroller list.
+        """
+        self.video_list.scroller.the_list.do_invert_selection()
 
     def set_title(self) -> None:
         """Set the window title based on document title and whether the current data needs
@@ -2085,7 +2146,8 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         a directory specified by the user, and track them in the current database.
         """
         if not self.displayed_database.settings['holding directory']:
-            if not gu.ask_yes_or_no('No holding directory is specified! Choose one now?', title='Specify Holding Directory?', parent=self):
+            if not gu.ask_yes_or_no('No holding directory is specified! Choose one now?',
+                                    title='Specify Holding Directory?', parent=self):
                 self.set_window_status('Importing files from holding directory canceled.', True, True)
             self.do_specify_holding_directory()
             if not self.displayed_database.settings['holding directory']:
@@ -2222,6 +2284,11 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         else:
             raise RuntimeError("Somehow got an invalid value for the 'Manually approve file names during move' option!")
 
+        def do_del(full_path: Path):
+            #FIXME! full path from filesystem (or drive) root is not how the_list's cells are indexed!
+            rel_path = utils.relative_to_with_name(self.displayed_database.file_location, full_path)
+            self.video_list.scroller.the_list.delete(str(rel_path))
+
         moved_files = mh.move_files_from_holding_dir(files_to_move=files_to_move,
                                                      dir_to_move_files_to=dir_to_move_files_to,
                                                      which_database=self.displayed_database,
@@ -2230,7 +2297,8 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
                                                      renaming_proc=proc,
                                                      parent_window=self,
                                                      max_files_moved=file_count_lim,
-                                                     sort_func=None,)
+                                                     sort_func=None,
+                                                     replace_func=do_del)
 
         if moved_files and data['Incrementally tag files after moving']:
             if self.subwindows['incremental tag']:
@@ -2386,7 +2454,14 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         copy_menu.add_command(label="All database info as JSON", command=self.do_copy_JSON_data)
         edit_menu.add_cascade(label="Copy", menu=copy_menu)
 
-        edit_menu.add_command(label="Select All", command=gu.not_implemented_GUI)
+        edit_menu.add_separator()
+        select_menu = tk.Menu(edit_menu, tearoff=pref('allow-tearoffs'))
+        # This next cannot yet be bound: the VideoScroller does not yet exist. MainWindow.__init__() binds it.
+        select_menu.add_command(label="Select All", command=self.do_sel_all, accelerator="Ctrl+A")
+        select_menu.add_command(label="Select None", command=self.do_sel_none)
+        select_menu.add_command(label="Invert Selection", command=self.do_inv_sel)
+        edit_menu.add_cascade(label="Select", menu=select_menu)
+
         edit_menu.add_separator()
         edit_menu.add_command(label="Preferences ...", command=self.do_prefs)
         menubar.add_cascade(label="Edit", menu=edit_menu)
@@ -2461,7 +2536,10 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
                                        command=lambda: gu.redirect_prints_to_text_box(pprint.pprint, dict(
                 utils.prefs.data), indent=2))
             debugging_menu.add_separator()
-            debugging_menu.add_command(label="Current test harness", command=self.do_current_debugging_command)
+            debugging_menu.add_command(label="Current test harness",
+                                       command=lambda: subwindows.do_volume_change(self.entire_current_selection()[0],
+                                                                                   which_db=self.displayed_database,
+                                                                                   parent=self))
             menubar.add_cascade(label="Debugging", menu=debugging_menu)
 
         help_menu = tk.Menu(menubar, tearoff=pref('allow-tearoffs'), name='help')

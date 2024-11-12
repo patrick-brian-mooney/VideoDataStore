@@ -808,7 +808,7 @@ class EditableListPane(ttk.Frame, AbstractUnifiedWidget):
         5               add                 blank
         6               blank
         """
-        assert items, "ERROR! No items specified when trying to create an EditableListPane!"
+        assert items is not None, "ERROR! No items specified when trying to create an EditableListPane!"
         assert isinstance(items, Iterable), (f"ERROR! values supplied as ITEMS for an EditableListPane must be "
                                              f"supplied as an iterable of strings, but instead {items} "
                                              f"(type {type(items)}) was specified!!")
@@ -1005,6 +1005,27 @@ class FlexibleTreeview(ttk.Treeview):
                 self.filtered.append(i)
 
         self.re_sort_list()
+
+    def do_select_all(self) -> None:
+        """Select every row in the TreeView.
+        """
+        self.selection_add(self.get_children())
+
+    def do_select_none(self) -> None:
+        """Ensure no rows in the TreeView are selected.
+        """
+        self.selection_remove(self.get_children())
+
+    def do_invert_selection(self) -> None:
+        """Invert the selection of the rows in the TreeView.
+        """
+        cur_sel = set(self.selection())
+        for item in self.get_children():
+            if item in cur_sel:
+                self.selection_remove(item)
+            else:
+                self.selection_add(item)
+
 
     def empty_list(self) -> None:
         """Empty the list by deleting all the children.
@@ -1468,7 +1489,7 @@ class StatusBar(ttk.Label):
         self.update_idletasks()
 
     def set_default_text(self, immediate: bool = False) -> None:
-        """The easiest way to set the default text is to specify it as a construction
+        """The easiest way to set the default text is to specify it as a constructor
         parameter, or assign it to the relevant class-level attribute.
         """
         self.set_text(self.default_text, immediate=immediate)
