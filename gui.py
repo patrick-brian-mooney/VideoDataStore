@@ -1999,9 +1999,13 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         """Go ahead and prune files that have disappeared from the database. Also remove
         files in the database that are beneath any ignore directories.
         """
+        def handle_pruned(which_file: Path) -> None:
+            self.video_list.scroller.the_list.delete_video(which_file, suppress_write=True)
+            self.dispatch(message='EVENT_file_deleted', which_file=which_file, exception_windows=(self,))
+
         oldlen = len(self.displayed_database)
-        self.displayed_database.prune_missing_files()
-        self.rebuild_list()     # FIXME: we should, rather, delete eliminated files as they are identified.
+        self.displayed_database.prune_missing_files(remove_handler=handle_pruned)
+        self.do_save()
         self.scheduler.queue_task(self.set_window_status, f"Pruned {oldlen - len(self.displayed_database)} entries!",
                                   immediate=True, then_set_default=True)
 
@@ -2285,7 +2289,6 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
             raise RuntimeError("Somehow got an invalid value for the 'Manually approve file names during move' option!")
 
         def do_del(full_path: Path):
-            #FIXME! full path from filesystem (or drive) root is not how the_list's cells are indexed!
             rel_path = utils.relative_to_with_name(self.displayed_database.file_location, full_path)
             self.video_list.scroller.the_list.delete(str(rel_path))
 

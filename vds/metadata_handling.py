@@ -239,7 +239,7 @@ def _simple_video_process(which_db: 'MetadataStore',
         print(f"\nPROCESSING: re-encoding {which_file.absolute().relative_to(metadata_location)} at constant rate"
               f" factor {pref('single_CRF_value')}")
     else:
-        print(f"\nPROCESSING: copying data from {which_file.absolute().relative_to(metadata_location)} to "
+        print(f"\nPROCESSING: copying video data from {which_file.absolute().relative_to(metadata_location)} to "
               f"new container")
     arguments.append(str(outfile))
 
@@ -1731,9 +1731,11 @@ class MetadataStore(collections.abc.MutableMapping):
               f"added {len(self)-oldlen} files!")
         self.write_data()
 
-    def prune_missing_files(self):
+    def prune_missing_files(self, remove_handler: Optional[Callable[[Path], None]]=None) -> None:
         """Goes through all the files tracked in self.mapping, removing entries for files that
         no longer exist. Writes the data store to disk after being done.
+
+        If REMOVE_HANDLER is specified, it will be called for every file that is pruned.
 
         Also prunes any files that are beneath an any ignore directories.
         """
@@ -1742,6 +1744,8 @@ class MetadataStore(collections.abc.MutableMapping):
             pth = self.file_location.parent / p
             if not pth.exists() or not pth.is_file():
                 del self[pth]
+                if remove_handler:
+                    remove_handler(pth)
         self._clean_ignored_files()
         if len(self) != orig_length:
             print("Pruned %d entries!" % (orig_length - len(self)))
@@ -1982,8 +1986,8 @@ class MetadataStore(collections.abc.MutableMapping):
                            cmp_func: Optional[Callable] = default_cmp_func) -> List[Path]:
         """Given a tag, return a list of all files known by the MetadataStore that have that
         tag associated with them. Comparisons on tags are performed without regard to
-        case, unless a different CMP_FUNC is specified, in which case it does the string
-        normalization.
+        case, unless a different CMP_FUNC is specified, in which case the supplied
+        function does the string normalization.
         """
         ret = list()
         which_tag = cmp_func(which_tag)

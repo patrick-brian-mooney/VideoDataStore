@@ -16,6 +16,7 @@ import shlex
 import subprocess
 import sys
 import textwrap
+import warnings
 
 import tkinter as tk
 from tkinter import ttk
@@ -1952,12 +1953,22 @@ class TagsTreeView(gu.FlexibleTreeview):
             if ':' not in t:        # the most common case: not a tag prefix, ergo no children; add to top level.
                 if last_prefix is not None:
                     pass        # FIXME! Adjust total tag count for prefix we JUST FINISHED!
-                self.insert('', 'end', iid=t, values=(t, str(count)))
+                self.insert('', 'end', iid=t, values=(t.strip(), str(count)))
                 last_prefix = None
             else:
                 t = t.strip()
                 colon_loc = t.find(':')
-                prefix, postfix = t[:colon_loc+1], t[colon_loc+1:]
+                prefix, postfix = t[:colon_loc+1].strip(), t[colon_loc+1:].strip()
+                if not postfix:
+                    which_files = self.master.master.displayed_database.get_files_with_tag(t)
+                    warnings.warn(f"Compound tag {t} is malformed: nothing after the colon! Found on "
+                                  f"{len(which_files)} files: {[str(p) for p in which_files]}")
+                    continue
+                if not prefix:
+                    which_files = self.master.master.displayed_database.get_files_with_tag(t)
+                    warnings.warn(f"Compound tag {t} is malformed: nothing before the colon! Found on "
+                                  f"{len(which_files)} files: {[str(p) for p in which_files]}")
+                    continue
                 if prefix not in self.get_children():    # prefix not yet in top-level list? create an entry for it!
                     self.insert('', 'end', iid=prefix, values=(prefix, "―"))
                 self.insert(prefix, 'end', iid=t, values=(f"     {t}", str(count)))   # FIXME: config'ble spacing
@@ -2094,7 +2105,7 @@ def do_volume_change(media_loc: Path,
             background.rowconfigure(0, weight=1)
             background.columnconfigure(0, weight=1)
 
-            self.status_bar = gu.StatusBar(background, initial_messages=('',))
+            self.status_bar = gu.StatusBar(background, initial_messages=('Ready.',))
             self.status_bar.pack(side=tk.BOTTOM, expand=tk.YES, fill=tk.X)
 
             button_pane = ttk.Frame(background)
@@ -2178,6 +2189,18 @@ def do_volume_change(media_loc: Path,
                 max_label, unit = "max_volume:", "db"
                 max_vol = max_vol_line[max_vol_line.find(max_label) + len(max_label):max_vol_line.find(unit)].strip()
                 self.max_volume_label._setval(max_vol)
+
+                # If the user hasn't yet done any data entry, helpfully fill in some options for her.
+                try:
+                    val = float(self.adjust_value_field._getval())
+                    if val == 0:
+                        self.adjust_value_field._setval(str(abs(float(max_vol))))
+                        self.adj_type._setval("decibels")
+                except (ValueError, TypeError,) as errrr:
+                    self.status_bar.set_text(f"Unable to set recommended value as amount to adjust! "
+                                             f"The system said: {errrr}", immediate=True)
+                except (BaseException,) as errrr:
+                    pass    # Do we ever get errors of any other type here?
             self.status_bar.set_default_text(immediate=False)
 
         def handle_ok(self) -> None:
