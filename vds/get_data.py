@@ -403,7 +403,7 @@ class DataGetter(ttk.Frame, gu.AbstractUnifiedWidget):
 
         Most datatypes:
             0   1               2               3
-            (text label)        widget
+            (text label)        | <-     widget     -> |
 
         For file-choosing layouts:
             0   1               2               3

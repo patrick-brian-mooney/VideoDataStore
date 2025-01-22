@@ -1563,7 +1563,7 @@ class MetadataStore(collections.abc.MutableMapping):
         vid_exts, aud_exts = pref('known_video_types'), pref('known_audio_types')
         for i, p in enumerate(l):
             if (((i + 1) % 100 == 0) and ((i + 1) > 0)) or (i >= (len(l) - 3)):
-                print('populating metadata for file %d of %d' % (1 + i, len(l)))
+                print(f'populating and validating metadata for file {1 + i} of {len(l)} in folder {which_folder.name}/')
                 if ((1 + 1) % 1000 == 0) or (i == len(l) - 1):     # only write out every thousand files, or at end.
                     if not suppress_write:
                         self.write_data()

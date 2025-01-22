@@ -841,6 +841,9 @@ class VideoScroller(ttk.Frame):
         assert isinstance(old_iid, str)
         assert isinstance(new_iid, str)
 
+        if new_iid == old_iid:
+            return              # nothing to do here!
+
         prev_sel = old_iid in self.the_list.selection()
 
         try:                # we SHOULD be calling this AFTER renaming ...
@@ -2049,6 +2052,130 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
 
     @gu.only_if_DB_loaded
     @gu.trap_and_report_errors
+    def do_clean_db_filenames(self) -> None:
+        """Rename the files in the database to have 'clean' filenames, after prompting the
+        user for specifications about what a 'clean' filename should be.
+
+        Much, but not all, of this work is handled by utils.clean_name().
+        """
+        opts = gd.get_data_from_user(data_needed={
+            'Remove whitespace from beginning and end of name': {'kind': bool, 'initial': True},
+            'Remove strip phrases from beginning and end of name': {'kind': bool, 'initial': True},
+            'Limit filename length': {'kind': gd.DataGetter,
+                                      'initial': {'how many characters': {'kind': int,
+                                                                          'validator': gd.positive_integer_validator_func},
+                                                  'split on': {'kind': list,
+                                                               'initial': ['Character', 'Word']}}},
+            'All-caps names': {'kind': list, 'initial': ['Leave all caps', 'Make all lowercase', 'Make title case']},
+            'No extra period before extension': {'kind': bool, 'initial': True},
+            'Extension must be lowercase': {'kind': bool, 'initial': True},
+            ' ': {'kind': gd.Separator},
+            'Handle filename conflicts by': {'kind': list, 'initial': ['Prompt', 'Make new unique name']}
+        }, window_title='Clean Filenames in Database')
+
+        if not opts:
+            self.set_window_status_to_canceled()
+            return
+
+        num_renamed = 0
+        try:
+            auto_rename = opts['Handle filename conflicts by'] == 'Make new unique name'
+            if opts['Remove strip phrases from beginning and end of name']:
+                fixes = self.displayed_database.settings['strip phrases']
+            else:
+                fixes = list()
+
+            for entry in self.displayed_database:
+                p = Path(entry)
+                parent = p.parent
+                new_name = p.name
+
+                if opts['Extension must be lowercase']:
+                    new_name = p.stem + p.suffix.lower()
+
+                if opts['Remove whitespace from beginning and end of name']:
+                    new_name = p.stem.strip() + p.suffix
+
+                if opts['All-caps names'] == 'Make all lowercase':
+                    if ''.join([c for c in new_name if c.isalpha()]).isupper():
+                        new_name = new_name.lower()
+                elif opts['All-caps names'] == "Make title case":
+                    if ''.join([c for c in new_name if c.isalpha()]).isupper():
+                        new_name = new_name.title()
+
+                if opts['No extra period before extension']:
+                    while new_name.endswith('.'):
+                        new_name = new_name[:-1]
+
+                p = parent / new_name
+
+                # We need to run it through clean_name() if we are stripping fixes.
+                if fixes:
+                    p = utils.clean_name(suggested_name=(parent / new_name), fixes_to_strip=fixes, auto_rename=False)
+                    new_name = p.name
+
+                if opts['Limit filename length']:
+                    acceptable = False
+                    while not acceptable:
+                        if len(p.name) > opts['Limit filename length']['how many characters']:
+                            if opts['Limit filename length']['split on'] == 'Character':
+                                new_name = p.stem[:-1] + p.suffix
+                            else:
+                                new_name = ' '.join(p.name.split())[:-1] + p.suffix
+                            p = parent / new_name
+                        else:
+                            acceptable = True
+                    else:
+                        acceptable = True
+
+                # If we haven't made any changes to the name, no need to do anything else
+                new_name = str(parent / new_name)
+                p = Path(new_name)
+                if p.exists() and p.samefile(Path(entry)):
+                    continue
+
+                # If we're handling filename conflicts manually, and there is a conflict, then P is merely a
+                # suggestion, not the final new name: prompt the user for the real name, and handle cancellation
+                # sensibly. If we're not handling conflicts manually, and there's a conflict, just auto-generate
+                # a clean name.
+                if p.exists() and (p != Path(entry)):
+                    if auto_rename:
+                        new_name = utils.clean_name(suggested_name=p).name
+                    else:
+                        new_name = filedialog.asksaveasfilename(title=f"Rename {Path(entry).name} to ...",
+                                                                initialfile=p.name,
+                                                                initialdir=Path(entry).resolve().parent, parent=self)
+                        if not new_name:
+                            if "yes" == tk_msgbox.askquestion(message="Cancel the entire rest of the name-cleaning "
+                                                                      "operation? ('No' just skips this single file.)"):
+                                self.set_window_status_to_canceled()
+                                return
+                            else:
+                                self.set_window_status(f"Skipped renaming file {entry}.",
+                                                       immediate=True, then_set_default=True)
+                                continue
+
+                p = utils.relative_to_with_name(self.displayed_database.file_location, Path(new_name))
+                if p.exists() and p.samefile(Path(entry)):
+                    return
+
+                self.displayed_database.rename_file(Path(entry), p, suppress_write=True)
+                gu.BasicWindowMessagingMixIn.dispatch('EVENT_filename_changed',
+                                                      old_name=Path(entry), new_name=p)
+                self.set_window_status(f"Renamed file {entry} to {p}.", immediate=True, then_set_default=True)
+                num_renamed += 1
+
+                if (num_renamed % 20) == 0:
+                    self.displayed_database.write_data()
+
+        finally:
+            self.displayed_database.write_data()
+            self.set_window_status(f"Renamed {num_renamed} file{'s' if (num_renamed != 1) else ''}!",
+                                   immediate=False, then_set_default=True)
+
+
+    @gu.only_if_DB_loaded
+    @gu.trap_and_report_errors
     def do_edit_ignore_directories(self) -> None:
         """View the list of "directories to ignore" for this database.
         """
@@ -2411,7 +2538,8 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
                               command=self.do_scan_for_new_files)
         file_menu.add_command(label="Prune missing files from database ...", command=self.do_prune_missing_files)
         file_menu.add_command(label="Force-update database info to current file status ...",
-                              command = self.do_force_update_file_status)
+                              command=self.do_force_update_file_status)
+        file_menu.add_command(label="Rename files in database to clean names ...", command=self.do_clean_db_filenames)
         file_menu.add_separator()
 
         tracked_dirs_menu = tk.Menu(file_menu, tearoff=pref('allow-tearoffs'))
