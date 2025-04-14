@@ -61,7 +61,7 @@ class MainTreeview(gu.FlexibleTreeview):
 
     @gu.status_bar_announce_bracket('Sorting data ...')
     def re_sort_list(self, new_sort: Optional[Tuple[str, bool]] = None) -> None:
-        """Override this method to wrap it in statusbar update calls, since sorting a
+        """Overriding this method to wrap it in statusbar update calls, since sorting a
         large database can take a while.
         """
         gu.FlexibleTreeview.re_sort_list(self, new_sort)
@@ -1495,7 +1495,8 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         if data:
             self.set_window_status("Scheduling re-containerization of videos in deprecated formats ...", True, False)
             gu.redirect_prints_to_status_bar(self.status_bar, True, mh.schedule_deprecated_recontainerizing,
-                                             self.displayed_database, data['Re-containerize even if size increases'],
+                                             which_store=self.displayed_database,
+                                             even_if_size_increase=data['Re-containerize even if size increases'],
                                              add_callback=lambda f: gu.BasicWindowMessagingMixIn.dispatch(
                                                  'EVENT_file_processing_parameters_change', f))
             self.set_default_window_status(False)
@@ -1504,7 +1505,6 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
 
     @gu.only_if_DB_loaded
     @gu.trap_and_report_errors
-    @gu.textbox_redirector()
     def do_schedule_large_downsizing(self) -> None:
         """Schedule resizing of known videos that exceed the prefs-configured maximum
         size.
@@ -1535,7 +1535,8 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
                  'initial': 'Videos larger in either dimension will be resized to fit within the specified size'},
         })
         if data:
-            mh.schedule_large_downsizing(which_store=self.displayed_database, max_width=data['maximum width'],
+            gu.redirect_prints_to_status_bar(self.status_bar, True, mh.schedule_large_downsizing,
+                                             which_store=self.displayed_database, max_width=data['maximum width'],
                                          max_height=data['maximum height'],
                                          even_if_size_increase=data['even if size goes up'],
                                          add_callback=lambda p: gu.BasicWindowMessagingMixIn.dispatch(
@@ -2356,6 +2357,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
                     {'kind': gd.DataGetter,
                      'initial': {
                          'number of files': {'kind': int, 'validator': gd.positive_integer_validator_func,
+                                             'initial': 20,
                                              'tooltip': 'Maximum number of files to import.'},
                          'import order': {'kind': list, 'initial': list(sort_types.keys()),
                                           'tooltip': 'How to choose the files to be imported.',},

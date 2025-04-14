@@ -337,7 +337,7 @@ def unicode_of(what: Union[str, bytes]) -> str:
     """Just force WHAT to be a Unicode string, as much as we can possibly automate
     that. We start by using the system default, then trying UTF-8, and then, if
     either or both is installed, tries UnicodeDammit and chardet. If all else fails,
-    decodes to Latin-1, which should always not fail although it may munge data. If
+    decodes to Latin-1, which should always not fail, although it may munge data. If
     even *that* doesn't work or some unknown godawful reason, the error will
     propagate upwards.
 

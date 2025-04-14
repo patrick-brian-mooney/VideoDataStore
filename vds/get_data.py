@@ -1194,7 +1194,7 @@ def rename_tag(database: mh.MetadataStore, main_window: 'MainWindow',
     to_rename, rename_to = data['tag to rename'], data['rename to']
 
     which_files = database.get_files_with_tag(to_rename)
-    for f in which_files:
+    for idx, f in enumerate(sorted(which_files)):
         cmp_tags = [cmp_func(s) for s in database.get_tags(f)]
         if cmp_func(to_rename) in cmp_tags:
             where = cmp_tags.index(cmp_func(to_rename))                     # preserve relative location of tag

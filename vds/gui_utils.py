@@ -1026,7 +1026,6 @@ class FlexibleTreeview(ttk.Treeview):
             else:
                 self.selection_add(item)
 
-
     def empty_list(self) -> None:
         """Empty the list by deleting all the children.
         """
@@ -1505,7 +1504,6 @@ class ScrolledCanvas(tk.Canvas):
     """A scrollable frame, based on TKinter's Canvas widget. Based largely on Mark
     Lutz's example in *Programming Python*, 4th ed., ch. 11, p. 723ff.
     """
-
     def __init__(self, container: Union[tk.Frame, ttk.Frame, Type[tk.Toplevel], Type[tk.Tk]],
                  *pargs, **kwargs):
         tk.Canvas.__init__(self, master=container, *pargs, **kwargs)

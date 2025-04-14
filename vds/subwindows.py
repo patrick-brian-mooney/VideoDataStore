@@ -802,7 +802,10 @@ class ProcessingHistoryWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
             self.empty_list()
             if "process history" in db[self.which_file]:
                 for date, params in db[self.which_file]["process history"].items():
-                    self.insert('', 'end', iid=date, text=date, values=(date, shlex.join(params)))
+                    if isinstance(params, str):
+                        self.insert('', 'end', iid=date, text=date, values=(date, params))
+                    else:
+                        self.insert('', 'end', iid=date, text=date, values=(date, shlex.join(params)))
 
     def __init__(self, *args, which_file: Path, **kwargs):
         assert isinstance(which_file, Path)

@@ -296,7 +296,7 @@ def _two_pass_video_process(which_db: 'MetadataStore',
         bitrate = utils.kush_gauge(width, height)
 
         print(f"PROCESSING: first pass: {which_file.absolute().relative_to(metadata_location.parent)} at "
-              f"bitrate {which_file.absolute().relative_to(metadata_location.parent)}")
+              f"bitrate {bitrate}")
         first_pass = initial_arguments + ["-c:v", pref('default_video_codec'), "-b:v", str(bitrate),
                                           "-pass", "1", "-an", "-f", "mp4", "/dev/null"]
 
@@ -395,6 +395,7 @@ def process_video(which_db: 'MetadataStore',
         return False
 
     old_size = os.path.getsize(which_file)
+    start_time = time.monotonic()
     success = False
     try:
         outfile = utils.clean_name(which_file.parent / (which_file.stem + '-processed' + which_file.suffix),
@@ -432,10 +433,12 @@ def process_video(which_db: 'MetadataStore',
             new_size = os.path.getsize(which_file)      # OUTFILE has already been removed-by-renaming at this point.
             if old_size >= new_size:
                 print(f"Re-encoding saved {old_size - new_size} bytes, or "
-                      f"{(100 * ((old_size - new_size) / old_size)):.3f}%\n")
+                      f"{(100 * ((old_size - new_size) / old_size)):.3f}%, and took "
+                      f"{(time.monotonic() - start_time)} seconds\n")
             else:
                 print(f"Re-encoding used an additional {new_size - old_size} bytes, or "
-                      f"{(100 * ((new_size - old_size) / old_size)):.3f}%\n")
+                      f"{(100 * ((new_size - old_size) / old_size)):.3f}%, and took "
+                      f"{(time.monotonic() - start_time)} seconds\n")
             success = True
             return True
         elif _two_pass_video_process(which_db, which_file, initial_arg, outfile):
@@ -2770,7 +2773,9 @@ def schedule_deprecated_recontainerizing(which_store: MetadataStore,
             if add_callback:
                 add_callback(p)
     if total:
-        print("Scheduled %d videos in deprecated formats for recontainerization!" % total)
+        print(f"Scheduled {total} videos in deprecated formats for recontainerization!")
+    else:
+        print("Did not find any videos in deprecated formats!")
 
 
 def schedule_large_downsizing(which_store: MetadataStore,
