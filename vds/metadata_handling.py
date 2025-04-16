@@ -43,7 +43,7 @@ class StopProcessingThisFile(Exception):
     pass
 
 
-# We're going to define some constants to match against when evaluating how to respond to FFmpeg errors.
+# Definitions of some constants to match against when evaluating how to respond to FFmpeg errors.
 ERR_Q_TOO_SMALL = "too many packets buffered for output stream"
 ERR_EXPERIMENTAL_CODEC_USAGE = re.compile("(.*) in (.*) support is experimental")           # codec, container
 ERR_TAG_NOT_FOUND = re.compile("could not find tag for codec (.*) in stream")               # codec
@@ -94,6 +94,39 @@ def _needs_codec_change(ffmpeg_output: str) -> Tuple[bool, bool]:
             print(f"WARNING! Cannot determine whether codec '{codec}' stores audio or video "
                   f"information! Assuming 'neither' ...")
     return ret_video, ret_audio
+
+
+def _size_is_acceptable(new_size: int,
+                        old_size: int,
+                        allow_size_increase: bool,
+                        ignore_size_of_decrease: bool = False) -> bool:
+    """Decide whether the NEW_SIZE of a processed file is acceptable, based on its
+    OLD_SIZE and whether to ALLOW_SIZE_DECREASE. If IGNORE_SIZE_OF_DECREASE is True,
+    any decrease, or equality of OLD_SIZE with NEW_SIZE, is considered to be good
+    enough; otherwise, the amount by which NEW_SIZE has to be less than OLD_SIZE to
+    be acceptable is controlled by the max_postcomp_size_ratio preference setting.
+    """
+    if allow_size_increase:
+        return True
+    if new_size > old_size:
+        return False
+    if ignore_size_of_decrease:
+        return True
+    if new_size <= (pref('max_postcomp_size_ratio') * old_size):
+        return True
+    return False
+
+
+def _single_pass_possible(which_db: 'MetadataStore',
+                         which_file: Path) -> bool:
+    """Determines whether, independently of whether single-pass encoding is currently
+    allowed in the settings, a single-pass processing of this file is currently
+    possible.
+    """
+    assert isinstance(which_file, Path)
+    return (('next_processing_params' not in which_db[which_file]) or
+            (('1st_pass_params' not in which_db[which_file]['next_processing_params']) and
+             ('2nd_pass_params' not in which_db[which_file]['next_processing_params'])))
 
 
 def _handle_processing_error(which_db: 'MetadataStore',
@@ -196,27 +229,6 @@ def _report_ffmpeg_error(which_db: 'MetadataStore',
     raise StopProcessingThisFile
 
 
-def _size_is_acceptable(new_size: int,
-                        old_size: int,
-                        allow_size_increase: bool,
-                        ignore_size_of_decrease: bool = False) -> bool:
-    """Decide whether the NEW_SIZE of a processed file is acceptable, based on its
-    OLD_SIZE and whether to ALLOW_SIZE_DECREASE. If IGNORE_SIZE_OF_DECREASE is True,
-    any decrease, or equality of OLD_SIZE with NEW_SIZE, is considered to be good
-    enough; otherwise, the amount by which NEW_SIZE has to be less than OLD_SIZE to
-    be acceptable is controlled by the max_postcomp_size_ratio preference setting.
-    """
-    if allow_size_increase:
-        return True
-    if new_size > old_size:
-        return False
-    if ignore_size_of_decrease:
-        return True
-    if new_size <= (pref('max_postcomp_size_ratio') * old_size):
-        return True
-    return False
-
-
 def _simple_video_process(which_db: 'MetadataStore',
                           which_file: Path,
                           initial_arguments: List[str],
@@ -297,8 +309,12 @@ def _two_pass_video_process(which_db: 'MetadataStore',
 
         print(f"PROCESSING: first pass: {which_file.absolute().relative_to(metadata_location.parent)} at "
               f"bitrate {bitrate}")
-        first_pass = initial_arguments + ["-c:v", pref('default_video_codec'), "-b:v", str(bitrate),
-                                          "-pass", "1", "-an", "-f", "mp4", "/dev/null"]
+        first_pass = initial_arguments[:]
+        if 'next_processing_params' in which_db[which_file]:
+            if '1st_pass_params' in which_db[which_file]['next_processing_params']:
+                first_pass += which_db[which_file]['next_processing_params']['1st_pass_params']
+        first_pass += ["-c:v", pref('default_video_codec'), "-b:v", str(bitrate),
+                       "-pass", "1", "-an", "-f", "mp4", "/dev/null"]
 
         completed_process = utils.run_process(first_pass)
         print(completed_process.stdout)
@@ -308,8 +324,13 @@ def _two_pass_video_process(which_db: 'MetadataStore',
 
         print(f"PROCESSING: second pass: {which_file.absolute().relative_to(metadata_location.parent)} "
               f"at bitrate {bitrate}")
-        second_pass = initial_arguments + ["-c:v", pref('default_video_codec'), "-b:v", str(bitrate),
-                                           "-pass", "2", str(outfile)]
+        second_pass = initial_arguments[:]
+        if 'next_processing_params' in which_db[which_file]:
+            if '2nd_pass_params' in which_db[which_file]['next_processing_params']:
+                second_pass += which_db[which_file]['next_processing_params']['2nd_pass_params']
+        second_pass += ["-c:v", pref('default_video_codec'), "-b:v", str(bitrate),
+                        "-pass", "2", str(outfile)]
+
         completed_process = utils.run_process(second_pass)
         if completed_process.returncode:
             _report_ffmpeg_error(which_db, ffmpeg_output=completed_process.stdout,
@@ -429,7 +450,8 @@ def process_video(which_db: 'MetadataStore',
 
         print("Initial arguments to ffmpeg: " + shlex.join(initial_arg))
 
-        if _simple_video_process(which_db, which_file, initial_arg, outfile):
+        if (utils.pref('try_single_pass_first') and _single_pass_possible(which_db, which_file) and
+                _simple_video_process(which_db, which_file, initial_arg, outfile)):
             new_size = os.path.getsize(which_file)      # OUTFILE has already been removed-by-renaming at this point.
             if old_size >= new_size:
                 print(f"Re-encoding saved {old_size - new_size} bytes, or "
@@ -2348,12 +2370,21 @@ class MetadataStore(collections.abc.MutableMapping):
                                      suppress_write: bool = False) -> None:
         """Given the relevant parameters, schedule an audio normalization event for the
         next processing run.
+
+        Based partly on https://andreas.mieke.at/blog/20230824-loudness-normalization-with-ffmpeg/
+
+        #FIXME! We need to add an "analyze file" button in the dialog box, like with
+        "adjust volume," based on the URL above. See also:
+
+        https://scribe.rip/peter_forgacs/audio-loudness-normalization-with-ffmpeg-1ce7f8567053
+        https://bytesandbones.wordpress.com/2017/03/16/audio-nomalization-with-ffmpeg-using-loudnorm-ebur128-filter/
+        https://wiki.tnonline.net/w/Blog/Audio_normalization_with_FFmpeg
         """
         assert isinstance(which_file, Path)
 
-        params = f"""i={target},LRA={range},TP={true_peak}"""
+        params = f"""I={target}:LRA={range}:TP={true_peak}:print_format=summary"""
         if dual_mono:
-            params += ",dual_mono"
+            params += ":dual_mono"
 
         self.set_af_option(which_file, 'loudnorm', params, suppress_write=True)
         if not suppress_write:

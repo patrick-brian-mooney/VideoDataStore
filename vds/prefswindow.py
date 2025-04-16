@@ -203,6 +203,12 @@ class PrefsWindow(tk.Toplevel):
                      f"""and file size for processing speed. Valid options are """
                      f"""{utils.oxford_comma_list_of(fu.get_ffmpeg_presets(), quote_char='"')}."""
                  },
+                {'label': 'try_single_pass_first',
+                 'display': 'Try single-pass encoding first',
+                 'tooltip': "If checked, file processing will try to make a quicker, single-pass encoding of a file "
+                            "and see whether that is acceptable before it tries a slower (but often higher-quality "
+                            "two-pass encoding. If this is not checked, file processing will only do two-pass "
+                            "encoding."},
                 {'label': 'single_CRF_value', 'kind': int, 'display': 'Constant rate factor',
                  'validator': gd.bounded_integer_validator_factory(0, 51),
                  'tooltip': 'The Constant Rate Factor that VideoDataStore will use when trying to re-encode a file '

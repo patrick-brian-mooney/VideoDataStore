@@ -980,6 +980,7 @@ class FileInfoWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         ttk.Button(buttons_pane, text="OK", command=self.handle_ok).pack(side=tk.RIGHT, expand=tk.NO)
         ttk.Button(buttons_pane, text="Cancel", command=self.handle_cancel).pack(side=tk.RIGHT, expand=tk.NO)
         ttk.Button(buttons_pane, text="Processing History", command=self.proc_hist).pack(side=tk.LEFT, expand=tk.NO)
+        ttk.Button(buttons_pane, text="Advanced Processing", command=self.adv_proc).pack(side=tk.LEFT, expand=tk.NO)
         ttk.Button(buttons_pane, text="FFProbe Info", command=self.ffprobe_info).pack(side=tk.LEFT, expand=tk.NO)
         buttons_pane.grid(row=100, column=0, columnspan=4, sticky=(tk.E + tk.W + tk.S))
 
@@ -1072,6 +1073,50 @@ class FileInfoWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         """Display a 'processing history' window for a given file.
         """
         ProcessingHistoryWindow(which_file=self.which_file)
+
+    def adv_proc(self, suppress_write: bool = False) -> None:
+        """Handle presses on the "advanced processing parameters" button. Currently,
+        this allows the user to view/edit individual processing parameters for separate
+        first and second passes.
+        """
+        first_pass, second_pass = '', ''
+        if 'next_processing_params' in self.which_database[self.which_file]:
+            if '1st_pass_params' in self.which_database[self.which_file]['next_processing_params']:
+                first_pass = self.which_database[self.which_file]['next_processing_params']['1st_pass_params']
+            if '2nd_pass_params' in self.which_database[self.which_file]['next_processing_params']:
+                second_pass = self.which_database[self.which_file]['next_processing_params']['2nd_pass_params']
+
+        data = gd.get_data_from_user(data_needed={
+            'first pass': {'kind': gu.ProcessingParameterPane, 'initial': first_pass,
+                           'tooltip': 'Parameters to be passed to ffmpeg only on the first processing pass during '
+                                      'two-pass processing.'},
+            'second pass': {'kind': gu.ProcessingParameterPane, 'initial': second_pass,
+                            'tooltip': 'Parameters to be passed to ffmpeg only on the second processing pass during '
+                                       'two-pass processing.'},
+            '': {'kind': 'text', 'validator': None,
+                 'initial': 'Specifying parameters in either or both fields forces the file into two-pass processing. '
+                            'Erroneous parameters may cause ffmpeg to fail or behave strangely!'}
+        })
+
+        if not data:
+            self._root().set_window_status_to_canceled(True, True)
+            return
+
+        if 'next_processing_params' not in self.which_database[self.which_file]:
+            self.which_database[self.which_file]['next_processing_params'] = dict()
+
+        if data['first pass']:
+            self.which_database[self.which_file]['next_processing_params'] = data['first pass']
+        elif 'first pass' in self.which_database[self.which_file]['next_processing_params']:
+            del self.which_database[self.which_file]['next_processing_params']['first pass']
+
+        if data['second pass']:
+            self.which_database[self.which_file]['next_processing_params'] = data['second pass']
+        elif 'second pass' in self.which_database[self.which_file]['next_processing_params']:
+            del self.which_database[self.which_file]['next_processing_params']['second pass']
+
+        if not suppress_write:
+            self.which_database.write_data()
 
     def ffprobe_info(self) -> None:
         """Open a text-output window and use it to display the results of FFprobe for

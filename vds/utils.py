@@ -49,6 +49,7 @@ defaults = {
     'max_video_height': 676,            # maximum height to target when resizing videos.
     'video_size_factor': 2,             # Constrain video height and width to be a multiple of this when resizing.
 
+    'try_single_pass_first': True,      # Try a single pass with CRF before doing two-pass encoding?
     'single_CRF_value': 23,             # What CRF value to use when making an attempt at one-pass encoding
     'max_postcomp_size_ratio': 0.90,    # Controls how big a file can be after processing and still be considered to
                                         # be a meaningful reduction in size. A ratio of 0.85, for instance, means a
