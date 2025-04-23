@@ -306,16 +306,23 @@ class MainTreeview(gu.FlexibleTreeview):
         """
         cur_sel = self._root().entire_current_selection()
 
-        opts = gd.get_loudness_normalization_params(len(cur_sel))
+        opts = gd.get_loudness_normalization_params(cur_sel)
         if not opts:
             self._root().set_window_status_to_canceled(True, True)
             return
 
         which_db = self._root().displayed_database
         for f in cur_sel:
-            which_db.schedule_audio_normalization(which_file=Path(f), target=opts['Loudness target'],
-                                                  range=opts['Loudness range'], true_peak=opts['True peak'],
-                                                  dual_mono=opts['Dual mono'], suppress_write=True)
+            which_db.schedule_audio_normalization(which_file=Path(f),
+                                                  target_loudness=opts['Loudness target'],
+                                                  target_range=opts['Loudness range'],
+                                                  target_peak=opts['Target peak'],
+                                                  dual_mono=opts['Dual mono'],
+                                                  measured_loudness=opts['Measured loudness'],
+                                                  measured_peak=opts['Measured peak'],
+                                                  measured_range=opts['Measured range'],
+                                                  measured_threshold=opts['Measured threshold'],
+                                                  suppress_write=True)
             gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_processing_parameters_change',
                                                   which_file=Path(f))
         which_db.write_data()
@@ -2281,9 +2288,11 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
             if not gu.ask_yes_or_no('No holding directory is specified! Choose one now?',
                                     title='Specify Holding Directory?', parent=self):
                 self.set_window_status('Importing files from holding directory canceled.', True, True)
+                return
             self.do_specify_holding_directory()
             if not self.displayed_database.settings['holding directory']:
                 self.set_window_status('Importing files from holding directory canceled.', True, True)
+                return
 
         sort_types = {
             'By file date': lambda item: utils.get_mtime(Path(item)),
@@ -2366,7 +2375,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
                      },
             })
         if not data:
-            self.set_window_status_to_canceled(True)
+            self.set_window_status_to_canceled(immediate=True, then_set_default=True)
             return
 
         tracking_settings_modified = False
@@ -2670,9 +2679,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
                 utils.prefs.data), indent=2))
             debugging_menu.add_separator()
             debugging_menu.add_command(label="Current test harness",
-                                       command=lambda: subwindows.do_volume_change(self.entire_current_selection()[0],
-                                                                                   which_db=self.displayed_database,
-                                                                                   parent=self))
+                                       command=lambda: print(gd.get_loudness_normalization_params([Path("""/home/patrick/Photos/2025-01-17/2024-12-27_01_29_50_1.mp4""")])))
             menubar.add_cascade(label="Debugging", menu=debugging_menu)
 
         help_menu = tk.Menu(menubar, tearoff=pref('allow-tearoffs'), name='help')

@@ -537,6 +537,12 @@ class AbstractUnifiedWidget(metaclass=abc.ABCMeta):
         descendant classes.
         """
 
+    @abc.abstractmethod
+    def _setval(self, value: Any) -> None:
+        """Routine to set the current value of the widget. Must be implemented by all
+        descendant classes, even if the implementation does nothing useful.
+        """
+
     def activate(self) -> None:
         """Enable the widget. For most widgets, this simple implementation will suffice,
         but some compound widgets have more complex needs.
@@ -562,12 +568,12 @@ class WrappedEntry(ttk.Entry, AbstractUnifiedWidget):
         """
         return self.get()
 
-    def _setval(self, text: Any) -> None:
+    def _setval(self, value: Any) -> None:
         """Set the current text displayed in SELF to be the stringified version of TEXT,
         replacing any text that's already in the widget.
         """
         self.delete(0, tk.END)
-        self.insert(0, str(text))
+        self.insert(0, str(value))
 
 
 class WrappedCheckbutton(ttk.Checkbutton, AbstractUnifiedWidget):
@@ -617,6 +623,9 @@ class WrappedListbox(tk.Listbox, AbstractUnifiedWidget):
         """
         return self.get(self.curselection())
 
+    def _setval(self, value: Any) -> None:
+        raise RuntimeError("setting the value of a WrappedListbox pane is a meaningless operation!")
+
 
 class WrappedText(tk.Text, AbstractUnifiedWidget):
     """Just a wrapper for a Text field that presents a consistent interface for use
@@ -633,12 +642,12 @@ class WrappedText(tk.Text, AbstractUnifiedWidget):
         """
         return self.get("1.0", tk.END)
 
-    def _setval(self, text: Any) -> None:
+    def _setval(self, value: Any) -> None:
         """Set the current text displayed in SELF to be the stringified version of TEXT,
         replacing any text that's already in the widget.
         """
         self.delete(0, tk.END)
-        self.insert(0, str(text))
+        self.insert(0, str(value))
 
 
 class WrappedLabel(ttk.Label, AbstractUnifiedWidget):
@@ -653,11 +662,11 @@ class WrappedLabel(ttk.Label, AbstractUnifiedWidget):
         """
         return self.cget('text')
 
-    def _setval(self, text: Any) -> None:
+    def _setval(self, value: Any) -> None:
         """Set the current text displayed in SELF to be the stringified version of TEXT,
         replacing any text that's already in the widget.
         """
-        self.config(text=text if isinstance(text, str) else str(text))
+        self.config(text=value if isinstance(value, str) else str(value))
 
 
 class WrappedCombobox(ttk.Combobox, AbstractUnifiedWidget):
@@ -762,6 +771,9 @@ class FileTaggerPane(ShellQuotedParametersPane, AbstractUnifiedWidget):
     def _getval(self) -> List[str]:
         return self.extract_tags()
 
+    def _setval(self, tags: List[str]) -> None:
+        self._set_params(tags)
+
     def set_tags(self, tags: List[str]) -> None:
         self._set_params(tags)
 
@@ -779,6 +791,9 @@ class ProcessingParameterPane(ShellQuotedParametersPane, AbstractUnifiedWidget):
 
     def set_params(self, params: List[str]) -> None:
         self._set_params(params)
+
+    def _setval(self, value: List[str]) -> None:
+        self._set_params(value)
 
 
 class EditableListPane(ttk.Frame, AbstractUnifiedWidget):
@@ -938,6 +953,9 @@ class EditableListPane(ttk.Frame, AbstractUnifiedWidget):
         something else, and at least one doesn't have a .get() method at all.
         """
         return list(self.listbox.get(0, self.listbox.size()))
+
+    def _setval(self, value) -> None:
+        raise RuntimeError("Setting the vlaue of an EditableListPane is a nonsensical operation!")
 
 
 # Other combination panes and widgets used as utility classes from multiple places within the code.
@@ -1456,6 +1474,8 @@ class StatusBar(ttk.Label):
         self.config(font=pref('statusbar-font'))
         self.receptive = True
         self.message_queue = collections.deque(initial_messages)
+        if not initial_messages:
+            self.set_default_text(immediate=True)
         self.rotate_text_queue()
 
     def rotate_text_queue(self) -> None:

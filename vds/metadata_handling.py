@@ -368,8 +368,8 @@ def _two_pass_video_process(which_db: 'MetadataStore',
                                              list(Path(os.getcwd()).rglob('ffmpeg2*log.mbtree'))]):
                     try:
                         os.unlink(f)
-                    except (OSError,):
-                        print("Warning! unable to delete the log file: %s" % f)
+                    except (OSError,) as errrr:
+                        print(f"Warning! unable to delete the log file: {f}.\nThe system said: {errrr}")
             except (OSError,):
                 pass
             return True
@@ -2112,8 +2112,10 @@ class MetadataStore(collections.abc.MutableMapping):
         GUI code calling this should dispatch EVENT_file_processing_parameters_change.
         """
         assert isinstance(which_file, Path)
-        if only_if_absent and (argument in self[which_file]['next_processing']):
-            return
+        if only_if_absent:
+            if 'next_processing' in self[which_file]:
+                if argument in self[which_file]['next_processing']:
+                    return
         self.ensure_next_processing(which_file)
         fu.set_argument_parameter(self[which_file]['next_processing'], argument, argument_parameter)
         if not suppress_write:
@@ -2363,10 +2365,14 @@ class MetadataStore(collections.abc.MutableMapping):
             self.write_data()
 
     def schedule_audio_normalization(self, which_file: Path,
-                                     target: float,
-                                     range: float,
-                                     true_peak: float,
+                                     target_loudness: float,
+                                     target_range: float,
+                                     target_peak: float,
                                      dual_mono: bool,
+                                     measured_loudness: Optional[float] = None,
+                                     measured_peak: Optional[float] = None,
+                                     measured_range: Optional[float] = None,
+                                     measured_threshold: Optional[float] = None,
                                      suppress_write: bool = False) -> None:
         """Given the relevant parameters, schedule an audio normalization event for the
         next processing run.
@@ -2382,9 +2388,17 @@ class MetadataStore(collections.abc.MutableMapping):
         """
         assert isinstance(which_file, Path)
 
-        params = f"""I={target}:LRA={range}:TP={true_peak}:print_format=summary"""
+        params = f"""I={target_loudness}:LRA={target_range}:TP={target_peak}:print_format=summary"""
         if dual_mono:
             params += ":dual_mono"
+        if measured_loudness:
+            params += f":measured_I=-{abs(measured_loudness)}"
+        if measured_peak:
+            params += f":measured_TP=-{abs(measured_peak)}"
+        if measured_range:
+            params += f":measured_LRA={measured_range}"
+        if measured_threshold:
+            params += f":measured_thresh=-{abs(measured_threshold)}"
 
         self.set_af_option(which_file, 'loudnorm', params, suppress_write=True)
         if not suppress_write:
@@ -2477,17 +2491,12 @@ class MetadataStore(collections.abc.MutableMapping):
         to the file. This is fast and involves no loss of quality, but not all video
         players honor it.
         """
-        try:
-            if fully_reencode:
-                self.schedule_video_resize(which_file=which_file, new_width=new_width, new_height=new_height,
-                                           suppress_write=True)
-            else:
-                self.ensure_next_processing(which_file)
-                self.set_argument_parameter(which_file, argument='-aspect',
-                                            argument_parameter=f"{new_width}:{new_height}", suppress_write=True)
-        finally:
-            if not suppress_write:
-                self.write_data()
+        if fully_reencode:
+            self.schedule_video_resize(which_file=which_file, new_width=new_width, new_height=new_height,
+                                       suppress_write=suppress_write)
+        else:
+            self.set_argument_parameter(which_file, argument='-aspect',
+                                        argument_parameter=f"{new_width}:{new_height}", suppress_write=suppress_write)
 
     def schedule_video_rotation(self, which_file: Path,
                                 how_much: int,

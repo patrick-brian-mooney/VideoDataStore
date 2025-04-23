@@ -1367,15 +1367,21 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         """Schedule an audio normalization for this file the next time a procesing run
         occurs.
         """
-        opts = gd.get_loudness_normalization_params(1)
+        opts = gd.get_loudness_normalization_params([self.current_file])
         if not opts:
             self._root().set_window_status_to_canceled(True, True)
             return
 
         which_db = self._root().displayed_database
-        self.database_to_modify.schedule_audio_normalization(which_file=self.current_file, dual_mono=opts['Dual mono'],
-                                                             target=opts['Loudness target'],
-                                                             range=opts['Loudness range'], true_peak=opts['True peak'])
+        self.database_to_modify.schedule_audio_normalization(which_file=self.current_file,
+                                                             dual_mono=opts['Dual mono'],
+                                                             target_loudness=opts['Loudness target'],
+                                                             target_range=opts['Loudness range'],
+                                                             target_peak=opts['Target peak'],
+                                                             measured_loudness=opts['Measured loudness'],
+                                                             measured_range=opts['Measured range'],
+                                                             measured_threshold=opts['Measured threshold'],
+                                                             measured_peak=opts['Measured peak'])
         gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_processing_parameters_change',
                                               which_file=self.current_file)
         which_db.write_data()

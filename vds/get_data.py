@@ -19,9 +19,11 @@ version. See the file LICENSE.md for details.
 
 
 import collections
+import json
 import os
 import random
 import shlex
+import sys
 import textwrap
 import warnings
 
@@ -245,7 +247,19 @@ def nonnegative_number_validator_func(value: Any) -> bool:
         assert float(value) >= 0
         return True
     except (AssertionError, ValueError) as errrr:
-        gu.error_message_box(f"The value {value} is not a positive number.", errrr)
+        gu.error_message_box(f"The value {value} is not zero or a positive number.", errrr)
+        return False
+
+
+def nonpositive_number_validator_func(value: Any) -> bool:
+    """Returns True if VALUE can be coerced to a numeric value of zero or a negative
+    number, or False otherwise.
+    """
+    try:
+        assert float(value) <= 0        # FIXME! We shouldn't be using assertions to check runtime conditions like this! All these validators will break if run with python3 -O
+        return True
+    except (AssertionError, ValueError) as errrr:
+        gu.error_message_box(f"The value {value} is not zero or a negative number.", errrr)
         return False
 
 
@@ -319,6 +333,24 @@ def blank_or_nonnegative_int_validator(value: Any) -> bool:
     return nonnegative_integer_validator_func(value)
 
 
+def blank_or_nonnegative_float_validator(value: Any) -> bool:
+    """Returns True if VALUE is either (a) blank, after stripping whitespace, or (b)
+    a zero or positive floating-point number.
+    """
+    if not str(value).strip():
+        return True
+    return nonnegative_number_validator_func(value)
+
+
+def blank_or_nonpositive_float_validator(value: Any) -> bool:
+    """Returns True if VALUE is either (a) blank, after stripping whitespace, or (b)
+    a zero or negative floating-point number.
+    """
+    if not str(value).strip():
+        return True
+    return nonpositive_number_validator_func(value)
+
+
 def fill_selected_file_path_button_factory(text_field: Union[tk.Entry, ttk.Entry, gu.WrappedEntry]) -> Callable:
     """Factory function that produces a function to be used by a "Choose File" button
     in a DataGetter pane. The returned function, when called, will pop up a file
@@ -378,7 +410,7 @@ class DataGetter(ttk.Frame, gu.AbstractUnifiedWidget):
     the user. Needs to be put into a dialog window, of course; get_data_from_user(),
     below, does that and handles the resulting user actions.
     """
-    defaults_template = {'validator': None, 'masseuse': None, 'tooltip': None}
+    defaults_template = {'validator': None, 'masseuse': None, 'tooltip': None, 'blank_ok': False,}
 
     def __init__(self, parent: Union[Type[ttk.Frame], Type[tk.Toplevel], Type[tk.Tk]],
                  data_needed: Dict[str, Any],
@@ -440,6 +472,9 @@ class DataGetter(ttk.Frame, gu.AbstractUnifiedWidget):
                                                                     f"but this prompt is supposed to be of type "
                                                                     f"{constraints['kind']}, not type "
                                                                     f"EditableListPane!")
+
+            if constraints['blank_ok']:
+                assert constraints['kind'] in (str, float, int, Path, 'pathdir')
 
             if constraints['kind'] not in (bool, DataGetter, Separator):    # these don't get a label
                 label_field = ttk.Label(grid, text=(name.strip() + ": " if name.strip() else name.strip()))
@@ -546,7 +581,7 @@ class DataGetter(ttk.Frame, gu.AbstractUnifiedWidget):
                 constraints['tooltip'] = gu.Tooltip(content_field, tooltip)
 
             if ('initial' in constraints) and (constraints['initial'] is not None):
-                if isinstance(constraints['initial'], str):
+                if isinstance(constraints['initial'], str):     # FIXME! Also handle at least bool!
                     if isinstance(constraints['kind'], type):
                         if constraints['kind'] != str:
                             try:
@@ -591,7 +626,9 @@ class DataGetter(ttk.Frame, gu.AbstractUnifiedWidget):
         """
         for name, constraints in self.data_needed.items():
             try:
-                if constraints['kind'] in (gu.FileTaggerPane, gu.ShellQuotedParametersPane, gu.EditableListPane,):
+                if constraints['blank_ok'] and not constraints['widget']._getval().strip():
+                    continue
+                elif constraints['kind'] in (gu.FileTaggerPane, gu.ShellQuotedParametersPane, gu.EditableListPane,):
                     try:
                         _ = constraints['widget']._getval()
                     except (ValueError,) as errrr:
@@ -617,6 +654,24 @@ class DataGetter(ttk.Frame, gu.AbstractUnifiedWidget):
                     return False
         return True
 
+    @staticmethod
+    def _extract_item(constraints):     # FIXME! Type annotations!
+        """Extract a single item from the data getter.
+        """
+        if constraints['blank_ok'] and not constraints['widget']._getval().strip():
+            data = None
+        elif constraints['kind'] in (list, 'text', gu.FileTaggerPane, gu.ProcessingParameterPane,
+                                   gu.EditableListPane, DataGetter):
+            data = constraints['widget']._getval()
+        elif constraints['kind'] == 'pathdir':
+            data = Path(constraints['widget']._getval())
+        else:
+            data = constraints['kind'](constraints['widget']._getval())
+
+        if constraints['masseuse']:
+            data = constraints['masseuse'](data)
+        return data
+
     def extract_data(self) -> Dict[str, Any]:
         """Extract the data encoded in the SELF pane and return it. By the time this
         function is called, the entered data has already been validated as acceptable
@@ -624,23 +679,33 @@ class DataGetter(ttk.Frame, gu.AbstractUnifiedWidget):
         """
         ret = dict()
         for name, constraints in self.data_needed.items():
-            if constraints['kind'] in (list, 'text', gu.FileTaggerPane, gu.ProcessingParameterPane,
-                                       gu.EditableListPane, DataGetter):
-                data = constraints['widget']._getval()
-            elif constraints['kind'] == 'pathdir':
-                data = Path(constraints['widget']._getval())
-            else:
-                data = constraints['kind'](constraints['widget']._getval())
-            if constraints['masseuse']:
-                data = constraints['masseuse'](data)
-            ret[name] = data
+            ret[name] = self._extract_item(constraints)
         return ret
+
+    def get_by_name(self, item_name: str) -> Any:
+        """Convenience function: extract the value of a field in the
+        DataGetter, directly, as would be returned in the data dictionary when the
+        dialog is dismissed.
+        """
+        assert item_name in self.data_needed, f"ERROR: {item_name} is not a field in the DataGetter!"
+        return self._extract_item(self.data_needed[item_name])
+
+    def _set_item_value(self, name: str,
+                        value: Any) -> None:
+        """Convenience function: given the NAME of a field, set the value of that field to
+        VALUE. Will fail if NAME refers to a field of a type that cannot be set
+        with ._setval().
+        """
+        self.data_needed[name]['widget']._setval(value)
 
     def _getval(self) -> Dict[str, Any]:
         """Alias this to extract_data() to maintain compatibility with the
         AbstractUnifiedWidget class's expected interface.
         """
         return self.extract_data()
+
+    def _setval(self, value: Any) -> None:
+        raise RuntimeError("setting the value of a DataGetter pane is a meaningless operation!")
 
     def activate(self) -> None:
         """Enable all the widgets in this pane. Useful if this is a sub-pane of another
@@ -675,7 +740,7 @@ class Separator(ttk.Separator, gu.AbstractUnifiedWidget):
         return None
 
     def _setval(self, value: Any) -> None:
-        warnings.warn(f"Attempt to set the value of {self} to {value}; ignored! Separators do not have a value")
+        raise RuntimeError(f"Attempt to set the value of {self} to {value}! Separators do not have a value")
 
     def activate(self) -> None:
         """Intentionally do nothing.
@@ -735,6 +800,9 @@ class SwitchableDataGetter(ttk.Frame, gu.AbstractUnifiedWidget):
         else:
             return False
 
+    def _setval(self, value: Any) -> None:
+        raise RuntimeError("Setting the value of a SwitchableDataGetter is senseless and impossible!")
+
     def activate(self) -> None:
         """Pass the activation request onto the embedded DataGetter pane.
         """
@@ -786,12 +854,12 @@ def get_data_from_user(data_needed: Dict[str, dict],
     The data_needed dictionary:
         { 'label':
             { 'kind': type,         # currently allowed: float, int, str, bool, list, Path, Separator, FileTaggerPane,
-                                        # ProcessingParameterPane, EditableListPane, DataGetter, the strings
+                                        # ProcessingParameterPane, EditableListPane, DataGetter, and the strings
                                         # "text" and "pathdir,"
-              'validator': func,    # described below; None is also a valid option.
+              'validator': func,    # function to validate input , as described below; None is also a valid option.
               'initial': value,     # initial value for this label. Need not be specified.
               'masseuse': func,     # a function that, if present, is called to "massage" the entered data as the last
-                                        # step in data extraction; useful, to override automatic type coercion that the
+                                        # step in data extraction; useful to override automatic type coercion that the
                                         # DataGetter pane normally already does. (This will still happen; but the
                                         # 'masseuse' function will have the final say in what the data looks like.)
                                         # Not called during validation; only called when extracting values from the
@@ -802,6 +870,9 @@ def get_data_from_user(data_needed: Dict[str, dict],
               'tooltip': str,       # a string that will be displayed in a pop-up window if the user hovers the mouse
                                         # over the data-entry widget associated with the label. If not supplied, no
                                         # tooltip is created.
+              'blank_ok': bool,     # if True, a blank field is considered acceptable input and will result in a return
+                                        # value of None, even though None is not of the correct data type. False by
+                                        # default; code that make it True needs to deal with None returns
             },
           'another label':
             [another dictionary],
@@ -1302,23 +1373,118 @@ def get_incremental_tag_mode(which_store: mh.MetadataStore) -> Iterable[Union[st
                   reverse=options['Reverse order'])
 
 
-def get_loudness_normalization_params(num_files: int) -> Union[dict, Literal[False]]:
+def get_loudness_normalization_params(files: List[Path]) -> Union[dict, Literal[False]]:
     """Get the parameters for a loudness normalization operation on NUM_FILES files.
     """
-    opts = get_data_from_user(data_needed={
-        'Loudness target': {'kind': float, 'initial': -24.0, 'validator': bounded_float_validator_factory(-70, -5),
-                            'tooltip': 'The Integrated Loudness Target is an overall measure of how loud the audio '
-                                       'is, relative to the maximum possible loudness for the trck.'},
+    assert files, "ERROR! Must specify at least one file to get_loudness_normalization_params!"
+    assert isinstance(files, Iterable)
+    assert all([isinstance(f, Path) for f in files]), ("ERROR! All files passed to get_loundless_normalization_params "
+                                                       "must be specified as Paths!")
+    returned_data: Optional[dict] = None
+    data_needed = {
+        'Loudness target': {'kind': float, 'initial': -23.0, 'validator': bounded_float_validator_factory(-70, -5),
+                            'tooltip': 'The Integrated Loudness Target is a (K-weighted) overall measure of how loud '
+                                       'the audio is, relative to the maximum possible loudness for the track. To '
+                                       'comply with EBU R 128, this should be -23.'},
         'Loudness range': {'kind': float, 'initial': 7, 'validator': bounded_float_validator_factory(1, 50),
                            'tooltip': 'Target variation in loudness throughout the audio track.'},
-        'True peak': {'kind': float, 'initial': -2.0, 'validator': bounded_float_validator_factory(-9, 0),
-                      'tooltip': 'The desired true peak value of the resulting audio stream, between -9 and 0.'},
+        'Target peak': {'kind': float, 'initial': -1.0, 'validator': bounded_float_validator_factory(-9, 0),
+                        'tooltip': 'The desired true peak value of the resulting audio stream, between -9 and 0. To '
+                                   'comply with EBU R 128, this should be -1'},
+        '': {'kind': Separator},
+        'Measured loudness': {'kind': float, 'initial': None, 'blank_ok': True,
+                              'validator': blank_or_nonpositive_float_validator,
+                              'tooltip': 'The actual measured maximum loudness for the media. Can be calculated with '
+                                         'the "Deep Analysis" button.',},
+        'Measured peak': {'kind': float, 'initial': None, 'blank_ok': True,
+                          'validator': blank_or_nonpositive_float_validator,
+                          'tooltip': 'The actual measured peak value for the media. Can be calculated with the "Deep '
+                                     'Analysis" button.'},
+        'Measured range': {'kind': float, 'initial': None, 'blank_ok': True,
+                           'validator': blank_or_nonnegative_float_validator,
+                           'tooltip': 'The actual measured loudness range for the media. Can be calculated with the '
+                                      '"Deep Analysis" button.'},
+        'Measured threshold': {'kind': float, 'initial': None, 'blank_ok': True,
+                               'validator': blank_or_nonpositive_float_validator,
+                               'tooltip': 'The actual measured threshold for the media. Can be calculated with the '
+                                          '"Deep Analysis" button.',},
+        ' ': {'kind': Separator},
         'Dual mono': {'kind': bool, 'initial': False,
-                      'tooltip': 'Calculate single-channel audio streams more accurately.'}
-    }, window_title=f"Loudness normalization for {'this' if num_files==1 else 'these'} "
-                    f"{num_files if (num_files > 1) else ''} file{'s' if (num_files > 1) else ''}")
+                      'tooltip': 'Calculate single-channel audio streams more accurately.'},}
 
-    return opts or False
+    def handle_ok() -> None:
+        nonlocal returned_data
+        if dlog.getter.validate_data():
+            returned_data = dlog.getter.extract_data()
+            dlog.destroy()
+
+    def handle_cancel() -> None:
+        dlog.destroy()
+
+    def handle_analyze() -> None:
+        dlog.status_bar.set_text(f"Analyzing {files[0].name} ...", immediate=True)
+        try:
+            if not dlog.getter.validate_data():
+                dlog.status_bar.set_text("Must set non-optional parameters before deep analysis can be performed!",
+                                         immediate=True)
+                dlog.status_bar.queue_default_text()
+                return
+
+            i = dlog.getter.get_by_name('Loudness target')
+            lra = dlog.getter.get_by_name('Loudness range')
+            tp = dlog.getter.get_by_name('Target peak')
+            output = utils.run_process([str(pref('ffmpeg_loc')), "-i", str(files[0]), "-af",
+                                        f"loudnorm=I=-{abs(i)}:LRA={lra}:tp=-{abs(tp)}:print_format=json",
+                                        "-f", "null", "-"]).stdout
+
+            dlog.status_bar.set_text("Analysis complete!", immediate=True)
+            output_json = output[output.rfind('{'):]
+            analytics = json.loads(output_json)
+            dlog.getter._set_item_value('Measured loudness', analytics['input_i'])
+            dlog.getter._set_item_value('Measured peak', analytics['input_tp'])
+            dlog.getter._set_item_value('Measured range', analytics['input_lra'])
+            dlog.getter._set_item_value('Measured threshold', analytics['input_thresh'])
+
+        finally:
+            dlog.status_bar.queue_default_text()
+
+    dlog = tk.Toplevel()
+    dlog.protocol("WM_DELETE_WINDOW", handle_cancel)
+
+    dlog.status_bar = gu.StatusBar(parent=dlog, initial_messages=())
+    dlog.status_bar.pack(side=tk.BOTTOM, fill=tk.X, expand=tk.YES)
+
+    dlog.buttons_pane = ttk.Frame(dlog)
+    dlog.buttons_pane.OK = ttk.Button(dlog.buttons_pane, text="OK", command=handle_ok)
+    dlog.buttons_pane.OK.pack(side=tk.RIGHT)
+    gu.Tooltip(dlog.buttons_pane.OK, "Schedule the file(s) for processing according to the specified parameters")
+    dlog.buttons_pane.cancel = ttk.Button(dlog.buttons_pane, text="Cancel", command=handle_cancel)
+    dlog.buttons_pane.cancel.pack(side=tk.RIGHT)
+    gu.Tooltip(dlog.buttons_pane.OK, "Close this dialog without scheduling the file(s) for processing")
+    dlog.buttons_pane.analyze = ttk.Button(dlog.buttons_pane, text="Deep analysis", command=handle_analyze)
+    dlog.buttons_pane.analyze.pack(side=tk.LEFT)
+    dlog.buttons_pane.pack(side=tk.BOTTOM, fill=tk.X, expand=tk.YES)
+
+    dlog.getter = DataGetter(parent=dlog, data_needed=data_needed)
+    dlog.getter.pack(side=tk.BOTTOM, fill=tk.BOTH, expand=tk.YES)
+
+    if len(files) == 1:
+        dlog.title(f'Loudness normalization for {files[0].name}')
+        gu.Tooltip(dlog.buttons_pane.OK, f"Analyze {files[0].name} to determine optimal parameters.\n"
+                                         f"This is very slow!")
+    else:
+        dlog.title(f"Loudness normalization for these {len(files)} files")
+        dlog.buttons_pane.analyze['state'] = "disabled"
+        gu.Tooltip(dlog.buttons_pane.OK, "Analysis cannot be performed on multiple files!")
+
+    dlog.bind('<Escape>', lambda e: handle_cancel())
+    dlog.bind('<Return>', lambda e: handle_ok())
+    dlog.lift()
+    dlog.focus_set()
+    dlog.grab_set()
+    dlog.wait_window()
+
+    return returned_data or False
 
 
 if __name__ == "__main__":

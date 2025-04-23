@@ -88,7 +88,7 @@ defaults = {
     'strippable_separators': "-—@",     # iterable of chars to strip when stripping prefixes/suffixes from file names.
 
     # locations of things on disk.
-    'ffmpeg_loc': None,                 # if not overridden in another config file, try to find it with WHICH.
+    'ffmpeg_loc': None,                 # if not overridden in another config file, will try to find it with WHICH.
     'ffprobe_loc': None,                # As above.
     'nice_loc': None,                   # As above, for the Unix `nice` program.
     'plugins_loc': 'plugins/',          # plugins directory, either absolute, or relative to the script's home dir
@@ -199,6 +199,36 @@ def running_under_posix() -> bool:
     return 'posix' in os.name.casefold()
 
 
+def get_max_file_name_length() -> int:
+    """Get the maximum possible file name length on the given system. Based partly on
+    https://www.tutorialspoint.com/How-to-get-the-maximum-file-name-length-limit-using-Python
+    """
+    try:    # First, try a Windows-only approach, and fall back to checking for POSIX options if that fails.
+        length = os.path.getconf('PC_NAME_MAX')
+        if length > 0:
+            return length
+    except (AttributeError, ValueError):
+        pass
+
+    try:    # If that doesn't work, we're probably running on macOS or a Linux-like system
+        length = os.pathconf('/', 'PC_NAME_MAX')
+        if length > 0:
+            return length
+    except (AttributeError, ValueError):
+        pass
+
+    try:    # still no joy? Cripes, maybe this is a BSD.
+        import ctypes   # No need to do this up top; the majority of users will never need this
+        libc = ctypes.CDLL('libc.so.6')
+        length = libc.fpathconf('/', 261)
+        if length > 0:
+            return length
+    except (AttributeError, ValueError):
+        pass
+
+    raise RuntimeError(f"Unable to figure out maximum filename length on {platform.system()} {platform.release()}")
+
+
 def _flatten_list(the_list: Iterable[Any]) -> Generator[Any, None, None]:
     """Regardless of how deep the list (or other iterable) L is, yield the non-list (or
     other iterable) atoms that compose L (and its sub-iterables, if any, to any
@@ -278,6 +308,7 @@ def clean_name(suggested_name: Path,
     if new_suffix:
         assert new_suffix.startswith('.')
         suffix = new_suffix
+    max_length = get_max_file_name_length() - len(suffix)
 
     if fixes_to_strip:
         changed = True  # Go through the strips-comparison loop at least once.
@@ -292,12 +323,18 @@ def clean_name(suggested_name: Path,
                     new_name = new_name.strip().strip(pref('strippable_separators')).strip()
                     changed = True
 
-    if auto_rename:
+    if auto_rename and (len(new_name) > max_length) or suggested_name.with_name(new_name + suffix).exists():
         count = 0
         base_name = new_name
-        while suggested_name.with_name(new_name + suffix).exists():  # Vulnerable to race conditions. What can you do?
+
+        # Vulnerable to race conditions. What can you do?
+        while (len(new_name) > max_length) or suggested_name.with_name(new_name + suffix).exists():
             count += 1
-            new_name = f"{base_name} {'(' + str(count) + ')'}".strip()
+            addendum = f" ({count})"
+            max_base_length = max_length - (len(addendum) + len(suffix))
+            new_name = f"{base_name[:max_base_length]}{addendum}".strip()
+    else:
+        new_name = new_name[:max_length]
 
     return suggested_name.with_name(new_name + suffix)
 
