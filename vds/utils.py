@@ -243,7 +243,7 @@ def _flatten_list(the_list: Iterable[Any]) -> Generator[Any, None, None]:
     if an actual list is desired (i.e., usually).
     """
     for elem in the_list:
-        if isinstance(elem, collections.Iterable) and not isinstance(elem, (str, bytes)):
+        if isinstance(elem, collections.abc.Iterable) and not isinstance(elem, (str, bytes)):
             for sub in _flatten_list(elem):
                 yield sub
         else:

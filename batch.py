@@ -18,6 +18,7 @@ version. See the file LICENSE.md for details.
 
 
 import argparse
+import os
 import time
 import sys
 
@@ -33,16 +34,26 @@ def parse_args(args: List[str]) -> None:
     """Parse command-line arguments and kick off the batch-processing operation.
     """
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--version', '--vers', '--ver', action='version', version=f'{utils.__progname__} {utils.__version__}, running under Python {sys.version}', help="Display version information and exit.")
-    parser.add_argument('--status', '--stat', action='store_true', help="Display batch-processing status for the specified database and quit without doing any processing")
+    parser.add_argument('--version', '--vers', '--ver', action='version',
+                        version=f'{utils.__progname__} {utils.__version__}, running under Python {sys.version}',
+                        help="Display version information and exit.")
+    parser.add_argument('--status', '--stat', action='store_true',
+                        help="Display batch-processing status for the specified database and quit without doing any "
+                             "processing.")
 
-    parser.add_argument('--quit-after', '--quit', '-q', action='store', help="Check whether at least this many seconds have passed after each file is processed, and if so, stop processing.", type=float)
-    parser.add_argument('--max-success', '--max', '-m', action='store', help="Stop processing after this many successes.", type=int)
-    parser.add_argument('--prune-first', '--prune', '-p', action='store_true', help="Prune missing files from the database before processing.")
-    parser.add_argument('filename', type=Path, help="The database storing information about the files to be processed.")
+    parser.add_argument('--quit-after', '--quit', '-q', action='store', type=float,
+                        help="Check whether at least this many seconds have passed after each file is processed, and "
+                             "if so, stop processing.")
+    parser.add_argument('--max-success', '--max', '-m', action='store', type=int,
+                        help="Stop processing after this many successes.")
+    parser.add_argument('--prune-first', '--prune', '-p', action='store_true',
+                        help="Prune missing files from the database before processing.")
+    parser.add_argument('filename', type=Path,
+                        help="The database storing information about the files to be processed.")
     args = parser.parse_args(args)
 
     print(f"\n\nOpening {args.filename} ...")
+    os.chdir(args.filename.parent)
     data = mh.MetadataStore(file_location=args.filename)
     print('... opened!\n')
 

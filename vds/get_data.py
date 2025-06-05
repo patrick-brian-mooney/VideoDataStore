@@ -351,6 +351,16 @@ def blank_or_nonpositive_float_validator(value: Any) -> bool:
     return nonpositive_number_validator_func(value)
 
 
+def numeric_value_validator(value: Any) -> bool:
+    """Returns True if VALUE can be type-coerced to a number, or False if it cannot
+    """
+    try:
+        _ = float(value)
+    except ValueError:
+        return False
+    return True
+
+
 def fill_selected_file_path_button_factory(text_field: Union[tk.Entry, ttk.Entry, gu.WrappedEntry]) -> Callable:
     """Factory function that produces a function to be used by a "Choose File" button
     in a DataGetter pane. The returned function, when called, will pop up a file
@@ -1373,13 +1383,23 @@ def get_incremental_tag_mode(which_store: mh.MetadataStore) -> Iterable[Union[st
                   reverse=options['Reverse order'])
 
 
-def get_loudness_normalization_params(files: List[Path]) -> Union[dict, Literal[False]]:
+def get_loudness_normalization_params(files: List[Path],
+                                      database: mh.MetadataStore) -> Union[dict, Literal[False]]:
     """Get the parameters for a loudness normalization operation on NUM_FILES files.
     """
+    assert database, "ERROR! no DATABASE specified to get_loudness_normalization_params!"
     assert files, "ERROR! Must specify at least one file to get_loudness_normalization_params!"
     assert isinstance(files, Iterable)
     assert all([isinstance(f, Path) for f in files]), ("ERROR! All files passed to get_loundless_normalization_params "
                                                        "must be specified as Paths!")
+
+    if any([database.get_af_option(f, 'volume') for f in files]):
+        if not gu.confirm_prompt("A standard volume change is already scheduled for at least one of the specified "
+                                 "files. Performing both a standard volume change and a volume normalization in the "
+                                 "same processing pass can lead to unpredictable results and is not recommended. "
+                                 "Proceed anyway?"):
+            return
+
     returned_data: Optional[dict] = None
     data_needed = {
         'Loudness target': {'kind': float, 'initial': -23.0, 'validator': bounded_float_validator_factory(-70, -5),
@@ -1396,8 +1416,7 @@ def get_loudness_normalization_params(files: List[Path]) -> Union[dict, Literal[
                               'validator': blank_or_nonpositive_float_validator,
                               'tooltip': 'The actual measured maximum loudness for the media. Can be calculated with '
                                          'the "Deep Analysis" button.',},
-        'Measured peak': {'kind': float, 'initial': None, 'blank_ok': True,
-                          'validator': blank_or_nonpositive_float_validator,
+        'Measured peak': {'kind': float, 'initial': None, 'blank_ok': True, 'validator': numeric_value_validator,
                           'tooltip': 'The actual measured peak value for the media. Can be calculated with the "Deep '
                                      'Analysis" button.'},
         'Measured range': {'kind': float, 'initial': None, 'blank_ok': True,
@@ -1412,6 +1431,19 @@ def get_loudness_normalization_params(files: List[Path]) -> Union[dict, Literal[
         'Dual mono': {'kind': bool, 'initial': False,
                       'tooltip': 'Calculate single-channel audio streams more accurately.'},}
 
+    if len(files) == 1:
+        existing_plans = database.get_af_option(files[0], 'loudnorm')
+        if existing_plans:
+            fc = fu.FilterChain(existing_plans)
+            if ('measured_I' in fc) and fc['measured_I']:
+                data_needed['Measured loudness']['initial'] = float(fc['measured_I'])
+            if ('measured_TP' in fc) and fc['measured_TP']:
+                data_needed['Measured peak']['initial'] = float(fc['measured_TP'])
+            if ('measured_LRA' in fc) and fc['measured_LRA']:
+                data_needed['Measured range']['initial'] = float(fc['measured_LRA'])
+            if ('measured_thresh' in fc) and fc['measured_thresh']:
+                data_needed['Measured threshold']['initial'] = float(fc['measured_thresh'])
+
     def handle_ok() -> None:
         nonlocal returned_data
         if dlog.getter.validate_data():
@@ -1422,7 +1454,13 @@ def get_loudness_normalization_params(files: List[Path]) -> Union[dict, Literal[
         dlog.destroy()
 
     def handle_analyze() -> None:
-        dlog.status_bar.set_text(f"Analyzing {files[0].name} ...", immediate=True)
+        if any([dlog.getter.get_by_name(n) for n in ('measured_I', 'measured_TP', 'measured_LRA', 'measured_thresh')]):
+            if not gu.confirm_prompt("Performing a deep analysis will determine new values for measured loudness,"
+                                     "measured peak, measured range, and measured threshold, overwriting your "
+                                     "previous values. Are you sure you want to do this?", tile="Overwrite values?"):
+                return
+
+        dlog.status_bar.set_text(f"Analyzing ...", immediate=True)
         try:
             if not dlog.getter.validate_data():
                 dlog.status_bar.set_text("Must set non-optional parameters before deep analysis can be performed!",
@@ -1434,7 +1472,7 @@ def get_loudness_normalization_params(files: List[Path]) -> Union[dict, Literal[
             lra = dlog.getter.get_by_name('Loudness range')
             tp = dlog.getter.get_by_name('Target peak')
             output = utils.run_process([str(pref('ffmpeg_loc')), "-i", str(files[0]), "-af",
-                                        f"loudnorm=I=-{abs(i)}:LRA={lra}:tp=-{abs(tp)}:print_format=json",
+                                        f"loudnorm=I=-{abs(i)}:LRA={lra}:tp={tp}:print_format=json",
                                         "-f", "null", "-"]).stdout
 
             dlog.status_bar.set_text("Analysis complete!", immediate=True)

@@ -1367,7 +1367,7 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         """Schedule an audio normalization for this file the next time a procesing run
         occurs.
         """
-        opts = gd.get_loudness_normalization_params([self.current_file])
+        opts = gd.get_loudness_normalization_params([self.current_file], self._root().displayed_database)
         if not opts:
             self._root().set_window_status_to_canceled(True, True)
             return
@@ -1610,11 +1610,9 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
     @gu.trap_and_report_errors
     def display_next_file(self) -> None:
         """Set up the dialog box for the next file to be edited. This involves populating
-        self.current_file with the next file to be tagged, updating the stuff handled by
-        update_status_labels(), and populating the tagging field with any existing tags
-        for the new file. If there's already a current file, then we first need to apply
-        the tags in the tagging field to that file and mark that file as 'incrementally
-        tagged'.
+        various UI fields with correct values for the new file. If there's already a
+        current file, then first applies the tags in the tagging field to that file
+        and markit as 'incrementally tagged'.
         """
         try:
             self._approve_current_tags()

@@ -294,6 +294,11 @@ class MainTreeview(gu.FlexibleTreeview):
         selected file.
         """
         for item in self._root().yield_current_selection():
+            if self._root().displayed_database.get_af_option(files[0], 'loudnorm'):
+                if not gu.confirm_prompt("Audio normalization is already scheduled for this file. Trying to also"
+                                         "adjust the volume at the same time may lead to unpredictable resoluts and "
+                                         "is not recommended. Proceed anyway?"):
+                    continue
             subwindows.do_volume_change(media_loc=Path(item), which_db=self._root().displayed_database,
                                         parent=self._root())
             gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_processing_parameters_change',
@@ -306,7 +311,7 @@ class MainTreeview(gu.FlexibleTreeview):
         """
         cur_sel = self._root().entire_current_selection()
 
-        opts = gd.get_loudness_normalization_params(cur_sel)
+        opts = gd.get_loudness_normalization_params(cur_sel, self._root().displayed_database)
         if not opts:
             self._root().set_window_status_to_canceled(True, True)
             return
@@ -2679,7 +2684,9 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
                 utils.prefs.data), indent=2))
             debugging_menu.add_separator()
             debugging_menu.add_command(label="Current test harness",
-                                       command=lambda: print(gd.get_loudness_normalization_params([Path("""/home/patrick/Photos/2025-01-17/2024-12-27_01_29_50_1.mp4""")])))
+                                       command=lambda: print(gd.get_loudness_normalization_params(
+                                           [Path("""/home/patrick/Photos/2025-01-17/2024-12-27_01_29_50_1.mp4""")],
+                                           self.displayed_database)))
             menubar.add_cascade(label="Debugging", menu=debugging_menu)
 
         help_menu = tk.Menu(menubar, tearoff=pref('allow-tearoffs'), name='help')

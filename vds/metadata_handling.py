@@ -2065,7 +2065,7 @@ class MetadataStore(collections.abc.MutableMapping):
 
         try:
             metadata = self[which_file]['movie_metadata']
-            return int(metadata['frame height']), int(metadata['frame width'])
+            return int(metadata['frame width']), int(metadata['frame height'])
         except (KeyError, ValueError, TypeError):
             return None
 
@@ -2122,18 +2122,18 @@ class MetadataStore(collections.abc.MutableMapping):
             self.write_data()
 
     def vf_filterchain_as_dict(self, which_file: Path) -> fu.FilterChain:
-        """Get an OrderedDict representing the filterchain for the currently specified
-        -vf options for WHICH_FILE, or an empty dictionary if none are currently
-        specified.
+        """Get a dictionary-like represention of the filterchain for the currently
+        specified -vf options for WHICH_FILE, or an empty dictionary if none are
+        currently specified.
         """
         assert isinstance(which_file, Path)
         self.ensure_next_processing(which_file)
         return fu.get_video_filterchain(self[which_file]['next_processing'])
 
     def af_filterchain_as_dict(self, which_file: Path) -> fu.FilterChain:
-        """Get an OrderedDict representing the filterchain for the currently specified
-        -af options for WHICH_FILE, or an empty dictionary if none are currently
-        specified.
+        """Get a dictionary-like represention of the filterchain for the currently
+        specified -af options for WHICH_FILE, or an empty dictionary if none are
+        currently specified.
         """
         assert isinstance(which_file, Path)
         self.ensure_next_processing(which_file)
@@ -2252,6 +2252,49 @@ class MetadataStore(collections.abc.MutableMapping):
         if not suppress_write:
             self.write_data()
 
+    def _get_filter_option(self, which_file: Path,
+                           key: str,
+                           default,
+                           filter_picker: Callable, ) -> Any:
+        """Pick out an option specified by KEY from the next-run processing plans specified
+        for the file WHICH_FILE by the filterchan found by filter_picker (e.g., the
+        function file_utils.get_audio_filterchain, which picks out the audio filterchain
+        from the processing options for a file).
+        """
+        assert isinstance(which_file, Path)
+        if 'next_processing' not in self[which_file]:
+            return default
+
+        params = filter_picker(self[which_file]['next_processing'])
+        if not params:
+            return default
+        if key not in params:
+            return default
+
+        return params[key]
+
+    def get_af_option(self, which_file: Path,
+                      af_key: str,
+                      default: Optional[Any] = None) -> Any:
+        """Get the audio processing option filterchain option specified by AF_KEY for
+        the next processing run for WHICH_FILE. If WHICH_FILE does not have any
+        processing parameters specified for the next run, or if there is no audio
+        filterchain specified, or if AF_KEY does not appear in that filterchain, then
+        DEFAULT (None, if otherwise unspecified) is returned.
+        """
+        return self._get_filter_option(which_file, af_key, default, fu.get_audio_filterchain)
+
+    def get_vf_option(self, which_file: Path,
+                      vf_key: str,
+                      default: Optional[Any] = None) -> Any:
+        """Get the video processing option filterchain option specified by VF_KEY for
+        the next processing run for WHICH_FILE. If WHICH_FILE does not have any
+        processing parameters specified for the next run, or if there is no video
+        filterchain specified, or if VF_KEY does not appear in that filterchain, then
+        DEFAULT (None, if otherwise unspecified) is returned.
+        """
+        return self._get_filter_option(which_file, vf_key, default, fu.get_video_filterchain)
+
     def _get_planned_audio_codec(self, which_file: Path) -> Union[str, None]:
         """Query the planned recompression for WHICH_FILE and determine which audio codec
         will be used. If no plans have yet been made in this regard, returns None.
@@ -2275,12 +2318,13 @@ class MetadataStore(collections.abc.MutableMapping):
             return None
 
     def _get_planned_crop(self, which_file: Path) -> Union[utils.Rect, None]:
-        """Query the plans for cropping, if there are any, and return them. If there is
-        no plan to crop, return None.
+        """Query the plans for cropping, if there are any, and return a Rect specifying
+        planned cropping coordinates, if there are any cropping plans. If there is no
+        plan to crop, return None.
         """
         assert isinstance(which_file, Path)
         self.ensure_next_processing(which_file)
-        return fu.specified_crop_size(self[which_file]['next_processing'])
+        return fu.specified_crop_rect(self[which_file]['next_processing'])
 
     def _set_planned_crop(self, which_file: Path,
                           new_crop: utils.Rect) -> None:
@@ -2379,8 +2423,7 @@ class MetadataStore(collections.abc.MutableMapping):
 
         Based partly on https://andreas.mieke.at/blog/20230824-loudness-normalization-with-ffmpeg/
 
-        #FIXME! We need to add an "analyze file" button in the dialog box, like with
-        "adjust volume," based on the URL above. See also:
+        #FIXME! See also:
 
         https://scribe.rip/peter_forgacs/audio-loudness-normalization-with-ffmpeg-1ce7f8567053
         https://bytesandbones.wordpress.com/2017/03/16/audio-nomalization-with-ffmpeg-using-loudnorm-ebur128-filter/
@@ -2394,7 +2437,7 @@ class MetadataStore(collections.abc.MutableMapping):
         if measured_loudness:
             params += f":measured_I=-{abs(measured_loudness)}"
         if measured_peak:
-            params += f":measured_TP=-{abs(measured_peak)}"
+            params += f":measured_TP={measured_peak}"
         if measured_range:
             params += f":measured_LRA={measured_range}"
         if measured_threshold:

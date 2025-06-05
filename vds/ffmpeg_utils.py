@@ -186,18 +186,18 @@ def specified_video_codec(arguments: List[str]) -> Union[str, None]:
     return get_argument_parameter(arguments, '-vcodec')
 
 
-def specified_crop_size(arguments: List[str]) -> Union[utils.Rect, None]:
+def specified_crop_rect(arguments: List[str]) -> Union[utils.Rect, None]:
     """Returns the current cropping rectangle for the CROP parameter in ARGUMENTS, if
     cropping is scheduled, or None, otherwise
     """
     rect = _extract_vf_option(arguments, 'crop')
     if rect:
         try:
-            top, left, bottom, right = [int(i.strip()) for i in rect.split(':')]
+            width, height, left, top = [int(i.strip()) for i in rect.split(':')]
         except (ValueError,):
             print(f"Warning! Unable to understand the crop dimensions {rect}!")
             return None
-        return utils.Rect.from_tlbr(top, left, bottom, right)
+        return utils.Rect.from_tlbr(top, left, (top + height-1), (left + width - 1))
     return None
 
 
@@ -292,26 +292,50 @@ class FilterChain(collections.abc.MutableMapping):
         strings (which is the representation that VideoDataStore uses internally) or a
         list of 1- and 2-tuples of strings (which is the representation that the
         FilterChain class uses internally).
+
+        Some ffmpeg filters take parameter lists that can have multiple equals signs:
+          loudnorm=I=-23.0:LRA=7.0:TP=-1.0 [...]
+
+        These are parsed into a (key, value) tuple where the value is itself a tuple
+        encoding the key-value components of the parameter list, like:
+
+          ('loudnorm', (('I', '-23.0'), ('LRA', '7.0'), ('TP', '-1.0')))
+
+        Currently, an implicit limit is that these parameter lists can be only two
+        levels of equals signs deep: loudnorm= is one level, and the I=-23.0 is a
+        second level, but the I parameter here could not meaningfully have key-value
+        subcomponents separated by an equals sign. (I don't think any ffmpeg filters
+        produce such monstrosities, do they?)
         """
         self.filterchain = list()
         if params:
-            assert isinstance(params, (str, list)), (f"Non-string, non-list, non-empty parameter {params} "
-                                                     f"(type {params.__class__.name__} used to initialize a "
-                                                     f"FilterChain!")
-            if isinstance(params, list):
+            assert isinstance(params, (str, list, tuple)), (f"Non-string, non-list, non-empty parameter {params} "
+                                                            f"(type {params.__class__.__name__} used to initialize a "
+                                                            f"FilterChain!")
+            if isinstance(params, (list, tuple)):
                 for i, elem in enumerate(params):
-                    assert isinstance(elem, str), (f"Non-string list element {elem} (item # {i}) was in PARAMS "
-                                                   f"passed to FilterChain.__init__()!")
+                    assert isinstance(elem, (str, tuple)), (f"Non-string, non-tuple element {elem} (item # {i}) was "
+                                                            f"in PARAMS passed to FilterChain.__init__()!")
+                    if isinstance(elem, tuple):
+                        for j, el in enumerate(elem):
+                            assert isinstance(el, str), (f"Non-string element {el} (item #{j} of item #{i} was passed "
+                                                         f"in PARAMS to FilterChain.__init__()!")
             if isinstance(params, str):
                 params = [i.strip() for i in params.split(',')]
             for item in params:
                 if '=' in item:
-                    assert item.count('=') == 1, (f"Badly formed parameter string {item} used to initialize a "
-                                                  f"FilterChain: more than one = sign in parameter!")
-                    key, value = item.split('=')
-                    self.filterchain.append((key.strip(), value.strip()))
+                    if item.count('=') == 1:
+                        key, value = item.split('=')
+                        self.filterchain.append((key.strip(), value.strip()))
+                    else:
+                        key, value = item.split('=', 1)
+                        self.filterchain.append((key.strip(),
+                                                 tuple([tuple([_.strip() for _ in i.split('=')]) for i in value.split(':')])))
                 else:
-                    self.filterchain.append((item.strip(),))
+                    if isinstance(item, str):
+                        self.filterchain.append((item.strip(),))
+                    else:
+                        self.filterchain.append(tuple(i.strip() for i in item))
 
     @classmethod
     def _from_tuples(cls, tuples: Iterable[Tuple[str]]) -> 'FilterChain':
@@ -368,7 +392,13 @@ class FilterChain(collections.abc.MutableMapping):
         for item in self.filterchain:
             assert 0 < len(item) < 3, "Underlying representation of a FilterChain contains malformed items!"
             if len(item) == 2:
-                ret += f",{item[0]}={item[1]}"
+                if isinstance(item[1], str):
+                    ret += f",{item[0]}={item[1]}"
+                elif isinstance(item[1], tuple):
+                    ret += f",{item[0]}={':'.join([f'{i[0]}={i[1]}' for i in item[1]])}"
+                else:
+                    raise ValueError(f"second part of component {item} is of type {type(item[1])}, which I don't "
+                                     f"know how to handle!")
             else:
                 ret += f",{item[0]}"
         return ret.strip().strip(',').strip()
@@ -441,8 +471,14 @@ class FilterChain(collections.abc.MutableMapping):
                         if rep_key.strip() != key.strip():
                             continue
                         if only_first:
-                            return value.strip()
-                        ret.append(value.strip())
+                            if isinstance(value, str):
+                                return value.strip()
+                            else:
+                                return tuple([(k.strip(), v.strip()) for (k, v) in value])
+                        if isinstance(value, str):
+                            ret.append(value.strip())
+                        else:
+                            ret.append(tuple([(k.strip(), v.strip()) for (k, v) in value]))
                     else:
                         if key.strip() == item[0].strip():
                             if only_first:
