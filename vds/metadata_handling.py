@@ -275,6 +275,8 @@ def _simple_video_process(which_db: 'MetadataStore',
         successful = True
         if not fu.is_only_copying_video(arguments):
             which_db[which_file]['recompressed'] = True
+        if not fu.is_only_copying_audio(arguments):
+            which_db[which_file]['audio_recompressed'] = True
     if successful:
         try:
             st_data = which_file.stat()
@@ -347,6 +349,8 @@ def _two_pass_video_process(which_db: 'MetadataStore',
             # Even if the video is larger, treat it as if it had been recompressed to prevent future attempts.
             if not fu.is_only_copying_video(initial_arguments):
                 which_db[which_file]['recompressed'] = True
+            if not fu.is_only_copying_audio(initial_arguments):
+                which_db[which_file]['audio_recompressed'] = True
         except (ValueError, IndexError, KeyError):
             pass
 
@@ -787,6 +791,7 @@ def move_files_from_holding_dir(files_to_move: Iterable[Path],
             if new_file_path.exists():
                 # we're replacing, so do necessary housekeeping .
                 which_database[new_file_path]['recompressed'] = False
+                which_database[new_file_path]['audio_recompressed'] = False
                 which_database[new_file_path]['process history'] = dict(collections.ChainMap(
                     {datetime.datetime.now().isoformat(' '): 'replaced with new file'},
                     which_database[new_file_path].get('process history', dict())))
@@ -831,6 +836,19 @@ def _update_version_zero_to_version_one(db_data: Dict) -> Dict:
     }
 
 
+def _update_version_one_to_version_two(file_data: Dict) -> Dict:
+    """Updates version-1 files to version-2 files on loading by adding an
+    'audio_recompressed' field to each file's metadata.
+    """
+    def update_record(r: dict) -> dict:
+        "Updates an individual record in a database."
+        return dict(collections.ChainMap(r, {'audio_recompressed': False}))
+
+    file_data['data'] = {k: update_record(d) for k, d in file_data['data'].items()}
+    file_data['version'] = 2
+    return file_data
+
+
 def _unpack_database(f: Path) -> dict:
     """Given F, a Path to a MetadataStore on disk, read that file and return it.
 
@@ -864,14 +882,24 @@ def read_and_validate_database(from_where: Path) -> collections.abc.MutableMappi
     update the structure from older versions, and it tries to correct problems that
     have arisen in the past while debugging if that can be done automatically, and
     also tries to foresee a few possible problems that could conceivably arise.
+
+    A brief history of file structure version numbers:
+    0: initial representation
+    1: adds 'version' parameter to structure, along with some other standard
+       metadata
+    2: now all files also have an 'audio_recompressed' parameter to track whether
+       audio has been recompressed
     """
     assert isinstance(from_where, Path)
     file_data = _unpack_database(from_where)
     if 'version' not in file_data:
         file_data = _update_version_zero_to_version_one(file_data)
+    if file_data['version'] == 1:
+        file_data = _update_version_one_to_version_two(file_data)
 
     if file_data['version'] > utils.file_version:
-        raise RuntimeError(f"Cannot open {from_where.name}! It was produced by a newer version of {utils.__progname__}")
+        raise RuntimeError(f"Cannot open {from_where.name}! It was produced by a newer "
+                           f"version of {utils.__progname__}.")
 
     for entry in file_data['data']:
         if 'file_metadata' not in file_data['data'][entry]:
@@ -1162,6 +1190,7 @@ class MetadataWriter(threading.Thread):
 
 # Fields that have been defined so far:
 #   'recompressed'          : boolean: has video been recompressed already?
+#   'audio_recompressed'    : boolean: has audio been recompressed already?
 #   'tags'                  : list of strings: tags associated with the file
 #   'movie_metadata'        : dict: metadata about the movie file, extracted from the movie, along with the Unix
 #                               timestamp saying when it was extracted.
@@ -1529,6 +1558,8 @@ class MetadataStore(collections.abc.MutableMapping):
             self[p]['tags'] = list()
         if 'recompressed' not in self[p]:
             self[p]['recompressed'] = False
+        if 'audio_recompressed' not in self[p]:
+            self[p]['audio_recompressed'] = False
         if 'next_processing' not in self[p]:
             self[p]['next_processing'] = list()
 

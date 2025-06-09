@@ -1454,7 +1454,8 @@ def get_loudness_normalization_params(files: List[Path],
         dlog.destroy()
 
     def handle_analyze() -> None:
-        if any([dlog.getter.get_by_name(n) for n in ('measured_I', 'measured_TP', 'measured_LRA', 'measured_thresh')]):
+        if any([dlog.getter.get_by_name(n) for n in ('Measured loudness', 'Measured peak',
+                                                     'Measured range', 'Measured threshold')]):
             if not gu.confirm_prompt("Performing a deep analysis will determine new values for measured loudness,"
                                      "measured peak, measured range, and measured threshold, overwriting your "
                                      "previous values. Are you sure you want to do this?", tile="Overwrite values?"):

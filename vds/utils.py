@@ -37,7 +37,7 @@ __version__ = "alpha version"
 
 __program_loc__ = Path(__file__).parent
 
-file_version = 1
+file_version = 2        # what is the numeric designator of the current structure of the file format?
 
 prefs_file_name = __progname__ + " preferences"
 
@@ -323,7 +323,7 @@ def clean_name(suggested_name: Path,
                     new_name = new_name.strip().strip(pref('strippable_separators')).strip()
                     changed = True
 
-    if auto_rename and (len(new_name) > max_length) or suggested_name.with_name(new_name + suffix).exists():
+    if (len(new_name) > max_length) or (auto_rename and suggested_name.with_name(new_name + suffix).exists()):
         count = 0
         base_name = new_name
 
