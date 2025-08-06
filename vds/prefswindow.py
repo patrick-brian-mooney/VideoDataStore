@@ -217,7 +217,7 @@ class PrefsWindow(tk.Toplevel):
                             'range for most users is probably 18 to 28, where 18 is more or less visually '
                             'indistinguishable from the original source provided to FFmpeg.'
                  },
-                {'label': 'proc_file_ext', 'kind': str, 'display': 'File type after compression',
+                {'label': 'proc_file_ext', 'kind': str, 'display': 'File type after video processing',
                  'validator': gd.is_valid_extension,
                  'tooltip': 'The file extension for files that have been recompressed by VideoDatastore. ".mp4" '
                             '(without quotes) is a good choice. It is important that the extension you choose '
@@ -232,10 +232,14 @@ class PrefsWindow(tk.Toplevel):
                  },
                 {'label': 'default_audio_codec', 'kind': str, 'display': 'Default audio codec',
                  'validator': lambda value: gd.is_valid_encoding_codec(value, 'audio'),
-                 'tooltip': 'The audio encoding codec to use. Anything other than "aac" is still highly experimental.'
-                            ' For a list of valid codec choices for FFmpeg you have installed, see the "FFmpeg codec '
-                            'info" submenu in the Processing menu.'
+                 'tooltip': 'The audio encoding codec to use when processing videos. Anything other than "aac" is still'
+                            ' highly experimental. For a list of valid codec choices for FFmpeg you have installed, see'
+                            ' the "FFmpeg codec info" submenu in the Processing menu.'
                  },
+                {'label': 'proc_audio_file_ext', 'kind': str, 'display': 'File type for audio files',
+                 'validator': gd.is_valid_extension,
+                 'tooltip': 'The file type to use for files that only contain audio. ".mp3" (without quotes) is a good '
+                            'choice.'}
             ],
         'batch processing':
             [

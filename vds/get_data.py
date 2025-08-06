@@ -19,6 +19,7 @@ version. See the file LICENSE.md for details.
 
 
 import collections
+import inspect
 import json
 import os
 import random
@@ -593,7 +594,8 @@ class DataGetter(ttk.Frame, gu.AbstractUnifiedWidget):
             if ('initial' in constraints) and (constraints['initial'] is not None):
                 if isinstance(constraints['initial'], str):     # FIXME! Also handle at least bool!
                     if isinstance(constraints['kind'], type):
-                        if constraints['kind'] != str:
+                        if (constraints['kind'] != str) and not issubclass(constraints['kind'],
+                                                                           gu.ShellQuotedParametersPane):
                             try:
                                 _ = constraints['kind'](constraints['initial'])
                             except (ValueError,):
@@ -611,6 +613,9 @@ class DataGetter(ttk.Frame, gu.AbstractUnifiedWidget):
                     content_field._setval(bool(constraints['initial']))
                 elif constraints['kind'] == list:
                     content_field.current(0)
+                elif inspect.isclass(constraints['kind']) and issubclass(constraints['kind'],
+                                                                         gu.ShellQuotedParametersPane):
+                    content_field._set_params(constraints['initial'])
                 elif constraints['kind'] not in (gu.EditableListPane, 'text', DataGetter):
                     content_field.insert(0, str(constraints['initial']))
 
@@ -881,8 +886,8 @@ def get_data_from_user(data_needed: Dict[str, dict],
                                         # over the data-entry widget associated with the label. If not supplied, no
                                         # tooltip is created.
               'blank_ok': bool,     # if True, a blank field is considered acceptable input and will result in a return
-                                        # value of None, even though None is not of the correct data type. False by
-                                        # default; code that make it True needs to deal with None returns
+                                        # value of None, even when None is not of the correct data type. False by
+                                        # default; code that make it True needs to deal with None returns.
             },
           'another label':
             [another dictionary],
@@ -1387,6 +1392,8 @@ def get_loudness_normalization_params(files: List[Path],
                                       database: mh.MetadataStore) -> Union[dict, Literal[False]]:
     """Get the parameters for a loudness normalization operation on NUM_FILES files.
     """
+    # FIXME! We should just bail out on files that have no audio data, instead of trying to analyze them.
+
     assert database, "ERROR! no DATABASE specified to get_loudness_normalization_params!"
     assert files, "ERROR! Must specify at least one file to get_loudness_normalization_params!"
     assert isinstance(files, Iterable)
@@ -1458,7 +1465,7 @@ def get_loudness_normalization_params(files: List[Path],
                                                      'Measured range', 'Measured threshold')]):
             if not gu.confirm_prompt("Performing a deep analysis will determine new values for measured loudness,"
                                      "measured peak, measured range, and measured threshold, overwriting your "
-                                     "previous values. Are you sure you want to do this?", tile="Overwrite values?"):
+                                     "previous values. Are you sure you want to do this?", title="Overwrite values?"):
                 return
 
         dlog.status_bar.set_text(f"Analyzing ...", immediate=True)
@@ -1477,6 +1484,11 @@ def get_loudness_normalization_params(files: List[Path],
                                         "-f", "null", "-"]).stdout
 
             dlog.status_bar.set_text("Analysis complete!", immediate=True)
+            bracket_pos = output.rfind('{')
+            if (not bracket_pos) or (bracket_pos < 0):
+                gu.error_message_box("Sorry, ffmpeg was unable to analyze this file!")
+                return
+
             output_json = output[output.rfind('{'):]
             analytics = json.loads(output_json)
             dlog.getter._set_item_value('Measured loudness', analytics['input_i'])

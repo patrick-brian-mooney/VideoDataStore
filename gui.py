@@ -498,7 +498,7 @@ class MainTreeview(gu.FlexibleTreeview):
         volume_menu = tk.Menu(schedule_menu, tearoff=pref('allow-tearoffs'))
         schedule_menu.add_cascade(menu=volume_menu, label="Adjust volume")
         volume_menu.add_command(label="Adjust volume ...", command=self.do_adjust_volume)
-        volume_menu.add_command(label="Normalize volume", command=self.do_normalize_volume)
+        volume_menu.add_command(label="Normalize volume ...", command=self.do_normalize_volume)
 
 
         schedule_menu.add_separator()

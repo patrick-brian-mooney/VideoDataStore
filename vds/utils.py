@@ -64,7 +64,7 @@ defaults = {
                                         # should be, it's a "high bitrate" video.
 
 
-    # parameters used to control how the ffmpeg process spawned, and what it creates.
+    # parameters used to control how the ffmpeg process is spawned and what it creates.
     'num_ffmpeg_threads': 2,            # Number of threads ffmpeg is allowed to use.
     'ffmpeg_preset': "slow",
     'proc_file_ext': '.mp4',            # Extension to use on re-encoded videos. Anything but .mp4 is VERY experimental.
@@ -72,6 +72,7 @@ defaults = {
     'default_audio_codec': 'aac',       # codec name (as understood by ffmpeg) to use when re-encoding audio
     'nice_value': 15,                   # `nice` value to use when launching ffmpeg on systems with `nice` installed.
     'max-consecutive-batch-errors': 20, # If > 0, stop batch processing after many consecutive processing failures.
+    'proc_audio_file_ext': '.mp3',      # Extension for re-encoded audio. anything but '.mp3' is experimental!
 
     # general parameters that control what extensions are treated as different general kinds of files.
     'deprecated_audio_codecs': ['adpcm_', 'pcm_'],

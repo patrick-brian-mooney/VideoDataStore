@@ -1087,10 +1087,12 @@ class FileInfoWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
                 second_pass = self.which_database[self.which_file]['next_processing_params']['2nd_pass_params']
 
         data = gd.get_data_from_user(data_needed={
-            'first pass': {'kind': gu.ProcessingParameterPane, 'initial': first_pass,
+            'first pass': {'kind': gu.ProcessingParameterPane,
+                           'initial': shlex.quote(first_pass.strip()) if first_pass.strip() else '',
                            'tooltip': 'Parameters to be passed to ffmpeg only on the first processing pass during '
                                       'two-pass processing.'},
-            'second pass': {'kind': gu.ProcessingParameterPane, 'initial': second_pass,
+            'second pass': {'kind': gu.ProcessingParameterPane,
+                            'initial': shlex.quote(second_pass) if second_pass.strip() else '',
                             'tooltip': 'Parameters to be passed to ffmpeg only on the second processing pass during '
                                        'two-pass processing.'},
             '': {'kind': 'text', 'validator': None,
@@ -1283,7 +1285,7 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         volume_menu = tk.Menu(schedule_menu, tearoff=pref('allow-tearoffs'))
         schedule_menu.add_cascade(menu=volume_menu, label="Adjust volume")
         volume_menu.add_command(label="Adjust volume ...", command=self.do_adjust_volume)
-        volume_menu.add_command(label="Normalize volume", command=self.do_normalize_volume)
+        volume_menu.add_command(label="Normalize volume ...", command=self.do_normalize_volume)
 
         schedule_menu.add_separator()
         schedule_menu.add_command(label="Add raw FFmpeg parameters ...", command=self.schedule_raw_ffmpeg_params)
@@ -2139,6 +2141,8 @@ def do_volume_change(media_loc: Path,
                      parent: Optional[Union[Type[tk.Tk], Type[tk.Toplevel], Type[ttk.Frame]]] = None) -> None:
     """Allow the user to adjust the volume of the file specified by the MEDIA_FILE parameter. #FIXME: better docstring
     """
+    # FIXME! We should just bail out on files with no audio data, rather than trying to analyze them.
+
     assert isinstance(media_loc, Path)
     ret = None
 
