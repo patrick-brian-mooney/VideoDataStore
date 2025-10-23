@@ -900,11 +900,22 @@ def get_audio_codec_encoding_sample_rates(codec: str) -> Tuple[int]:
     """
     if codec not in {i[1] for i in get_codecs('audio', 'encode')}:
         raise RuntimeError(f"ERROR! {codec.strip().upper()} is not a codec that can be used for audio encoding!")
-    data = utils.run_process(['ffmpeg', '-h', f'encoder={codec}'], print_output=False).stdout.strip()
+    data = utils.run_process([pref('ffmpeg_loc'), '-h', f'encoder={codec}'],
+                             print_output=False).stdout.strip()
     output_lines = [line.strip().casefold() for line in data.split('\n') if line.strip()]
     relevant_line = [line for line in output_lines if line.startswith('supported sample rates:')][0]
     rates = [int(r) for r in relevant_line[len('supported sample rates:'):].strip().split(' ')]
     return tuple(sorted(rates))
+
+
+@functools.lru_cache
+def get_audio_encoding_sample_depths() -> Tuple[str]:
+    data = utils.run_process([pref('ffmpeg_loc'), '-sample_fmts'], print_output=False).stdout.strip()
+    output_lines = [line.strip().casefold() for line in data.split('\n') if line.strip()]
+    header_candidates = [i for i, line in enumerate(output_lines) if ('name' in line) and ('depth' in line)]
+    if not header_candidates:
+        raise RuntimeError("Cannot parse output of ffmpeg -sample_fmts!")
+    return [line[:line.find(' ')].strip() for line in output_lines[(1 + max(header_candidates)):]]
 
 
 if __name__ == "__main__":

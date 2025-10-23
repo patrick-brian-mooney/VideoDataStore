@@ -133,7 +133,7 @@ class MainTreeview(gu.FlexibleTreeview):
         data_requested = {
             'Playlist type': {'kind': list,
                               'validator': None,
-                              'initial': ['.m3u, relative', '.m3u, absolute', '.m3u8, relative', '.m3u8, absolute'],
+                              'options': ['.m3u, relative', '.m3u, absolute', '.m3u8, relative', '.m3u8, absolute'],
                               'tooltip':
                                   'Playlists in .m3u8 format are encoded using Unicode\'s UTF-8 encoding scheme; '
                                   'playlists in .m3u format are encoded in your operating system\'s native encoding'
@@ -155,7 +155,7 @@ class MainTreeview(gu.FlexibleTreeview):
                     'If checked, open the created playlist in the helper application selected below.',
             },
                 'Which helper application': {
-                    'kind': list, 'validator': None, 'initial': list(pref('helper-apps').keys()),
+                    'kind': list, 'validator': None, 'options': list(pref('helper-apps').keys()),
                     'tooltip':
                         'If "Open palylist in helper app" is checked above, this program will be used to open the '
                         'playlist after it is created.',
@@ -2078,12 +2078,12 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
                                       'initial': {'how many characters': {'kind': int,
                                                                           'validator': gd.positive_integer_validator_func},
                                                   'split on': {'kind': list,
-                                                               'initial': ['Character', 'Word']}}},
-            'All-caps names': {'kind': list, 'initial': ['Leave all caps', 'Make all lowercase', 'Make title case']},
+                                                               'options': ['Character', 'Word']}}},
+            'All-caps names': {'kind': list, 'options': ['Leave all caps', 'Make all lowercase', 'Make title case']},
             'No extra period before extension': {'kind': bool, 'initial': True},
             'Extension must be lowercase': {'kind': bool, 'initial': True},
             ' ': {'kind': gd.Separator},
-            'Handle filename conflicts by': {'kind': list, 'initial': ['Prompt', 'Make new unique name']}
+            'Handle filename conflicts by': {'kind': list, 'options': ['Prompt', 'Make new unique name']}
         }, window_title='Clean Filenames in Database')
 
         if not opts:
@@ -2330,7 +2330,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
                          'strip" or "Import phrases to strip" from the "Import from holding directory" submenu of the '
                          'File menu.'},
                 'Manually approve file names during move':
-                    {'kind': list, 'validator': None, 'initial': ['Conflicts only', 'All', 'None'],
+                    {'kind': list, 'validator': None, 'options': ['Conflicts only', 'All', 'None'],
                      'tooltip':
                          'If "All" is chosen, VideoDataStore will ask you to approve the name for each file before '
                          'moving it into the chosen directory and adding it to the database (after cleaning strip '
@@ -2373,7 +2373,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
                          'number of files': {'kind': int, 'validator': gd.positive_integer_validator_func,
                                              'initial': 20,
                                              'tooltip': 'Maximum number of files to import.'},
-                         'import order': {'kind': list, 'initial': list(sort_types.keys()),
+                         'import order': {'kind': list, 'options': list(sort_types.keys()),
                                           'tooltip': 'How to choose the files to be imported.',},
                          'reverse order': {'kind': bool, 'initial': False,
                                            'tooltip': 'If checked, import the files in reverse order.',}}
@@ -2502,6 +2502,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
 
     @gu.only_if_DB_loaded
     @gu.trap_and_report_errors
+    @gu.textbox_redirector()
     def do_merge_exported_JSON(self) -> None:
         """Merge an exported JSON file into the database.
         """
@@ -2520,7 +2521,19 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         """A frequently rewritten harness that just calls whatever code is needed to help
         debug whatever's currently being debugged.
         """
-        self.video_list.scroller.change_item_iid(self.video_list.scroller.the_list.selection()[0], 'HELLO')
+        sel = self.entire_current_selection()
+        if sel:
+            sel = random.choice(sel)
+        else:
+            sel = random.choice(list(self.displayed_database.keys()))
+        print(f"Using {sel} as sample file")
+
+        print(gd.get_data_from_user(data_needed={
+            'resample': {
+                'kind': gd.SoundResamplingPane,
+                'initial': gd.get_sound_resampling_params(self.displayed_database, sel)
+            },
+        }))
         # print('Here is a breakpoint, do with it as you will')
 
     def make_top_level_menu(self) -> None:
@@ -2684,9 +2697,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
                 utils.prefs.data), indent=2))
             debugging_menu.add_separator()
             debugging_menu.add_command(label="Current test harness",
-                                       command=lambda: print(gd.get_loudness_normalization_params(
-                                           [Path("""/home/patrick/Photos/2025-01-17/2024-12-27_01_29_50_1.mp4""")],
-                                           self.displayed_database)))
+                                       command=self.do_current_debugging_command)
             menubar.add_cascade(label="Debugging", menu=debugging_menu)
 
         help_menu = tk.Menu(menubar, tearoff=pref('allow-tearoffs'), name='help')

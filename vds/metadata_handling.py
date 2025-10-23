@@ -789,7 +789,7 @@ def move_files_from_holding_dir(files_to_move: Iterable[Path],
             new_file_path = renaming_proc(dir_to_move_files_to, current_file, strip_phrases, auto_rename, parent_window)
 
             if new_file_path.exists():
-                # we're replacing, so do necessary housekeeping .
+                # we're replacing, so do necessary housekeeping
                 which_database[new_file_path]['recompressed'] = False
                 which_database[new_file_path]['audio_recompressed'] = False
                 which_database[new_file_path]['process history'] = dict(collections.ChainMap(

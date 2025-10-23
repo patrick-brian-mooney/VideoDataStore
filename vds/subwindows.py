@@ -819,7 +819,7 @@ class ProcessingHistoryWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         buttons_pane = ttk.Frame(self)
         ttk.Button(buttons_pane, text="Done", command=self.destroy).pack(side=tk.RIGHT, expand=tk.NO)
         ttk.Button(buttons_pane, text="Refresh", command=self.rebuild_list).pack(side=tk.LEFT, expand=tk.NO)
-        buttons_pane.grid(row=1, column=0, sticky=(tk.W + tk.E + tk.S))
+        buttons_pane.grid(row=1, column=0, columnspan=2, sticky=(tk.W + tk.E + tk.S))       # check: is button pane full width?
 
         self.vscrollbar = ttk.Scrollbar(self)
         self.vscrollbar.grid(column=1, row=0, sticky=(tk.W + tk.S + tk.E + tk.N))

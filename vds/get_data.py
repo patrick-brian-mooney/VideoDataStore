@@ -35,6 +35,7 @@ import tkinter.simpledialog as simpledialog
 import tkinter.ttk as ttk
 
 from pathlib import Path
+from tkinter import ttk as ttk
 from typing import Any, Callable, Collection, Dict, Iterable, List, Literal, Optional, Type, Union
 
 import vds.gui_utils as gu
@@ -42,6 +43,7 @@ import vds.ffmpeg_utils as fu
 import vds.metadata_handling as mh
 
 import vds.utils as utils
+from vds.gui_utils import AbstractUnifiedWidget
 from vds.utils import pref
 
 
@@ -148,21 +150,38 @@ def window_geometry_validator(value: Any) -> bool:
 def acceptable_audio_bitrate_validator_func(value: Any) -> bool:
     """Determines whether VALUE can be legitimately passed to ffmpeg as a plausible
     audio bitrate for resampling.
-
-    Currently just uses a large list of acceptable values reported by the aac
-    encoder for one version of ffmpeg.
     """
     allowed_values = fu.get_audio_codec_encoding_sample_rates(pref('default_audio_codec'))
     try:
         val = int(value)
-        assert abs(val - float(value)) < 0.000001, "The audio bitrate must be an integer."
-    except (ValueError, AssertionError, TypeError):
+        if abs(val - float(value)) > 0.000001:
+            raise ValueError
+    except (ValueError, TypeError):
         gu.error_message_box(f"The audio bitrate must be an integer.", None)
         return False
     if val in allowed_values:
         return True
     else:
-        gu.error_message_box(f"The only legal values for audio bitrates are {allowed_values}.", None)
+        gu.error_message_box(f"The only legal audio bitrates are {allowed_values}.", None)
+        return False
+
+
+def acceptable_audio_depth_validator(value: Any) -> bool:
+    """Determines whether VALUE can be legitimately passed to ffmpeg as a plausible
+    audio bitrate for resampling.
+    """
+    allowed_values = fu.get_audio_encoding_sample_depths()
+    try:
+        val = int(value)
+        if abs(val-float(value)) > 0.000001:
+            raise ValueError
+    except (ValueError, TypeError):
+        gu.error_message_box('The audio bitrate must be an integer.', None)
+        return False
+    if val in allowed_values:
+        return True
+    else:
+        gu.error_message_box(f"The only legal bit depths for audio are {allowed_values}.", None)
         return False
 
 
@@ -474,7 +493,7 @@ class DataGetter(ttk.Frame, gu.AbstractUnifiedWidget):
         grid.pack(side=tk.LEFT, fill=tk.BOTH, expand=tk.YES)
         focus_given = False
         for row_num, (name, constraints) in enumerate(self.data_needed.items()):
-            constraints = dict(collections.ChainMap(constraints, DataGetter.defaults_template))
+            constraints = dict(collections.ChainMap(constraints, self.defaults_template))
             if constraints['tooltip']:
                 assert isinstance(constraints['tooltip'], str)
             if 'addfunc' in constraints:
@@ -486,6 +505,12 @@ class DataGetter(ttk.Frame, gu.AbstractUnifiedWidget):
 
             if constraints['blank_ok']:
                 assert constraints['kind'] in (str, float, int, Path, 'pathdir')
+
+            if 'options' in constraints:
+                assert constraints['kind'] == list, "ERROR! 'options' can only be specified for a drop-down menu!"
+                assert isinstance(constraints['options'], list), (f"ERROR! A *list* must be specified for options for a "
+                                                                  f"drop-down menu, not an item of type"
+                                                                  f"{constraints['options'].__class__.__name__} !")
 
             if constraints['kind'] not in (bool, DataGetter, Separator):    # these don't get a label
                 label_field = ttk.Label(grid, text=(name.strip() + ": " if name.strip() else name.strip()))
@@ -531,17 +556,21 @@ class DataGetter(ttk.Frame, gu.AbstractUnifiedWidget):
             elif constraints['kind'] == list:
                 assert constraints['validator'] is None, (f"Item {name} requested from DataGetter is a ListBox, but was"
                                                           f" passed a VALIDATOR function, which is not allowed!")
-                assert isinstance(constraints['initial'], Iterable), (f"Item {name} requested from DataGetter is "
+                if ('initial' in constraints) and constraints['initial']:
+                    assert constraints['initial'] in constraints['options']
+                assert isinstance(constraints['options'], Iterable), (f"Item {name} requested from DataGetter is "
                                                                       f"supposed to be a Combobox, but specified "
                                                                       f"Combobox options don't make sense")
-                assert len(constraints['initial']) >= 1, (f"Item {name} is supposed to be a ListBox, but fewer than "
-                                                          f"one option were provided to the constructor!")
+                assert len(constraints['options']) >= 1, (f"Item {name} is supposed to be a ListBox, but no options "
+                                                          f"were provided to the constructor!")
 
-                content_field = gu.WrappedCombobox(grid, height=min(5, len(constraints['initial'])),
+                content_field = gu.WrappedCombobox(grid, height=min(5, len(constraints['options'])),
                                                    exportselection=False)
-                content_field['values'] = constraints['initial']
+                content_field['values'] = constraints['options']
                 content_field.state(['readonly'])
                 content_field.bind('<<ComboboxSelected>>', lambda *args: content_field.selection_clear())
+                if ('initial' in constraints) and constraints['initial']:
+                    content_field.set(constraints['options'].index(constraints['initial']))
                 content_field.grid(column=2, row=row_num, sticky=(tk.W + tk.E), columnspan=2)
 
             elif constraints['kind'] == gu.ProcessingParameterPane:
@@ -582,6 +611,14 @@ class DataGetter(ttk.Frame, gu.AbstractUnifiedWidget):
                 content_field = Separator(grid, orient=tk.HORIZONTAL)
                 content_field.grid(column=1, row=row_num, stick=(tk.W + tk.E), columnspan=2)
 
+            elif constraints['kind'] == SoundResamplingPane:
+                assert 'initial' in constraints and isinstance(constraints['initial'], dict)
+                if 'validator' in constraints:
+                    assert constraints['validator'] is None, (f"ERROR! Cannot supply a validation function for the "
+                                                              f"SoundResamplingPane {name}!")
+                content_field = SoundResamplingPane(parent=grid, **constraints['initial'])
+                content_field.grid(column=1, row=row_num, sticky=(tk.W + tk.E), columnspan=3)
+
             else:
                 raise RuntimeError(f"DataGetter was requested to get data of type {constraints['kind']} for field "
                                    f"{name}; no idea how to comply!")
@@ -616,6 +653,8 @@ class DataGetter(ttk.Frame, gu.AbstractUnifiedWidget):
                 elif inspect.isclass(constraints['kind']) and issubclass(constraints['kind'],
                                                                          gu.ShellQuotedParametersPane):
                     content_field._set_params(constraints['initial'])
+                elif constraints['kind'] == SoundResamplingPane:
+                    pass        # FIXME! Is this already set up when the pane is initialized?
                 elif constraints['kind'] not in (gu.EditableListPane, 'text', DataGetter):
                     content_field.insert(0, str(constraints['initial']))
 
@@ -653,7 +692,7 @@ class DataGetter(ttk.Frame, gu.AbstractUnifiedWidget):
                         return False
                 elif constraints['kind'] in ('pathdir',):
                     _ = Path(constraints['widget']._getval())
-                elif constraints['kind'] == DataGetter:  # If the sub-pane doesn't validate, neither does its parent
+                elif constraints['kind'] in {DataGetter, SoundResamplingPane}:  # the sub-pane validates if its parent does
                     if not constraints['widget'].validate_data():
                         return False
                 elif constraints['kind'] not in (bool, list, 'text'):
@@ -670,13 +709,13 @@ class DataGetter(ttk.Frame, gu.AbstractUnifiedWidget):
         return True
 
     @staticmethod
-    def _extract_item(constraints):     # FIXME! Type annotations!
+    def _extract_item(constraints: Dict[str, Any]) -> Any:
         """Extract a single item from the data getter.
         """
-        if constraints['blank_ok'] and not constraints['widget']._getval().strip():
+        if constraints['blank_ok'] and not constraints['widget']._getval().strip(): # on break: provide type annotation
             data = None
-        elif constraints['kind'] in (list, 'text', gu.FileTaggerPane, gu.ProcessingParameterPane,
-                                   gu.EditableListPane, DataGetter):
+        elif constraints['kind'] in {list, 'text', gu.FileTaggerPane, gu.ProcessingParameterPane,
+                                   gu.EditableListPane, DataGetter, SoundResamplingPane}:
             data = constraints['widget']._getval()
         elif constraints['kind'] == 'pathdir':
             data = Path(constraints['widget']._getval())
@@ -763,7 +802,7 @@ class Separator(ttk.Separator, gu.AbstractUnifiedWidget):
         pass
 
     def deactivate(self) -> None:
-        """Intentionally do nothing
+        """Intentionally do nothing.
         """
         pass
 
@@ -791,14 +830,16 @@ class SwitchableDataGetter(ttk.Frame, gu.AbstractUnifiedWidget):
         ttk.Frame.__init__(self, master=parent, *pargs, **kwargs)
 
         self.checkbox = gu.WrappedCheckbutton(self, text=checkbox_name, command=self.toggle_activation)
-        self.checkbox._setval(enabled)
         self.checkbox.grid(row=0, column=0, sticky=tk.W, columnspan=2)
-
+        self.checkbox._setval(enabled)
         ttk.Label(self, text='     ').grid(column=0, row=1)      # blank label for spacing
         self.embedded_pane = DataGetter(parent=self, data_needed=data_needed)
         self.embedded_pane.grid(row=1, column=1, sticky=tk.W)
         self.columnconfigure(1, weight=1)
         self.rowconfigure(1, weight=1)
+
+        if not enabled:
+            self.deactivate()
 
     def toggle_activation(self) -> None:
         """Callback for the checkbox embedded in the widget: when the box is checked
@@ -840,6 +881,107 @@ class SwitchableDataGetter(ttk.Frame, gu.AbstractUnifiedWidget):
             return True
 
 
+def get_sound_resampling_params(db: mh.MetadataStore,
+                                f: Path) -> Dict[str, int]:
+    """Given DB, a MetadataStore holding information about media files, and F, a
+    path to a file tracked in that database, returns a dictionary of the form
+    {'curr_depth': [an int], 'curr_freq': [an int], 'curr_channels': [an int]},
+    describing the current audio sampling characteristics of F.
+
+    This is a helper function intended to make it easier to construct a
+    SoundResamplingPane, so that the dictionary returned can be **-expanded.
+    """
+    assert isinstance(db, mh.MetadataStore)
+    assert isinstance(f, Path)
+
+    metadata = db.get_movie_metadata(f)
+
+    return {
+        'curr_channels': metadata['audio channels'],
+        'curr_freq': metadata['audio sample rate']
+    }
+
+
+class SoundResamplingPane(ttk.Frame, gu.AbstractUnifiedWidget):
+    """A compound widget that can be added to a pane to add sound-resampling options to
+    another operation that pairs sensibly with resampling sound.
+
+    common sample rates include 8k, 11.025k, 16k, 22.050k, 44.1k, 48k, 88.2k, 96k,
+    176.4k, 192k, 352.8k, and 348k, but support varies by codec.
+
+    #FIXME! Not yet complete!
+    """
+    def __init__(self, *pargs,
+                 parent: Optional[Union[ttk.Frame, tk.Toplevel, tk.Tk]],
+                 curr_freq: int,
+                 curr_channels: int,
+                 curr_depth: str,
+                 max_freq: Optional[int] = None,
+                 max_channels: Optional[int] = None,
+                 **kwargs):
+        if max_freq is not None:
+            assert isinstance(max_freq, int)
+        if max_channels is not None:
+            assert isinstance(max_channels, int)
+
+        ttk.Frame.__init__(self, parent, *pargs, **kwargs)
+
+        self.curr_freq = curr_freq
+        self.max_freq = max_freq
+        self.curr_channels = curr_channels
+        self.max_channels = max_channels
+
+        data_needed = {
+            'sample rate': {'kind': int, 'validator': None, 'initial': curr_freq,
+                            'tooltip': 'The new sample rate for the audio.',},
+            'number of audio channels': {'kind': int, 'validator': None, 'initial': curr_channels,
+                                         'tooltip': 'The number of audio channels for the media.'},
+            # we do not currently attempt to handle sample depth because many common audio codecs do not support it!
+            # It is a meaningless concept for, e.g., AAC and MP3 audio.
+            # See, e.g., https://superuser.com/questions/553552/how-to-determine-aac-bit-depth
+        }
+
+        # FIXME: we need to also run these through acceptable_audio_bitrate_validator_func, etc.
+        if max_freq is not None:
+            data_needed['sample rate']['validator'] = bounded_integer_validator_factory(8000, max_freq)
+        if max_channels is not None:
+            data_needed['number of audio channels']['validator'] = bounded_integer_validator_factory(1, max_channels)
+        # FIXME! we also need to handle ffmpeg processing errors that result from bad values for these parameters
+
+        self.data = SwitchableDataGetter(parent=self, checkbox_name='resample audio', data_needed=data_needed)
+        self.data.pack(side=tk.BOTTOM, fill=tk.BOTH, expand=tk.YES)
+
+    def _getval(self) -> Union[List[str], Literal[False]]:
+        """Get the value of the widget. Annoyingly, Tkinter widgets don't all have a
+        unified name for the routine that gets the current value of the widget, and
+        though several use .get(), at least one control widget uses that name to mean
+        something else, and at least one doesn't have a .get() method at all.
+
+        This returns either False (if the embedded "resample audio" pane is turned off)
+        or else a list of parameters that need to be passed to ffmpeg to accomplish the
+        specified resampling. Note that that return value is NOT a dictionary showing
+        the new characteristics, but rather a LIST of parameters to be passed to
+        ffmpeg.
+        """
+        data = self.data._getval()
+        if not data:
+            return False
+
+        ret = list()
+        if data['sample rate'] != self.curr_freq:
+            ret.extend(['-ar', str(data['sample rate'])])
+        if data['number of audio channels'] != self.curr_channels:
+            ret.extend(['-ac', str(data['number of audio channels'])])
+
+        return ret
+
+    def _setval(self, value) -> None:
+        raise RuntimeError(f"Cannot use _setval() to set the value of a {self.__class__.__name__}!")
+
+    def validate_data(self) -> bool:
+        return self.data.validate_data()
+
+
 def get_data_from_user(data_needed: Dict[str, dict],
                        window_title: Optional[str] = "Parameters",
                        supers: Optional[Iterable[Type[type]]] = (),
@@ -855,7 +997,7 @@ def get_data_from_user(data_needed: Dict[str, dict],
     data-requesting dialog. This allows the window to be customized by making it
     possible for, say, BasicWindowMessagingMixIn to intervene in the window's
     behavior. However, the current underlying structure of the window is not
-    particularly amenable to being mucked about with by mix-in classes. (# FIXME)
+    particularly amenable to being mucked about with by mix-in classes. (FIXME)
 
     In any case, to add additional superclasses to the dialog window, simply specify
     them as, say, supers=(BWMImplementationMixIn, AnotherMixIn). In that case,
@@ -869,25 +1011,28 @@ def get_data_from_user(data_needed: Dict[str, dict],
     The data_needed dictionary:
         { 'label':
             { 'kind': type,         # currently allowed: float, int, str, bool, list, Path, Separator, FileTaggerPane,
-                                        # ProcessingParameterPane, EditableListPane, DataGetter, and the strings
-                                        # "text" and "pathdir,"
+                                        # ProcessingParameterPane, EditableListPane, DataGetter, SoundResamplingPane,
+                                        # and the strings "text" and "pathdir,"
               'validator': func,    # function to validate input , as described below; None is also a valid option.
-              'initial': value,     # initial value for this label. Need not be specified.
+              'initial': value,     # initial value for this label. Need not be specified (for most kinds).
               'masseuse': func,     # a function that, if present, is called to "massage" the entered data as the last
                                         # step in data extraction; useful to override automatic type coercion that the
                                         # DataGetter pane normally already does. (This will still happen; but the
                                         # 'masseuse' function will have the final say in what the data looks like.)
                                         # Not called during validation; only called when extracting values from the
                                         # pane, when validation has already succeeded. Need not be present.
-              'addfunc': func,      # only for EditableListPane: a function that returns a new value to add to the
-                                        # list after the currently selected item. Specifying None is equivalent
-                                        # to not supplying the parameter at all.
               'tooltip': str,       # a string that will be displayed in a pop-up window if the user hovers the mouse
                                         # over the data-entry widget associated with the label. If not supplied, no
                                         # tooltip is created.
-              'blank_ok': bool,     # if True, a blank field is considered acceptable input and will result in a return
+              'blank_ok': bool,     # if True, a blank entry is considered acceptable input and will result in a return
                                         # value of None, even when None is not of the correct data type. False by
-                                        # default; code that make it True needs to deal with None returns.
+                                        # default; code that make it True needs to deal with None returns as the value
+                                        # of the option requested.
+              'addfunc': func,      # only for EditableListPane: a function that returns a new value to add to the
+                                        # list after the currently selected item. Specifying None is equivalent
+                                        # to not supplying the parameter at all.
+              'options': list[str]  # only for list: a list of strings that are the optons to display in the drop-down
+                                        # menu. Mandatory when 'kind' is the list type
             },
           'another label':
             [another dictionary],
@@ -898,11 +1043,14 @@ def get_data_from_user(data_needed: Dict[str, dict],
     the requested type, or can be coerced to the specified type, before returning it
     (after type coercion, if necessary).
 
-    If 'kind' is the list type, then the 'initial' key *must* be specified, and must
+    If 'kind' is the list type, then the 'options' key *must* be specified, and must
     be a list. A combobox showing stringified versions of the elements of that list
     will be presented to the user, who will be made to choose exactly one item. The
     returned value will be a string regardless of the types of the items originally
-    in the list. Validator functions (see below) are not allowed for list items.
+    in the list. Validator functions (see below) are not allowed for list items. If
+    the 'initial' option is specified, it *must* be a string that appears *exactly*
+    in the 'options' list; that option will be the selected option when the control
+    initially displays.
 
     If 'kind' is the Path type, an interface for selecting a file will be presented,
     giving both a "choose file ..." selection button on an entry widget allowing the
@@ -948,6 +1096,18 @@ def get_data_from_user(data_needed: Dict[str, dict],
     If 'kind' is Separator, a ttk.Separator will be generated at that point in the
     dialog. It does not display its label, so its label is irrelevant; and it
     returns the value None when the dialog box is dismissed with the OK button.
+
+    If 'kind' is SoundResamplingPane, a pane offering the ability to resample sound
+    for a media file. In this case, VALIDATOR must be None, and the return value
+    will be a dictionary specifying the desired post- resampling characteristics,
+    of the form
+        {'rate': 44100, 'channels': 2, 'depth': 32}.
+    In this case, the "initial" parameter must be supplied for the item, and it must
+    be a dictionary giving parameters that can legally be used to initialize a
+    SoundResamplingPane (at a bare minimum, 'curr_freq', 'curr_channels', and
+    'curr_depth' must be specified); a dict describing the current state of a
+    particular file can be obtained by passing that file to
+    get_sound_resampling_params().
 
     If the VALIDATOR key is specified, that function will be called to validate the
     user's selection when the user presses OK and passed the value entered by the
@@ -1103,7 +1263,7 @@ def schedule_aspect_ratio_change(database: mh.MetadataStore,
                 'current aspect ratio': {'kind': 'text', 'validator': None, 'initial': f"{current_aspect_ratio:.4f}"},
                 'new aspect ratio': {'kind': list,
                                      'validator': None,
-                                     'initial': ['16:9', '4:3', '1:1', '16:10', '2.21:1', '2.35:1', '2.39:1', '5:4',
+                                     'options': ['16:9', '4:3', '1:1', '16:10', '2.21:1', '2.35:1', '2.39:1', '5:4',
                                                  '9:16', '3:4', '10:16', '1:2.21', '1:2.35', '1:2.39', '4:5'],
                                      'tooltip':
                                          'The new (width-to-height) aspect ratio for the video, after it '
@@ -1371,7 +1531,7 @@ def get_incremental_tag_mode(which_store: mh.MetadataStore) -> Iterable[Union[st
         'Video order': {
             'kind': list,
             'validator': None,
-            'initial': list(sort_types.keys()),
+            'options': list(sort_types.keys()),
             'tooltip': 'How to sort the files that need to be tagged during this incremental tagging session.',
         },
         'Reverse order': {
@@ -1463,9 +1623,10 @@ def get_loudness_normalization_params(files: List[Path],
     def handle_analyze() -> None:
         if any([dlog.getter.get_by_name(n) for n in ('Measured loudness', 'Measured peak',
                                                      'Measured range', 'Measured threshold')]):
-            if not gu.confirm_prompt("Performing a deep analysis will determine new values for measured loudness,"
-                                     "measured peak, measured range, and measured threshold, overwriting your "
-                                     "previous values. Are you sure you want to do this?", title="Overwrite values?"):
+            if not gu.confirm_prompt("Performing a deep analysis will determine new values for measured "
+                                     "loudness, measured peak, measured range, and measured threshold, overwriting "
+                                     "your previous values. Are you sure you want to do this?",
+                                     title="Overwrite values?"):
                 return
 
         dlog.status_bar.set_text(f"Analyzing ...", immediate=True)

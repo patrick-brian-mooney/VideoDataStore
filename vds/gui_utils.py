@@ -119,7 +119,8 @@ def status_bar_announce_bracket(message: str) -> Callable:
 
 
 # small and medium utility functions next: first, dialog boxes
-def error_message_box(explanatory_text: str, system_error: Optional[Union[Type[BaseException], str]] = None) -> None:
+def error_message_box(explanatory_text: str,
+                      system_error: Optional[Union[Type[BaseException], str]] = None) -> None:
     """Show an error message box, reporting the system error as well.
     #FIXME: ugly dialog box.
     """
@@ -823,7 +824,7 @@ class EditableListPane(ttk.Frame, AbstractUnifiedWidget):
         5               add                 blank
         6               blank
         """
-        assert items is not None, "ERROR! No items specified when trying to create an EditableListPane!"
+        assert items, "ERROR! No items specified when trying to create an EditableListPane!"
         assert isinstance(items, Iterable), (f"ERROR! values supplied as ITEMS for an EditableListPane must be "
                                              f"supplied as an iterable of strings, but instead {items} "
                                              f"(type {type(items)}) was specified!!")
