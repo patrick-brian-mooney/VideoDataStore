@@ -113,7 +113,7 @@ def is_valid_encoding_codec(value: Any, kind: Literal['audio', 'video', 'subtitl
 
 
 def window_geometry_validator(value: Any) -> bool:
-    """A valid Tkinter window geometry string has the format "wxh±x±y".
+    """A valid Tkinter window geometry string has the format "WIDTHxHEIGHT±X±Y".
     """
     try:
         assert isinstance(value, str), f"The value {value} is of type {value.__class__.__name__}, not a string!"
@@ -939,6 +939,8 @@ class SoundResamplingPane(ttk.Frame, gu.AbstractUnifiedWidget):
             # we do not currently attempt to handle sample depth because many common audio codecs do not support it!
             # It is a meaningless concept for, e.g., AAC and MP3 audio.
             # See, e.g., https://superuser.com/questions/553552/how-to-determine-aac-bit-depth
+            # FIXME! But perhaps we should if we anticipate encoding as, say, PCM?
+            # -- perhaps not, this will rarely be the case: default audio codec is AAC, where bit depth is meaningless
         }
 
         # FIXME: we need to also run these through acceptable_audio_bitrate_validator_func, etc.
