@@ -2374,6 +2374,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
                                              'initial': 20,
                                              'tooltip': 'Maximum number of files to import.'},
                          'import order': {'kind': list, 'options': list(sort_types.keys()),
+                                          'initial': list(sort_types.keys())[0],
                                           'tooltip': 'How to choose the files to be imported.',},
                          'reverse order': {'kind': bool, 'initial': False,
                                            'tooltip': 'If checked, import the files in reverse order.',}}
@@ -2459,6 +2460,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
                                                                                    parent_window=self)
         self.rebuild_list()     # FIXME: would be better to add files to list as they are added to the DB.
 
+    @gu.trap_and_report_errors
     def do_prefs(self) -> None:
         """Create and display a Preferences dialog box. If there already is a Preferences
         dialog box, raise it to the top of the window stack instead of creating a new

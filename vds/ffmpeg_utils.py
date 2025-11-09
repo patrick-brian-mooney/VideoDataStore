@@ -19,11 +19,20 @@ import vds.utils as utils
 from vds.utils import pref
 
 
+@functools.lru_cache(256)
 def default_processing_goals(**kwargs) -> Dict[str, Union[bool]]:
     """Get a default "processing goals" dictionary. Fill in the dictionary based on
     keyword arguments that are passed in.
     """
-    return dict(collections.ChainMap(kwargs, {'allow_size_increase': False}))
+    return dict(collections.ChainMap(kwargs, {
+        'allow_size_increase': False,       # bool: OK for file size to increase after processing?
+        'force_video_output': False,        # bool: force output to be video file?
+        'force_audio_output': False,        # bool: force output to be audio file?
+
+        # Also used, but do not appear by default, and adding them would impact performance:
+        # '1st_pass_params': # List[str]: parameters added to the ffmpeg command line only on the 1st pass
+        # '2nd_pass_params': # List[str]: parameters added to the ffmpeg command line only on the 2nd pass
+    }))
 
 
 def get_ffmpeg_version() -> str:
@@ -52,7 +61,7 @@ def get_ffmpeg_version() -> str:
         return ret[version_end:].strip()
 
     except (Exception,) as errrr:
-        raise errrr
+        raise errrr                     # Just a place to put a debugger breakpoint
 
 
 def get_argument_parameter(arguments: List[str],

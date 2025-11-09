@@ -246,15 +246,19 @@ def _simple_video_process(which_db: 'MetadataStore',
     metadata_location = which_db.file_location.parent if which_db.file_location else Path.cwd()
     arguments, successful = initial_arguments[:], False
 
-    if not fu.is_only_copying_video(arguments):
-        arguments = fu.set_argument_parameter(arguments, '-crf', str(pref('single_CRF_value')))
-        print(f"\nPROCESSING: re-encoding {which_file.absolute().relative_to(metadata_location)} at constant rate"
-              f" factor {pref('single_CRF_value')}")
+    if which_db[which_file]['movie_metadata']['video_streams']:
+        if not fu.is_only_copying_video(arguments):
+            arguments = fu.set_argument_parameter(arguments, '-crf', str(pref('single_CRF_value')))
+            print(f"\nPROCESSING: re-encoding {which_file.absolute().relative_to(metadata_location)} at constant rate"
+                  f" factor {pref('single_CRF_value')}")
+        else:
+            print(f"\nPROCESSING: copying video data from {which_file.absolute().relative_to(metadata_location)} to "
+                  f"new container")
     else:
-        print(f"\nPROCESSING: copying video data from {which_file.absolute().relative_to(metadata_location)} to "
-              f"new container")
-    arguments.append(str(outfile))
+        print(f"\nNo video data to handle in the file {which_file.absolute().relative_to(metadata_location)}; "
+              f"processing audio only")
 
+    arguments.append(str(outfile))
     completed_process = utils.run_process(arguments)
     if completed_process.returncode:
         _report_ffmpeg_error(which_db, ffmpeg_output=completed_process.stdout,
@@ -268,24 +272,29 @@ def _simple_video_process(which_db: 'MetadataStore',
     # Check for, and handle, success
     ignore = which_db[which_file]['next_processing_params']['allow_size_increase']
     if _size_is_acceptable(outfile.stat().st_size, which_db[which_file]['file_metadata']['st_size'],
-                           allow_size_increase=False,
+                           allow_size_increase=ignore,
                            ignore_size_of_decrease=ignore):
         which_db[which_file]['next_processing'] = [][:]
         del which_db[which_file]['next_processing_params']
         successful = True
-        if not fu.is_only_copying_video(arguments):
-            which_db[which_file]['recompressed'] = True
-        if not fu.is_only_copying_audio(arguments):
-            which_db[which_file]['audio_recompressed'] = True
-    if successful:
+
         try:
             st_data = which_file.stat()
             outfile.replace(which_file)
             os.utime(which_file, (st_data.st_atime, which_db[which_file]['original_mdate']))
             _ = which_db.get_filesystem_metadata(which_file, suppress_write=True)       # Force metadata update.
-            _ = which_db.get_movie_metadata(which_file, suppress_write=True)            # Ditto.
+            md = which_db.get_movie_metadata(which_file, suppress_write=True)            # Ditto.
+
+            if md['video_streams'] and not fu.is_only_copying_video(arguments):
+                which_db[which_file]['recompressed'] = True
+            if md['audio_streams'] and not fu.is_only_copying_audio(arguments):
+                which_db[which_file]['audio_recompressed'] = True
+
         except (OSError,):
             pass
+
+    if successful:      # fixme! Just use the negative formulation, jeez!
+        pass
     else:
         if (outfile.exists()) and (outfile.is_file()):
             outfile.unlink()
@@ -343,17 +352,6 @@ def _two_pass_video_process(which_db: 'MetadataStore',
                 outfile.unlink()
             return False
 
-        # If we get this far, we've been successful at re-encoding the video, even if we don't keep the new version.
-        which_db[which_file]['next_processing'] = [][:]
-        try:
-            # Even if the video is larger, treat it as if it had been recompressed to prevent future attempts.
-            if not fu.is_only_copying_video(initial_arguments):
-                which_db[which_file]['recompressed'] = True
-            if not fu.is_only_copying_audio(initial_arguments):
-                which_db[which_file]['audio_recompressed'] = True
-        except (ValueError, IndexError, KeyError):
-            pass
-
         allow = which_db[which_file]['next_processing_params']['allow_size_increase']
         if _size_is_acceptable(new_size=outfile.stat().st_size,
                                old_size=which_db[which_file]['file_metadata']['st_size'],
@@ -364,7 +362,19 @@ def _two_pass_video_process(which_db: 'MetadataStore',
                 outfile.replace(which_file)
                 os.utime(which_file, (st_data.st_atime, which_db[which_file]['original_mdate']))
                 _ = which_db.get_filesystem_metadata(which_file, suppress_write=True)   # Force metadata update.
-                _ = which_db.get_movie_metadata(which_file, suppress_write=True)        # Ditto.
+                md = which_db.get_movie_metadata(which_file, suppress_write=True)        # Ditto.
+
+                which_db[which_file]['next_processing'] = [][:]
+                del which_db[which_file]['next_processing_params']
+
+                try:
+                    # Even if the video is larger, treat it as if it had been recompressed to prevent future attempts.
+                    if md['video_streams'] and not fu.is_only_copying_video(initial_arguments):
+                        which_db[which_file]['recompressed'] = True
+                    if md['audio_streams'] and not fu.is_only_copying_audio(initial_arguments):
+                        which_db[which_file]['audio_recompressed'] = True
+                except (ValueError, IndexError, KeyError):
+                    pass
 
                 # OK, clean up the two-pass logfiles
                 for f in utils.flatten_list([list(Path(os.getcwd()).rglob('ffmpeg2pass*.log')),
@@ -394,6 +404,37 @@ def _two_pass_video_process(which_db: 'MetadataStore',
         return False
 
 
+def get_proc_file_suffix(which_file: Path,
+                         f_mdata: Dict) -> str:
+    """Given WHICH_FILE, a Path to an existing media file tracked in the database; and
+    STREAMS, a list of streams in the file; and PROC_PARAMS, a list of string
+    arguments that will be passed as parameters to ffmpeg during processing, returns
+    a string indicating what the new file extension should be when WHICH_FILE is
+    reprocessed.
+
+    # FIXME: We don't deal here with the problem of an audio file getting a video
+    stream added, requiring that we use a video container; in part this is because
+    nothing in VideoDataStore currently produces this situation. But we can catch
+    this problem later in error processing and force video output.
+
+    # FIXME: catch the above-mentioned problem in error processing and foce video
+    output on the next run.
+
+    # FIXME: we need to document that force_audio_output and force_video_output are
+    possible next processing constraints, and treat them as such when we supply
+    missing defaults!   #FIXME! Done, remove this paragraph!
+    """
+    f_mdata['next_processing_params'] = fu.default_processing_goals(**f_mdata['next_processing_params'])
+    if f_mdata['next_processing_params']['force_audio_output']: # Forcing audio output? Return our pref audio extension
+        return pref('proc_audio_file_ext')
+    if f_mdata['next_processing_params']['force_video_output']: # Ditto for video
+        return pref('proc_file_ext')
+    if which_file.suffix in pref('known_audio_types'):  # If we're processing a file that is of a known audio type,
+        return pref('proc_audio_file_ext')              # assume the output file will also be a known audio type.
+
+    return pref('proc_file_ext')        # If all else fails, assume we're creating a video file
+
+
 def process_video(which_db: 'MetadataStore',
                   which_file: Path,
                   suppress_write: bool = False) -> bool:
@@ -415,18 +456,19 @@ def process_video(which_db: 'MetadataStore',
         print(f"ERROR: no processing scheduled for {shlex.quote(str(which_file))}!")
         return False
     if not (which_file.exists() and which_file.is_file()):
-        print(f"ERROR: {which_file} has disappeared from disk!")
+        print(f"ERROR: {which_file} has disappeared from disk; or it is not a regular file or something equivalent!")
         del which_db[which_file]
         return False
 
     old_size = os.path.getsize(which_file)
     start_time = time.monotonic()
     success = False
+    new_suffix = get_proc_file_suffix(which_file, which_db[which_file])
     try:
         outfile = utils.clean_name(which_file.parent / (which_file.stem + '-processed' + which_file.suffix),
-                                   new_suffix=pref('proc_file_ext'))
-        if default_cmp_func(outfile.suffix) != pref('proc_file_ext'):
-            outfile = outfile.with_suffix(pref('proc_file_ext'))
+                                   new_suffix=new_suffix)
+        if default_cmp_func(outfile.suffix) != new_suffix:
+            outfile = outfile.with_suffix(new_suffix)
         if pref('nice_loc') and pref('nice_value'):
             initial_arg = [pref('nice_loc'), '-n', str(pref('nice_value'))]
         else:
@@ -437,20 +479,26 @@ def process_video(which_db: 'MetadataStore',
         # Code that's about to be called makes a lot of assumptions that -acodec and -vcodec are only specified
         # once. First, check to make sure that's true, then check to make sure they're specified at all.
         initial_arg = fu.validate_codec_specs(initial_arg)
-        if not fu.get_argument_parameter(initial_arg, '-vcodec'):
+        if ((which_db[which_file]['movie_metadata']['video_streams']) and
+                not fu.get_argument_parameter(initial_arg, '-vcodec')):
             if fu.get_argument_parameter(initial_arg, '-vf'):
                 initial_arg = fu.set_argument_parameter(initial_arg, '-vcodec', pref('default_video_codec'))
             else:
                 initial_arg = fu.set_argument_parameter(initial_arg, '-vcodec', 'copy')
+            if not fu.is_only_copying_video(initial_arg):
+                if '-preset' not in initial_arg:
+                    initial_arg = fu.set_argument_parameter(initial_arg, "-preset", pref('ffmpeg_preset'))
 
-        if not fu.get_argument_parameter(initial_arg, '-acodec'):
-            if fu.get_argument_parameter(initial_arg, '-ab') or fu.get_argument_parameter(initial_arg, '-af'):
-                initial_arg = fu.set_argument_parameter(initial_arg, '-acodec', pref('default_audio_codec'))
+        if ((which_db[which_file]['movie_metadata']['audio_streams']) and
+                not fu.get_argument_parameter(initial_arg, '-acodec')):
+            if (fu.get_argument_parameter(initial_arg, '-ab') or fu.get_argument_parameter(initial_arg, '-af') or
+                    not default_cmp_func(new_suffix) == default_cmp_func(which_file.suffix)):
+                if which_db[which_file]['movie_metadata']['video_streams']:
+                    initial_arg = fu.set_argument_parameter(initial_arg, '-acodec', pref('default_audio_codec'))
+                else:   # By default, we use AAC when embedding in video .mp4, libmp3lame in audio .mp3
+                    initial_arg = fu.set_argument_parameter(initial_arg, '-acodec', pref('audio_only_audio_codec'))
             else:
                 initial_arg = fu.set_argument_parameter(initial_arg, '-acodec', 'copy')
-        if not fu.is_only_copying_video(initial_arg):
-            if '-preset' not in initial_arg:
-                initial_arg = fu.set_argument_parameter(initial_arg, "-preset", pref('ffmpeg_preset'))
 
         print("Initial arguments to ffmpeg: " + shlex.join(initial_arg))
 
@@ -995,7 +1043,10 @@ def _read_movie_metadata_from_file(which_file: Path) -> dict:
         data = data[data.find("Input #"):]  # Chop off the program info data at the beginning
         data = [line.strip() for line in data.split('\n')[1:]]    # omit header row, strip whitespace
         duration_line = [line for line in data if line.casefold().startswith('duration:')][0]
-        d, _, br = [i.strip() for i in duration_line.split(',')]
+        try:
+            d, s_time, br = [i.strip() for i in duration_line.split(',')]
+        except (ValueError,):        # Only two comma-sep items in list?
+            d, br = [i.strip() for i in duration_line.split(',')]
 
         # FIXME! .lstrip() doesn't strip the specified string, but all the characters in it! Works for now, tho.
         ret['length'] = d[len("duration:"):].casefold().strip()

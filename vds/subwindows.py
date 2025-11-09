@@ -988,6 +988,9 @@ class FileInfoWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         content.grid(row=0, column=0, sticky=(tk.W + tk.N + tk.E + tk.S))
         self.columnconfigure(1, weight=1)
 
+        self.bind("<Return>", self.handle_ok)
+        self.bind('<Escape>', self.handle_cancel)
+
         self.update_displayed_info()
 
     def update_displayed_info(self) -> None:
@@ -1032,8 +1035,11 @@ class FileInfoWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         self.destroy()
 
     @gu.trap_and_report_errors
-    def handle_ok(self) -> None:
+    def handle_ok(self, event: Optional = None) -> None:
         """Handle the OK button in the dialog box.
+
+        EVENT is ignored if passed; it just makes this easier to use as a Tkinter
+        callback.
         """
         # make sure both are extractable before assigning the value of either to the relevant database entry.
         tags = self.tags_pane.extract_tags()
@@ -1061,8 +1067,11 @@ class FileInfoWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
             return True
         return False
 
-    def handle_cancel(self) -> None:
+    def handle_cancel(self, event: Optional = None) -> None:
         """Handle the cancel button in the dialog box (or the close-window event).
+
+        EVENT is ignored if passed; it just makes it easier to use this as a Tkinter
+        callback function.
         """
         if self._needs_confirm_to_close():
             if not not gu.confirm_prompt("Discard changes to file data?", "Discard changes?", self):

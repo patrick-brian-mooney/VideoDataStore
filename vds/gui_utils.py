@@ -963,7 +963,7 @@ class EditableListPane(ttk.Frame, AbstractUnifiedWidget):
 class FlexibleTreeview(ttk.Treeview):
     """A Treeview with a set of methods to help implement flexible column behavior.
     """
-    def __init__(self, master: Union[Type[tk.BaseWidget], Type[tk.Tk]] = None,
+    def __init__(self, master: Optional[Union[Type[tk.BaseWidget], Type[tk.Tk]]] = None,
                  *pargs, **kwargs):
         ttk.Treeview.__init__(self, master=master, selectmode='extended', *pargs, **kwargs)
         self.default_sort = None
@@ -1078,7 +1078,8 @@ class FlexibleTreeview(ttk.Treeview):
                 new_sort = self['columns'][0]
             self.sort_by_column(col=new_sort, reverse=False)
 
-    def sort_by_column(self, col: str, reverse: bool = False) -> None:
+    def sort_by_column(self, col: str,
+                       reverse: bool = False) -> None:
         """Sort the Treeview in COL order. If REVERSE is True, sort it in reversed COL
         order. Based partly on https://stackoverflow.com/a/1967793/5562328.
         """

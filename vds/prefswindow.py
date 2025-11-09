@@ -215,7 +215,7 @@ class PrefsWindow(tk.Toplevel):
                             'with a single pass. For x264 encoding (VideoDataStore\'s default codec), the valid range '
                             'is 0 to 51, where a LOWER number means BETTER quality (but larger file size). A sane '
                             'range for most users is probably 18 to 28, where 18 is more or less visually '
-                            'indistinguishable from the original source provided to FFmpeg.'
+                            'indistinguishable from the original source provided to ffmpeg.'
                  },
                 {'label': 'proc_file_ext', 'kind': str, 'display': 'File type after video processing',
                  'validator': gd.is_valid_extension,
@@ -239,7 +239,14 @@ class PrefsWindow(tk.Toplevel):
                 {'label': 'proc_audio_file_ext', 'kind': str, 'display': 'File type for audio files',
                  'validator': gd.is_valid_extension,
                  'tooltip': 'The file type to use for files that only contain audio. ".mp3" (without quotes) is a good '
-                            'choice.'}
+                            'choice. Any other choice is highly experimental at this point.'},
+                {'label': 'audio_only_audio_codec', 'kind': str, 'display': 'Audio codec for audio-only files',
+                 'validator': lambda value: gd.is_valid_encoding_codec(value, 'audio'),
+                 'tooltip': 'The audio encoding codic to use when processing media files that can only store audio (and'
+                            ' not video) data, such as .mp3 files. It must be a codec that is compatible with the file '
+                            'format specified for audio-only files above. Any codec other than "libmp3lame" in an .mp3 '
+                            'file is highly experimental.'
+                 },
             ],
         'batch processing':
             [

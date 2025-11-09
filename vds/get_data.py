@@ -570,7 +570,9 @@ class DataGetter(ttk.Frame, gu.AbstractUnifiedWidget):
                 content_field.state(['readonly'])
                 content_field.bind('<<ComboboxSelected>>', lambda *args: content_field.selection_clear())
                 if ('initial' in constraints) and constraints['initial']:
-                    content_field.set(constraints['options'].index(constraints['initial']))
+                    content_field.set(constraints['options'].index(constraints['initial'])) #FIXME! two lines down, what should the format be for first item in list?
+                else:
+                    content_field.set(0)
                 content_field.grid(column=2, row=row_num, sticky=(tk.W + tk.E), columnspan=2)
 
             elif constraints['kind'] == gu.ProcessingParameterPane:
@@ -1034,7 +1036,7 @@ def get_data_from_user(data_needed: Dict[str, dict],
                                         # list after the currently selected item. Specifying None is equivalent
                                         # to not supplying the parameter at all.
               'options': list[str]  # only for list: a list of strings that are the optons to display in the drop-down
-                                        # menu. Mandatory when 'kind' is the list type
+                                        # menu. Mandatory when 'kind' is the list type; otherwise, forbidden.
             },
           'another label':
             [another dictionary],
@@ -1292,8 +1294,8 @@ def schedule_aspect_ratio_change(database: mh.MetadataStore,
 
 def _schedule_cut(database: mh.MetadataStore,
                   which_files: Iterable[Union[str, Path]],
-                  beginning_or_end: str,
-                  command_line_switch: str,
+                  from_end: bool = False,
+                  position_calc_func: Optional[Callable] = lambda s: s,
                   suppress_write: bool = False,) -> None:
     """Schedule the elimination of frames from the beginning or end of a video to occur
     on the next processing run. Prompts the user for necessary info for each file,
@@ -1302,12 +1304,19 @@ def _schedule_cut(database: mh.MetadataStore,
     DATABASE is the MetadataStore containing the file(s) to be trimmed. WHICH_FILES
     is a list (or other iterable) of the files to be trimmed. BEGINNING_OR_END is
     either the string "beginning" or "end". COMMAND_LINE_SWITCH is the switch to be
-    used as a processing parameter.
+    used as a processing parameter. POSITION_CALC_FUNC is a position that returns a
+    stringified number of seconds to be passed as the argument to
+    COMMAND_LINE_SWITCH -- lambda s: s, the default, simply returns what the user
+    entered, which is appropriate if cutting from the beginning of the file; for
+    cutting from the end, a little more arithmetic is needed.
 
-    Writes the database every ten files, and when done processing, unless
+    Writes the database out after every ten files, and when done processing, unless
     SUPPRESS_WRITE is True.
     """
+    beginning_or_end = 'end' if from_end else 'beginning'
+    command_line_switch = '-to' if from_end else '-ss'
     just_saved = True           # If we process no files, spare ourselves a pointless dB write on the way out.
+
     for i, f in enumerate(which_files):
         just_saved = False
         database.ensure_next_processing(f)
@@ -1342,7 +1351,14 @@ def _schedule_cut(database: mh.MetadataStore,
             else:
                 new_params = fu.set_argument_parameter(new_params, '-vcodec', 'copy')
 
-        new_params = fu.set_argument_parameter(new_params, command_line_switch, data['seconds to trim'])
+        if from_end:
+            md = database.get_movie_metadata(f, suppress_write=suppress_write)
+            h, m, s = [float(val) for val in md['length'].split(':')]
+            delta = datetime.timedelta(hours=h, minutes=m, seconds=s)
+            secs = str((delta.seconds + (delta.microseconds/1e6)) - float(data['seconds to trim']))
+        else:
+            secs = data['seconds to trim']
+        new_params = fu.set_argument_parameter(new_params, command_line_switch, secs)
         database[f]['next_processing'] = new_params
         if ((i + 1) % 10) == 0:
             if not suppress_write:
@@ -1360,7 +1376,7 @@ def schedule_beginning_cut(database: mh.MetadataStore,
     """Schedule the elimination of frames from the beginning of a video to occur on the
     next processing run.
     """
-    _schedule_cut(database, which_files, 'beginning', '-ss', suppress_write)
+    _schedule_cut(database, which_files, from_end=False, suppress_write=suppress_write)
 
 
 @gu.trap_and_report_errors
@@ -1370,7 +1386,7 @@ def schedule_end_cut(database: mh.MetadataStore,
     """Schedule the elimination of frames from the end of the video to occur on the
     next processing run.
     """
-    _schedule_cut(database, which_files, 'end', '-to', suppress_write)
+    _schedule_cut(database, which_files, from_end=True, suppress_write=suppress_write)
 
 
 def generic_change_ffmpeg_parameters(which_database: mh.MetadataStore,
