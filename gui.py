@@ -525,13 +525,14 @@ class MainTreeview(gu.FlexibleTreeview):
             self.column_body_popup.post(event.x_root, event.y_root)
             self.column_body_popup.focus_set()
 
-    def filter(self, filter_proc: Optional[Callable] = None):
+    def filter(self, filter_proc: Optional[Callable] = None,
+               suppress_sort: bool=False):
         """Override the superclass's method: we inherit, then update the status bar after
         filtering is done.
         """
         if not self._root().displayed_database:        # not yet displaying a database? nothing needs to be filtered.
             return
-        gu.FlexibleTreeview.filter(self, filter_proc)
+        gu.FlexibleTreeview.filter(self, filter_proc=filter_proc, suppress_sort=suppress_sort)
         self._root().set_default_window_status()
 
 
@@ -788,7 +789,7 @@ class VideoScroller(ttk.Frame):
     def empty_list(self) -> None:
         """Empty the underlying Treeview, probably before rebuilding it.
         """
-        self.the_list.filter(None)
+        self.the_list.filter(None, suppress_sort=True)
         self.the_list.filtered = list()
         self.the_list.columns = tuple()
         self.the_list.config(displaycolumns=tuple())

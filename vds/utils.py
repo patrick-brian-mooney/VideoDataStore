@@ -73,6 +73,7 @@ defaults = {
     'nice_value': 15,                   # `nice` value to use when launching ffmpeg on systems with `nice` installed.
     'max-consecutive-batch-errors': 20, # If > 0, stop batch processing after many consecutive processing failures.
     'proc_audio_file_ext': '.mp3',      # Extension for re-encoded audio. anything but '.mp3' is experimental!
+    'audio_only_audio_codec': 'libmp3lame', # audio codec to use for audio-only files. Only 'libmp3lame' is tested!
 
     # general parameters that control what extensions are treated as different general kinds of files.
     'deprecated_audio_codecs': ['adpcm_', 'pcm_'],

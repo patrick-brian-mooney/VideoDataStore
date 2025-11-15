@@ -987,7 +987,8 @@ class FlexibleTreeview(ttk.Treeview):
         assert item is None
         return list(ttk.Treeview.get_children(self, item)) + self.filtered      # FIXME: annotate types
 
-    def filter(self, filter_proc: Optional[Callable] = None) -> None:
+    def filter(self, filter_proc: Optional[Callable] = None,
+               suppress_sort: bool=False) -> None:
         """Filter this Treeview using FILTER_PROC, a function which takes the ID of a
         row in the Treeview and returns False if the line should appear in the
         Treeview's visible list (i.e., if it should not be filtered out), or True if
@@ -1005,6 +1006,8 @@ class FlexibleTreeview(ttk.Treeview):
 
         If FILTER_PROC is None (the default), all lines are restored to the top level
         of the list, i.e. the list is now entirely unfiltered.
+
+        Also sorts the treeview unless SUPPRESS_SORT is True.
         """
         for i in self.filtered:
             try:
@@ -1014,7 +1017,8 @@ class FlexibleTreeview(ttk.Treeview):
         self.filtered = list()
 
         if not filter_proc:
-            self.re_sort_list()
+            if not suppress_sort:
+                self.re_sort_list()
             return
 
         # If we're actually filtering things out, start by clearing the list.
@@ -1023,7 +1027,8 @@ class FlexibleTreeview(ttk.Treeview):
                 self.detach(i)
                 self.filtered.append(i)
 
-        self.re_sort_list()
+        if not suppress_sort:
+            self.re_sort_list()
 
     def do_select_all(self) -> None:
         """Select every row in the TreeView.

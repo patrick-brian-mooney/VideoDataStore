@@ -19,6 +19,7 @@ version. See the file LICENSE.md for details.
 
 
 import collections
+import datetime
 import inspect
 import json
 import os
@@ -556,13 +557,15 @@ class DataGetter(ttk.Frame, gu.AbstractUnifiedWidget):
             elif constraints['kind'] == list:
                 assert constraints['validator'] is None, (f"Item {name} requested from DataGetter is a ListBox, but was"
                                                           f" passed a VALIDATOR function, which is not allowed!")
-                if ('initial' in constraints) and constraints['initial']:
-                    assert constraints['initial'] in constraints['options']
                 assert isinstance(constraints['options'], Iterable), (f"Item {name} requested from DataGetter is "
                                                                       f"supposed to be a Combobox, but specified "
                                                                       f"Combobox options don't make sense")
                 assert len(constraints['options']) >= 1, (f"Item {name} is supposed to be a ListBox, but no options "
                                                           f"were provided to the constructor!")
+                if ('initial' in constraints) and constraints['initial']:
+                    assert constraints['initial'] in constraints['options']
+                else:
+                    constraints['initial'] = constraints['options'][0]
 
                 content_field = gu.WrappedCombobox(grid, height=min(5, len(constraints['options'])),
                                                    exportselection=False)
@@ -1457,7 +1460,7 @@ def rename_tag(database: mh.MetadataStore, main_window: 'MainWindow',
         cmp_func = utils.case_sensitive_tag_comparator
     to_rename, rename_to = data['tag to rename'], data['rename to']
 
-    which_files = database.get_files_with_tag(to_rename)
+    which_files = database.get_files_with_tag(to_rename, cmp_func=cmp_func)
     for idx, f in enumerate(sorted(which_files)):
         cmp_tags = [cmp_func(s) for s in database.get_tags(f)]
         if cmp_func(to_rename) in cmp_tags:
