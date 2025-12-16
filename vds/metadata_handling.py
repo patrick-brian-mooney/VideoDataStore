@@ -23,16 +23,19 @@ import re
 import shlex
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 import uuid
+import warnings
 
+from enum import Enum
 from typing import Any, Callable, Dict, Generator, Iterable, Iterator, List, Literal, Optional, Tuple, Set, Union
-
 from pathlib import Path
 
-import vds.ffmpeg_utils as fu
+from humanfriendly import parse_size        # https://humanfriendly.readthedocs.io/en/latest/readme.html
 
+import vds.ffmpeg_utils as fu
 import vds.utils as utils
 from vds.utils import pref          # used often enough to benefit from a shorter synonym.
 
@@ -118,7 +121,7 @@ def _size_is_acceptable(new_size: int,
 
 
 def _single_pass_possible(which_db: 'MetadataStore',
-                         which_file: Path) -> bool:
+                          which_file: Path) -> bool:
     """Determines whether, independently of whether single-pass encoding is currently
     allowed in the settings, a single-pass processing of this file is currently
     possible.
@@ -133,7 +136,7 @@ def _handle_processing_error(which_db: 'MetadataStore',
                              which_file: Path,
                              ffmpeg_output: str) -> None:
     """If processing with ffmpeg results in an error, try to adjust the ffmpeg
-    parameters for the next run so that the error does not occur again then.
+    parameters for the next run so that the error does not occur again.
     """
     assert isinstance(which_file, Path)
     which_db.ensure_next_processing(which_file)
@@ -293,7 +296,10 @@ def _simple_video_process(which_db: 'MetadataStore',
         except (OSError,):
             pass
 
-    if successful:      # fixme! Just use the negative formulation, jeez!
+    else:
+        pass            # just a debugger breakpoint
+
+    if successful:      # fixme! Just use the negative formulation and eliminate two lines, jeez!
         pass
     else:
         if (outfile.exists()) and (outfile.is_file()):
@@ -419,10 +425,6 @@ def get_proc_file_suffix(which_file: Path,
 
     # FIXME: catch the above-mentioned problem in error processing and foce video
     output on the next run.
-
-    # FIXME: we need to document that force_audio_output and force_video_output are
-    possible next processing constraints, and treat them as such when we supply
-    missing defaults!   #FIXME! Done, remove this paragraph!
     """
     f_mdata['next_processing_params'] = fu.default_processing_goals(**f_mdata['next_processing_params'])
     if f_mdata['next_processing_params']['force_audio_output']: # Forcing audio output? Return our pref audio extension
@@ -493,7 +495,7 @@ def process_video(which_db: 'MetadataStore',
                 not fu.get_argument_parameter(initial_arg, '-acodec')):
             if (fu.get_argument_parameter(initial_arg, '-ab') or fu.get_argument_parameter(initial_arg, '-af') or
                     not default_cmp_func(new_suffix) == default_cmp_func(which_file.suffix)):
-                if which_db[which_file]['movie_metadata']['video_streams']:
+                if which_db[which_file]['movie_metadata']['audio_streams']:
                     initial_arg = fu.set_argument_parameter(initial_arg, '-acodec', pref('default_audio_codec'))
                 else:   # By default, we use AAC when embedding in video .mp4, libmp3lame in audio .mp3
                     initial_arg = fu.set_argument_parameter(initial_arg, '-acodec', pref('audio_only_audio_codec'))
@@ -1017,15 +1019,16 @@ def _read_movie_metadata_from_file(which_file: Path) -> dict:
     """Get a dictionary encoding metadata about a movie file. The following fields
     are defined:
 
-        length, duration, bitrate, video stream count, frame width,
-        frame height, audio stream count, audio bitrate, audio channels,
-        audio sample rate
+        length, bitrate, video streams, all_streams, frame width,
+        frame height, audio streams, audio bitrate, audio channels,
+        audio sample rate, audio stream count, video stream count,
+        stream sizes
 
     Also defined: 'cache_size', the file size when this data was initially read
     (and/or calculated). We don't detect cache staleness from file mtime, because
     we want to preserve initial mtime as the time the file was added to the
-    collection in some cases. And 'cache_time', the time that the file was initially
-    cached.
+    collection in some cases. And 'cache_time' is defined; it is the time that the
+    file's movie metadata was initially cached.
 
     This function does not interact with the movie metadata cache at all: it simply
     reads the metadata from the file.
@@ -1049,8 +1052,8 @@ def _read_movie_metadata_from_file(which_file: Path) -> dict:
             d, br = [i.strip() for i in duration_line.split(',')]
 
         # FIXME! .lstrip() doesn't strip the specified string, but all the characters in it! Works for now, tho.
-        ret['length'] = d[len("duration:"):].casefold().strip()
-        ret['bitrate'] = br[len("bitrate:"):].casefold().strip()
+        ret['length'] = d[len("duration:"):].strip().casefold()
+        ret['bitrate'] = br[len("bitrate:"):].strip().casefold()
         if ret['bitrate'].endswith('kb/s'):
             ret['bitrate'] = ret['bitrate'][:len('kb/s')].strip()
 
@@ -1102,6 +1105,7 @@ def _read_movie_metadata_from_file(which_file: Path) -> dict:
                     print("ERROR! Unable to determine audio bitrate for %s!" % which_file)
         else:
             ret['audio sample rate'], ret['audio channels'], ret['audio bitrate'] = None, None, None
+        ret['stream sizes'] = dict()    # maps stream num -> dict (mapping Accuracy enum -> byte count)
     except Exception as err:
         print("WARNING: unable to analyze file %s fully because: %s" % (shlex.quote(str(which_file)), err))
     finally:
@@ -1485,6 +1489,7 @@ class MetadataStore(collections.abc.MutableMapping):
         """
         assert isinstance(which_file, Path)
         changed = False
+
         try:
             if 'cache_size' not in metadata:
                 metadata['cache_size'] = which_file.stat().st_size
@@ -1515,9 +1520,8 @@ class MetadataStore(collections.abc.MutableMapping):
                 pass
             return metadata
         finally:                                # On the way out, write changes, if necessary and allowed.
-            if changed:
-                if not suppress_write:
-                    self.write_data()
+            if changed and not suppress_write:
+                self.write_data()
 
     def get_filesystem_metadata(self, which_file: Path,
                                 suppress_write: bool = False) -> Dict[str, Any]:
@@ -1547,6 +1551,28 @@ class MetadataStore(collections.abc.MutableMapping):
             self.write_data()
         return ret
 
+    def validate_movie_metadata(self, metadata: dict,
+                                suppress_write: bool = False):
+        """Checks to make sure that the media-related metadata has the expected structure
+        and contains the expected information. #FIXME: currently, this only actually
+        fixes a small number of known problems, largely those that arose when further
+        development added new information that didn't exist for already-cached files
+        in existing metadata stores.
+
+        Returns the metadata, modified if and as necessary.
+        """
+        changed = False
+
+        try:
+            if ('stream sizes' not in metadata) or (not isinstance(metadata['stream sizes'], dict)):
+                metadata['stream sizes'] = dict()
+                changed = True
+            return metadata
+
+        finally:
+            if changed and not suppress_write:
+                self.write_data()
+
     def get_movie_metadata(self, which_file: Path,
                            suppress_write: bool = False) -> dict:
         """Gets movie metadata about WHICH_FILE. First it tries the cache to see if the
@@ -1564,7 +1590,8 @@ class MetadataStore(collections.abc.MutableMapping):
             if 'movie_metadata' in self[which_file]:
                 if 'cache_size' in self[which_file]['movie_metadata']:
                     if which_file.stat().st_size == self[which_file]['movie_metadata']['cache_size']:
-                        return self[which_file]['movie_metadata']
+                        return self.validate_movie_metadata(self, self[which_file]['movie_metadata'],
+                                                            suppress_write=suppress_write)
         ret = _read_movie_metadata_from_file(which_file)
         if which_file in self:
             self[which_file]['movie_metadata'] = ret
@@ -1645,23 +1672,19 @@ class MetadataStore(collections.abc.MutableMapping):
         """
         assert isinstance(which_folder, Path)
         assert which_folder.is_dir()
-        for i in exclude_dirs:
-            assert isinstance(i, Path)
-        for i in visited:
-            assert isinstance(i, Path)
+        assert all([isinstance(i, Path) for i in exclude_dirs])
+        assert all([isinstance(i, Path) for i in visited])
         if not recurse:
             assert not exclude_dirs
             assert not visited
 
         # bail out immediately if we've already visited this directory.
-        for f in visited:
-            if which_folder.samefile(f):
-                return
+        if any([which_folder.samefile(f) for f in visited]):
+            return
 
         # also bail out if WHICH_FOLDER matches any EXCLUDE_DIRS.
-        for f in exclude_dirs:
-            if which_folder.samefile(f):
-                return
+        if any([which_folder.samefile(f) for f in exclude_dirs]):
+            return
 
         l = list(which_folder.glob('*'))
         if not l:
@@ -1844,7 +1867,7 @@ class MetadataStore(collections.abc.MutableMapping):
 
         If REMOVE_HANDLER is specified, it will be called for every file that is pruned.
 
-        Also prunes any files that are beneath an any ignore directories.
+        Also prunes any files that are beneath any ignore directories.
         """
         orig_length = len(self)
         for p in [Path(f) for f in self]:
@@ -1890,7 +1913,8 @@ class MetadataStore(collections.abc.MutableMapping):
         """Produce the on-disk representation of SELF, which is a dict that encodes the
         data. This contains, and, mostly but not entirely, consists of, the SELF.mapping
         underlying dictionary. It also includes a file-version number, which is not the
-        same as the version of VideoDataStore.
+        same as the version of VideoDataStore, plus some metadata and the settings for
+        the database.
         """
         return {
             'version': utils.file_version,
@@ -2151,6 +2175,43 @@ class MetadataStore(collections.abc.MutableMapping):
         except (KeyError, ValueError, TypeError):
             return None
 
+    def get_stream_size(self, which_file: Path,
+                        stream_num: int,
+                        accuracy_requested: fu.Accuracy = fu.Accuracy.ACCURATE,
+                        suppress_write: bool = False) -> int:
+        """Get an estimate of the size of STREAM_NUM in WHICH_FILE, at the accuracy level
+        ACCURACY_REQUESTED (or the best approximation we can do of it). Return the
+        estimated size in bytes.
+
+        Stream size data is time-consuming to calculate, so we don't calculate it until
+        it's requested; once we have calculated it, we cache it and only recalculate it
+        if the underlying file changes.
+
+        If we recalculate a stream size or otherwise make data changes, write the data
+        to disk, unless SUPPRESS_WRITE is True.
+        """
+        changed = False
+        try:
+            if self[which_file]['movie_metadata']['cache_size'] != which_file.stat().st_size:
+                self[which_file]['movie_metadata'] = _read_movie_metadata_from_file(which_file)
+            if 'stream sizes' not in self[which_file]['movie_metadata']:
+                self[which_file]['movie_metadata']['stream_sizes'] = dict()
+                changed = True
+
+            if stream_num in self[which_file]['movie_metadata']['stream sizes']:
+                if accuracy_requested in self[which_file]['movie_metadata']['stream sizes']:
+                    return self[which_file]['movie_metadata']['stream sizes'][accuracy_requested]
+
+            # otherwise, calculate it and cache it
+            bytecount, acc = fu.get_stream_size(which_file, stream_num, accuracy_requested)
+            self[which_file]['movie_metadata']['stream sizes'][acc] = bytecount
+            changed = True
+            return bytecount
+
+        finally:
+            if changed and not suppress_write:
+                self.write_data()
+
     def ensure_next_processing(self, which_file: Path) -> None:
         """Makes ABSOLUTELY SURE that self[which_file] has a 'next_processing' list and a
         'next_processing_params' dictionary.
@@ -2168,15 +2229,15 @@ class MetadataStore(collections.abc.MutableMapping):
         run.
 
         Calling this function is preferable to simply setting a file's 'next_processing'
-        attribute to an empty list, because at some point in the future more will be
-        required than simply clearing the list of ffmpeg parameters to be used on the
-        next run. When that happens, functions that call this method will be compliant,
-        while functions that simply set 'next_processing' to an empty list will be
-        introducing subtle problems to databases.
+        attribute to an empty list, more is required than simply clearing the list of
+        ffmpeg parameters to be used on the next run. Code that calls this method also
+        does these other things, while functions that simply set 'next_processing' to an
+        empty list introduce subtle problems to databases.
 
         GUI code calling this should dispatch EVENT_file_processing_parameters_change.
         """
         self[which_file]['next_processing'] = list()
+        del self[which_file]['next_processing_params']
 
     def set_argument_parameter(self, which_file: Path,
                                argument: str,
@@ -2513,7 +2574,7 @@ class MetadataStore(collections.abc.MutableMapping):
         """
         assert isinstance(which_file, Path)
 
-        params = f"""I={target_loudness}:LRA={target_range}:TP={target_peak}:print_format=summary"""
+        params = f"""I={target_loudness}:LRA={target_range}:TP={target_peak}"""
         if dual_mono:
             params += ":dual_mono"
         if measured_loudness:
@@ -3201,8 +3262,15 @@ def schedule_audio_recompression(which_store: MetadataStore) -> None:
 
 
 if __name__ == "__main__":
-    force_test = False
+    force_test = True
     if force_test:
+        from pprint import pprint
+        inacc = fu.get_stream_size(Path("""/home/patrick/Photos/2025-10-31/2025-10-27_00_01_45_1.mp4"""),
+                                 1, fu.Accuracy.INACCURATE)[0]
+        acc = fu.get_stream_size(Path("""/home/patrick/Photos/2025-10-31/2025-10-27_00_01_45_1.mp4"""),
+                               1, fu.Accuracy.ACCURATE)[0]
+
+        print(f"{acc:,}", '\t', f"{inacc:,}", '\t', f"{abs(acc-inacc):,}", '\t', f"{100 * (abs(acc-inacc)/acc)} %")
         import sys
         sys.exit()
 

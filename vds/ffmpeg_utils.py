@@ -10,13 +10,21 @@ version. See the file LICENSE.md for details.
 
 import collections
 import functools
+import subprocess
+import tempfile
+import uuid
+import warnings
 
+from enum import Enum
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Literal, Optional, Set, Tuple, Type, Union
 
 
 import vds.utils as utils
 from vds.utils import pref
+
+from humanfriendly import parse_size
+
 
 
 @functools.lru_cache(256)
@@ -925,6 +933,388 @@ def get_audio_encoding_sample_depths() -> Tuple[str]:
     if not header_candidates:
         raise RuntimeError("Cannot parse output of ffmpeg -sample_fmts!")
     return [line[:line.find(' ')].strip() for line in output_lines[(1 + max(header_candidates)):]]
+
+
+class Accuracy(Enum):
+    """Accuracy levels used to specify how close we need to be when counting bytes
+    in streams.
+    """
+    INACCURATE = 1
+    ACCURATE = 2
+    VERY = 3
+
+
+def _parse_colon_delim_info(data_line: str) -> Dict[str, str]:
+    """Given an ffmpeg-style colon-delimited infodump line, parse it into a
+    dictionary. For instance,
+
+      Duration: 00:00:10.50, start: 0.000000, bitrate: 10192 kb/s
+
+    becomes
+
+      {'duration': '00:00:10.50', 'start': '0000000', 'bitrate': '10192 kb/s'}
+
+    Note that all data becomes lowercase and no effort is made to convert strings
+    to any other data type.
+    """
+    class Done(BaseException):
+        """Raise this when we're totally done processing.
+        """
+
+    old_len, length = None, len(data_line)
+    while old_len != length:
+        data_line = data_line.replace(': ', ':').replace(' :', ':')
+        old_len, length = length, len(data_line)
+
+    split_line = [i.strip() for i in data_line.split() if i.strip()]
+    pairs, current = list(), ''
+
+    try:
+        while split_line:
+            while split_line and (':' not in current):
+                try:
+                    cur = split_line.pop(0)
+                    current = f"{current} {cur}".strip()
+                except IndexError:
+                    raise Done
+            if current:
+                if split_line or (':' in current):
+                    pairs.append(current)
+                    current = ''
+                else:   # last token, no colon? append it to the end of previous item, if there is a previous item
+                    if pairs:
+                        pairs[-1] = f"{pairs[-1]} {current}".strip()
+                    else:
+                        pairs.append(current)
+    except Done:
+        pass
+
+    stream_totals = {k: ':'.join(v).rstrip(',') for k, *v in [i.split(':') for i in pairs]}
+    return stream_totals
+
+
+def _get_inaccurate_stream_size(which_file: Path,
+                                stream_num: int,
+                                ffprobe_lines: Iterable[str],
+                                stream_lines: Iterable[str],
+                                _allow_very_accurate_fallback: bool = True,
+                                _allow_accurate_fallback: bool = True,
+                                _verbose: bool = False) -> Tuple[int, Accuracy]:
+    """Get the fastest-possible estimate of how many bytes STREAM_NUM occupies
+    inside WHICH_FILE. STREAM_NUM is zero-based. STREAM_LINES is the list of lines
+    from an ffprobe output describing the streams in a file.
+
+    Sometimes provides wildly inaccurate results.
+
+    Returns a tuple: the stream size, and the actual accuracy level of the
+    determination made.
+    """
+    assert isinstance(which_file, Path)
+    assert isinstance(stream_num, int)
+    assert isinstance(ffprobe_lines, Iterable)
+    assert all([isinstance(i, str) for i in ffprobe_lines])
+    assert isinstance(stream_lines, Iterable)
+    assert all([isinstance(i, str) for i in stream_lines])
+
+    def find_stream_line_by_number() -> str:
+        """Given STREAM_LINES, the list of (casefolded) lines in ffprobe output describing
+        individual streams in a file, and STREAM_NUM, the number of the stream we're
+        searching for, returns the line describing that stream
+        """
+        try:
+            found_lines = [line for line in stream_lines if f"stream #0:{stream_num}" in line]
+            if not found_lines:
+                raise RuntimeError(f"no ffprbe output lines appear to describe stream #{stream_num}")
+            if len(found_lines) > 1:
+                warnings.warn(f"_get_inaccurate_stream_size() identified {len(found_lines)} streams instead of one! "
+                              f"Assuming the first found is correct.")
+            return found_lines[0]
+
+        except (BaseException,) as errrr:
+            raise RuntimeError(f"Could not find the relevant output line describing stream #{stream_num} in "
+                               f"{which_file} in ffprobe output!") from errrr
+
+    def get_bitrate(data_line: str) -> Union[int, float]:
+        """Given a DATA_LINE containg a bitrate, parse that line and return the bitrate.
+        """
+        try:
+            _, __, *rest = data_line.split(":")
+            items = ':'.join(rest).split(',')
+            br_items = [i for i in items if 'b/s' in i]
+            if not br_items:
+                raise RuntimeError(f"Unable to find any lines that apear to describe the bitrate of stream "
+                                   f"#{stream_num} in ffprobe output!")
+            if len(br_items) > 1:
+                warnings.warn(f"_get_inaccurate_stream_size() found more than one potential bitrate for stream #"
+                              f"{stream_num} in {which_file} from ffprobe output! Assuming first option is correct.")
+            return parse_size(br_items[0].split('/')[0], binary=True)
+
+        except (BaseException,) as errrr:
+            raise RuntimeError("Could not determine bitrate from ffprobe output!") from errrr
+
+    def get_duration_from_output() -> float:
+        try:
+            dur_lines = [l for l in ffprobe_lines if l.casefold().startswith('duration:')]
+            if not dur_lines:
+                raise RuntimeError(f"Couldn't find any lines describing the duration of {which_file} in ffprobe "
+                                   f"output!")
+            if len(dur_lines) > 1:
+                warnings.warn(f"_get_inaccurate_stream_size() found multiple possible durations for stream #"
+                              f"{stream_num} in file {which_file}! Assuming first one found is correct.")
+
+            data = _parse_colon_delim_info(dur_lines[0])
+            return utils.secs_from_duration(data['duration'])
+
+        except (BaseException,) as errrr:
+            raise RuntimeError(f"_get_inaccurate_stream_size() could not determine the duration of {which_file} from "
+                               f"ffprobe output!") from errrr
+
+    try:
+        bitrate = get_bitrate(find_stream_line_by_number())
+        duration = get_duration_from_output()
+        return (round(bitrate / 8 * duration), Accuracy.INACCURATE)     # bitrate =/= byterate
+
+    except (Exception,) as errrr:
+        if _allow_accurate_fallback:    # if INACCURATE was good enough, try semi-accurate method next
+            warnings.warn(f'_get_inaccurate_stream_size() could not determine size of stream #{stream_num} in file '
+                          f'{which_file}. The system said: {errrr}. Falling back to _get_accurate_stream_size().')
+            return _get_accurate_stream_size(which_file, stream_num, ffprobe_lines, stream_lines,
+                                             _allow_very_accurate_fallback=_allow_very_accurate_fallback,
+                                             _allow_inaccurate_fallback=False,
+                                             _verbose=_verbose)
+        elif _allow_very_accurate_fallback:
+            warnings.warn(f'_get_inaccurate_stream_size() could not determine size of stream #{stream_num} in file '
+                          f'{which_file}. The system said: {err}. Falling back to _get_very_accurate_stream_size().')
+            return _get_very_accurate_stream_size(which_file, stream_num, ffprobe_lines, stream_lines,
+                                                  _allow_accurate_fallback=_allow_accurate_fallback,
+                                                  _allow_inaccurate_fallback=False,
+                                                  _verbose=_verbose)
+        else:
+            raise RuntimeError("Unable to determine stream size by any method!") from errrr
+
+
+def _get_accurate_stream_size(which_file: Path,
+                              stream_num: int,
+                              ffprobe_lines: Iterable[str],
+                              stream_lines: Iterable[str],
+                              _allow_very_accurate_fallback: bool = True,
+                              _allow_inaccurate_fallback: bool = True,
+                              _verbose: bool = False) -> Tuple[int, Accuracy]:
+    """Get a reasonably accurate and pretty quick estimate of how many bytes
+    STREAM_NUM occupies inside WHICH_FILE. STREAM_NUM is zero-based. STREAM_LINES is
+    the list of lines from an ffprobe output describing the streams in a file.
+
+    Not always fully and precisely accurate.
+
+    Returns a tuple: the stream size, and the actual accuracy level of the
+    determination made.
+    """
+    assert isinstance(which_file, Path)
+    assert isinstance(stream_num, int)
+    assert isinstance(ffprobe_lines, Iterable)
+    assert all([isinstance(i, str) for i in ffprobe_lines])
+    assert isinstance(stream_lines, Iterable)
+    assert all([isinstance(i, str) for i in stream_lines])
+
+    def get_summed_size(data_line: str) -> int:
+        """Do the actual work of parsing the ffmpeg output to determine the size
+        of the file in question.
+        """
+        try:
+            stream_totals = _parse_colon_delim_info(data_line)
+            parsed_totals = {k: parse_size(v, binary=True) for k, v in stream_totals.items() if any([c.isdigit() for c in v])}
+            total_size = sum(parsed_totals.values())
+            return total_size
+
+        except (BaseException,) as errrr:
+            raise RuntimeError(f"Could not sum the total stream sizes to determine a stream size!") from errrr
+
+    def find_size_line(ffmpeg_output: str) -> str:
+        """Identify the line of the ffmpeg output that contains the size-related
+        data we're looking for.
+        """
+        try:
+            lines = [i.casefold().strip() for i in ffmpeg_output.split('\n')]
+            data_lines = [l for l in lines if ('video:' in l) and ('audio:' in l) and ('streams:' in l)]
+            if len(data_lines) < 0:
+                raise RuntimeError(f"Found no lines summarizing audio, video, & stream data sizes in ffprobe output!")
+
+            if len(data_lines) > 1:
+                warnings.warn(f'find_line_size() identified {len(data_lines)} lines, not one, to parse for file '
+                              f'{which_file}. Assuming that the first found is correct ...')
+            return data_lines[0]
+
+        except (BaseException,) as errrr:
+            raise RuntimeError(f"ouldn't find the line describing the size of stream #{stream_num} in ffmpeg "
+                               f"ouput!") from errrr
+
+    try:
+        params = [str(pref('ffmpeg_loc')), '-i', str(which_file.resolve()), '-c', 'copy']
+        out = utils.run_process(params + ['-f', 'null', '-'], print_output=_verbose, stderr=subprocess.STDOUT)
+        total_size = get_summed_size(find_size_line(out.stdout))
+
+        for strm in [f"0:{i}" for i in range(len(stream_lines)) if i != stream_num]:
+            params.extend(['-map', strm])
+        params.extend(['-f', 'null', '-'])
+        out = utils.run_process(params, print_output=_verbose, stderr=subprocess.STDOUT)
+        reduced_size = get_summed_size(find_size_line(out.stdout))
+
+        return ((total_size - reduced_size), Accuracy.ACCURATE)
+
+    except (Exception,) as err:
+        if _allow_very_accurate_fallback:
+            warnings.warn(f'_get_accurate_stream_size() could not determine size of stream #{stream_num} in file '
+                          f'{which_file}. The system said: {err}. Falling back to _get_very_accurate_stream_size().')
+            return _get_very_accurate_stream_size(which_file, stream_num, ffprobe_lines, stream_lines,
+                                                  _allow_accurate_fallback=False,
+                                                  _allow_inaccurate_fallback=_allow_inaccurate_fallback,
+                                                  _verbose=_verbose)
+        elif _allow_inaccurate_fallback:
+            warnings.warn(f'_get_accurate_stream_size() could not determine size of stream #{stream_num} in file '
+                          f'{which_file}. The system said: {err}. Falling back to _get_inaccurate_stream_size().')
+            return _get_inaccurate_stream_size(which_file, stream_num, ffprobe_lines, stream_lines,
+                                               _allow_accurate_fallback=False,
+                                               _allow_very_accurate_fallback=_allow_very_accurate_fallback,
+                                               _verbose=_verbose)
+        else:
+            raise RuntimeError("Unable to determine stream size by any method!")
+
+
+def _get_very_accurate_stream_size(which_file: Path,
+                                   stream_num: int,
+                                   ffprobe_lines: Iterable[str],
+                                   stream_lines: Iterable[str],
+                                   _allow_accurate_fallback: bool = True,
+                                   _allow_inaccurate_fallback: bool = True,
+                                   _verbose: bool = False) -> Tuple[int, Accuracy]:
+    """Spend as much time as required to get the most accurate measurement possible of
+    how much space STREAM_NUM takes up inside of WHICH_FILE. STREAM_NUM is
+    zero-based. STREAM_LINES is the list of lines from an ffprobe output describing
+    the streams in a file. _ALLOW_ACCURATE_FALLBACK and _ALLOW_INACCURATE_FALLBACK
+    specify which other functions are allowed to be used as fallbacks.
+
+    Returns a tuple: the stream size, and the actual accuracy level of the
+    determination made.
+    """
+    assert isinstance(which_file, Path)
+    assert isinstance(stream_num, int)
+    assert isinstance(ffprobe_lines, Iterable)
+    assert all([isinstance(i, str) for i in ffprobe_lines])
+    assert isinstance(stream_lines, Iterable)
+    assert all([isinstance(i, str) for i in stream_lines])
+    files_created = list()
+
+    class UnableToCreateAnyTempFileError(RuntimeError):
+        """Exception class we raise to signal that we cannot create a needed temporary
+        file at any of the locations at which we tried to create it.
+        """
+
+    try:
+        dirs_to_try = (Path(tempfile.gettempdir()), which_file.parent)      # Other bright ideas?
+        initial_params = [str(pref('ffmpeg_loc')), '-i', str(which_file.resolve()), '-c', 'copy']
+        for strm in [str(i) for i in range(len(stream_lines)) if i != stream_num]:
+            initial_params.extend(['-map', f"0:{strm}"])
+
+        for d in dirs_to_try:
+            temp_file = utils.clean_name(d / Path(str(uuid.uuid4())).with_suffix(which_file.suffix))
+            params = initial_params + [str(temp_file)]
+            try:
+                out = utils.run_process(params, print_output=_verbose)
+                if temp_file.exists():
+                    files_created.append(temp_file)
+
+                if not out.returncode:      # success!
+                    new_size = temp_file.stat().st_size
+                    old_size = which_file.stat().st_size
+                    return ((old_size - new_size), Accuracy.VERY)
+
+            except (Exception,) as errr:
+                warnings.warn(f'_very_accurate_stream_size() could not re-endode {which_file} into '
+                              f'temp file {temp_file}! The system said: {errr}')
+
+        raise UnableToCreateAnyTempFileError("All attempts to create temp files failed!")
+
+    except (Exception,) as err:
+        if _allow_accurate_fallback:
+            warnings.warn(f'_get_very_accurate_stream_size() could not determine size of stream #{stream_num} in file '
+                          f'{which_file}. The system said: {err}. Falling back to _get_accurate_stream_size().')
+            return _get_accurate_stream_size(which_file, stream_num, ffprobe_lines, stream_lines,
+                                             _allow_very_accurate_fallback=False,
+                                             _allow_inaccurate_fallback=_allow_inaccurate_fallback,
+                                             _verbose=_verbose)
+        elif _allow_inaccurate_fallback:
+            warnings.warn(f'_get_very_accurate_stream_size() could not determine size of stream #{stream_num} in file '
+                         f'{which_file}. The system said: {err}. Falling back to _get_inaccurate_stream_size().')
+            return _get_inaccurate_stream_size(which_file, stream_num, ffprobe_lines, stream_lines,
+                                               _allow_very_accurate_fallback=False,
+                                               _allow_accurate_fallback=_allow_accurate_fallback,
+                                               _verbose=_verbose)
+        else:
+            raise RuntimeError("Unable to determine stream size by any method!")
+
+    finally:
+        for f in files_created:
+            if f.exists() and f.is_file():
+                try:
+                    f.unlink()
+                except (Exception,) as errrr:
+                    warnings.warn(f'_very_accurate_stream_size() could not delete temporary file {which_file}! '
+                                  f'The system said: {errrr}.')
+
+
+def get_stream_size(which_file: Path,
+                    stream_num: int,
+                    accuracy_requested: Accuracy = Accuracy.ACCURATE,
+                    _verbose: bool = False) -> Tuple[int, Accuracy]:
+    """Finds the byte size of STREAM_NUM inside WHICH_FILE. If ACCURACY_REQUESTED is
+    Accurate (the default), takes extra time to get a fairly accurate size; this
+    involves transcoding (to null instead of to a file) while mapping only the
+    stream in question, then parsing the ffmpeg output to see how large it reports
+    the resulting (virtual) file would be; this gets the stream size in kilobytes.
+
+    If ACCURACY_REQUESTED is Inaccurate, just uses the FFmpeg-reported bitrate and
+    duration to calculate an estimated stream size, which is probably more or less
+    correct, unless the in-file metadata is stale, which sometimes happens, in which
+    case it may be wildly incorrect.
+
+    If ACCURATE is Very, takes the time to transcode the entire file to
+    a temporary location, eliminating the stream in question, and then determines
+    how many bytes are saved by eliminating that stream.
+
+    Returns a tuple: the stream size, and the actual accuracy level of the
+    determination made. (The actual accuracy may not be the same as the requested
+    accuracy; a different level may be picked if the requested level is impossible
+    to satisfy for some reason. For instance, being Very accurate requires actually
+    transcoding the file while eliminating the stream in quesiton to determine the
+    actual file size of the new file; this can fail if there is insufficient disk
+    space available or for other reasons, so we may need to fall back on a
+    less-accurate alternative if that happens.)
+
+    If _VERBOSE is True, some (all?) functions called here may make more noise along
+    the way.
+
+    #FIXME: This and all its subfunctions need to be tested under Windows.
+    """
+    assert isinstance(which_file, Path)
+    assert isinstance(stream_num, int) and (stream_num >= 0)
+    assert isinstance(accuracy_requested, Accuracy)
+
+    # first, get stream data for the file in question.
+    output = utils.run_process([pref('ffprobe_loc'), str(which_file)], print_output=False,
+                             stderr=subprocess.PIPE, stdout=subprocess.PIPE).stderr.casefold()
+    lines = [line.strip() for line in output.split('\n')]
+    stream_lines = [line for line in lines if line.startswith('stream #')]
+    if not (0 <= stream_num <= (len(stream_lines) - 1)):
+        raise ValueError(f"Cannot get stream #{stream_num}: There aren't enough streams in file!")
+
+    if accuracy_requested == Accuracy.INACCURATE:
+        return _get_inaccurate_stream_size(which_file, stream_num, lines, stream_lines, _verbose=_verbose)
+    elif accuracy_requested == Accuracy.VERY:
+        return _get_very_accurate_stream_size(which_file, stream_num, lines, stream_lines, _verbose=_verbose)
+    elif accuracy_requested is Accuracy.ACCURATE:
+        return _get_accurate_stream_size(which_file, stream_num, lines, stream_lines, _verbose=_verbose)
+    else:
+        raise ValueError(f"{accuracy_requested} is not a meaningful accuracy specification for get_stream_size()!")
 
 
 if __name__ == "__main__":

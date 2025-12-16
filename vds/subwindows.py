@@ -533,6 +533,9 @@ def get_video_trim_size(parent_window: Optional[Union[Type[tk.Tk], Type[tk.Tople
                      *pargs, **kwargs):
             self.which_video = video_loc
             image_location = gu.get_video_thumbnail(video_loc, True)
+            if isinstance(image_location, BaseException):
+                raise image_location        #FIXME: and destroy this window! Probably by catching this thrown err, tho
+
             GraphicDisplayWindow.__init__(self, parent=parent, image_location=image_location, title=title,
                                           *pargs, **kwargs)
 

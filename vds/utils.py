@@ -373,6 +373,19 @@ def time_str_from_timestamp(stamp: float) -> str:
     return datetime.datetime.fromtimestamp(stamp).isoformat(' ')
 
 
+def secs_from_duration(duration: str) -> float:
+    """Given a string duration of HH:MM:SS.frac format, return the number of seconds
+    in that duration. Works as long as the string is well-constructed and hours is
+    the longest unit of time. Does not require zero-padding to two-digit-only units.
+
+    Based roughly on https://stackoverflow.com/a/6403077/5562328
+    """
+    seconds = 0
+    for part in duration.split(':'):
+        seconds = seconds * 60 + float(part)
+    return seconds
+
+
 def unicode_of(what: Union[str, bytes]) -> str:
     """Just force WHAT to be a Unicode string, as much as we can possibly automate
     that. We start by using the system default, then trying UTF-8, and then, if
