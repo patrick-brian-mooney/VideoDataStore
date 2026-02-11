@@ -993,6 +993,38 @@ def _parse_colon_delim_info(data_line: str) -> Dict[str, str]:
     return stream_totals
 
 
+def get_summed_size(data_line: str) -> int:
+    """Do the actual work of parsing the ffmpeg output to determine the size
+    of the file in question.
+    """
+    try:
+        stream_totals = _parse_colon_delim_info(data_line)
+        parsed_totals = {k: parse_size(v, binary=True) for k, v in stream_totals.items() if any([c.isdigit() for c in v])}
+        total_size = sum(parsed_totals.values())
+        return total_size
+
+    except (BaseException,) as errrr:
+        raise RuntimeError(f"Could not sum the total stream sizes to determine a stream size!") from errrr
+
+
+def find_size_line(ffmpeg_output: str,
+                   which_file: Path) -> str:
+    """Identify the line of the ffmpeg output that contains the size-related
+    data we're looking for.
+    """
+    assert isinstance(which_file, Path)
+
+    lines = [i.casefold().strip() for i in ffmpeg_output.split('\n')]
+    data_lines = [l for l in lines if ('video:' in l) and ('audio:' in l) and ('streams:' in l)]
+    if len(data_lines) < 0:
+        raise RuntimeError(f"Found no lines summarizing audio, video, & stream data sizes in ffprobe output!")
+
+    if len(data_lines) > 1:
+        warnings.warn(f'find_line_size() identified {len(data_lines)} lines, not one, to parse for file '
+                      f'{which_file}. Assuming that the first found is correct ...')
+    return data_lines[0]
+
+
 def _get_inaccurate_stream_size(which_file: Path,
                                 stream_num: int,
                                 ffprobe_lines: Iterable[str],
@@ -1042,7 +1074,7 @@ def _get_inaccurate_stream_size(which_file: Path,
             items = ':'.join(rest).split(',')
             br_items = [i for i in items if 'b/s' in i]
             if not br_items:
-                raise RuntimeError(f"Unable to find any lines that apear to describe the bitrate of stream "
+                raise RuntimeError(f"Unable to find any lines that appear to describe the bitrate of stream "
                                    f"#{stream_num} in ffprobe output!")
             if len(br_items) > 1:
                 warnings.warn(f"_get_inaccurate_stream_size() found more than one potential bitrate for stream #"
@@ -1102,7 +1134,7 @@ def _get_accurate_stream_size(which_file: Path,
                               _verbose: bool = False) -> Tuple[int, Accuracy]:
     """Get a reasonably accurate and pretty quick estimate of how many bytes
     STREAM_NUM occupies inside WHICH_FILE. STREAM_NUM is zero-based. STREAM_LINES is
-    the list of lines from an ffprobe output describing the streams in a file.
+    the list of lines from ffprobe output describing the streams in a file.
 
     Not always fully and precisely accurate.
 
@@ -1116,50 +1148,18 @@ def _get_accurate_stream_size(which_file: Path,
     assert isinstance(stream_lines, Iterable)
     assert all([isinstance(i, str) for i in stream_lines])
 
-    def get_summed_size(data_line: str) -> int:
-        """Do the actual work of parsing the ffmpeg output to determine the size
-        of the file in question.
-        """
-        try:
-            stream_totals = _parse_colon_delim_info(data_line)
-            parsed_totals = {k: parse_size(v, binary=True) for k, v in stream_totals.items() if any([c.isdigit() for c in v])}
-            total_size = sum(parsed_totals.values())
-            return total_size
-
-        except (BaseException,) as errrr:
-            raise RuntimeError(f"Could not sum the total stream sizes to determine a stream size!") from errrr
-
-    def find_size_line(ffmpeg_output: str) -> str:
-        """Identify the line of the ffmpeg output that contains the size-related
-        data we're looking for.
-        """
-        try:
-            lines = [i.casefold().strip() for i in ffmpeg_output.split('\n')]
-            data_lines = [l for l in lines if ('video:' in l) and ('audio:' in l) and ('streams:' in l)]
-            if len(data_lines) < 0:
-                raise RuntimeError(f"Found no lines summarizing audio, video, & stream data sizes in ffprobe output!")
-
-            if len(data_lines) > 1:
-                warnings.warn(f'find_line_size() identified {len(data_lines)} lines, not one, to parse for file '
-                              f'{which_file}. Assuming that the first found is correct ...')
-            return data_lines[0]
-
-        except (BaseException,) as errrr:
-            raise RuntimeError(f"ouldn't find the line describing the size of stream #{stream_num} in ffmpeg "
-                               f"ouput!") from errrr
-
     try:
         params = [str(pref('ffmpeg_loc')), '-i', str(which_file.resolve()), '-c', 'copy']
         out = utils.run_process(params + ['-f', 'null', '-'], print_output=_verbose, stderr=subprocess.STDOUT)
-        total_size = get_summed_size(find_size_line(out.stdout))
+        total_size = get_summed_size(find_size_line(out.stdout, which_file))
 
         for strm in [f"0:{i}" for i in range(len(stream_lines)) if i != stream_num]:
             params.extend(['-map', strm])
         params.extend(['-f', 'null', '-'])
         out = utils.run_process(params, print_output=_verbose, stderr=subprocess.STDOUT)
-        reduced_size = get_summed_size(find_size_line(out.stdout))
+        reduced_size = get_summed_size(find_size_line(out.stdout, which_file))
 
-        return ((total_size - reduced_size), Accuracy.ACCURATE)
+        return (total_size - reduced_size), Accuracy.ACCURATE
 
     except (Exception,) as err:
         if _allow_very_accurate_fallback:
@@ -1188,8 +1188,8 @@ def _get_very_accurate_stream_size(which_file: Path,
                                    _allow_inaccurate_fallback: bool = True,
                                    _verbose: bool = False) -> Tuple[int, Accuracy]:
     """Spend as much time as required to get the most accurate measurement possible of
-    how much space STREAM_NUM takes up inside of WHICH_FILE. STREAM_NUM is
-    zero-based. STREAM_LINES is the list of lines from an ffprobe output describing
+    how much space STREAM_NUM takes up inside WHICH_FILE. STREAM_NUM is
+    zero-based. STREAM_LINES is the list of lines from ffprobe output describing
     the streams in a file. _ALLOW_ACCURATE_FALLBACK and _ALLOW_INACCURATE_FALLBACK
     specify which other functions are allowed to be used as fallbacks.
 
@@ -1317,33 +1317,59 @@ def get_stream_size(which_file: Path,
         raise ValueError(f"{accuracy_requested} is not a meaningful accuracy specification for get_stream_size()!")
 
 
+def get_data_type_size_within_media_file(which_file: Path,
+                                         data_type: str,
+                                         _verbose: bool = False) -> int:
+    """Get the total size, in bytes, of all streams of type DATA_TYPE within the media
+    file WHICH_FILE. DATA_TYPE must match a string that appears as a data type in ffprobe
+    summary statistics; 'audio' and 'video' (case-insensitive) are examples that work.
+
+    "Total size" is reported based on ffmpeg's calculation of that number.
+    """
+    assert isinstance(which_file, Path)
+    assert isinstance(data_type, str)
+
+    params = [str(pref('ffmpeg_loc')), '-i', str(which_file.resolve()), '-c', 'copy']
+    out = utils.run_process(params + ['-f', 'null', '-'], print_output=_verbose, stderr=subprocess.STDOUT)
+
+    stream_totals = _parse_colon_delim_info(find_size_line(out.stdout.casefold(), which_file))
+    try:
+        return parse_size(stream_totals[data_type.strip().casefold()], binary=True)
+    except KeyError as errrr:
+        raise KeyError(f"ffmpeg cannot find a stream of type {data_type.upper()} in {which_file}!") from errrr
+
+
 if __name__ == "__main__":
-    print("Running self-test code")
-    b = FilterChain(['scale=1202:676', 'crop=504:391:29:15'])
-    print(b)
-    print(b[:])
-    print(b[1])
-    print(b[0])
-    print(b[0:])
+    print(get_data_type_size_within_media_file(Path("""/home/patrick/Photos/2025-10-31/2025-10-27_00_01_45_1.mp4"""),
+                                               'audio'))
 
-    b.clean_filterchain()
-    print(b, '\n\n\n\n\n')
+    if False:           # old test harness
+        print("Running self-test code")
+        b = FilterChain(['scale=1202:676', 'crop=504:391:29:15'])
+        print(b)
+        print(b[:])
+        print(b[1])
+        print(b[0])
+        print(b[0:])
 
-    c = FilterChain(['herp=derp',]) + b + FilterChain(['why=not'])
-    c.clean_filterchain()
+        b.clean_filterchain()
+        print(b, '\n\n\n\n\n')
 
-    a = FilterChain('hflip,scale=640:360')
-    a.__setitem__('vflip', ())
-    print(a)
-    print(a['hflip'])
-    print(a['scale'])
-    a['scale'] = "480:480"
-    print(a)
-    del a['hflip']
-    print(a)
-    a['hflip'] = ()
-    print(a)
-    del a['scale']
-    print(a)
-    a['scale'] = '1080:720'
-    print(a)
+        c = FilterChain(['herp=derp',]) + b + FilterChain(['why=not'])
+        c.clean_filterchain()
+
+        a = FilterChain('hflip,scale=640:360')
+        a.__setitem__('vflip', ())
+        print(a)
+        print(a['hflip'])
+        print(a['scale'])
+        a['scale'] = "480:480"
+        print(a)
+        del a['hflip']
+        print(a)
+        a['hflip'] = ()
+        print(a)
+        del a['scale']
+        print(a)
+        a['scale'] = '1080:720'
+        print(a)

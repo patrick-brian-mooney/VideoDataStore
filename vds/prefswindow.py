@@ -169,7 +169,7 @@ class PrefsWindow(tk.Toplevel):
                  'validator': gd.positive_integer_validator_func,
                  'tooltip':
                      'Controls how much motion (change between frames) to anticipate in a video when calculating the'
-                     'bitrate it will need to have acceptable visual quality. This quantity is multiplier: larger '
+                     'bitrate it will need to have acceptable visual quality. This quantity is a multiplier: larger '
                      'values give better results with lots of on-frame movement, but result in larger files. 12 or 15 '
                      'is probably a good starting point for experimenting.',
                  },
@@ -203,10 +203,10 @@ class PrefsWindow(tk.Toplevel):
                      f"""and file size for processing speed. Valid options are """
                      f"""{utils.oxford_comma_list_of(fu.get_ffmpeg_presets(), quote_char='"')}."""
                  },
-                {'label': 'try_single_pass_first',
+                {'label': 'try_single_pass_first', 'kind': bool,
                  'display': 'Try single-pass encoding first',
                  'tooltip': "If checked, file processing will try to make a quicker, single-pass encoding of a file "
-                            "and see whether that is acceptable before it tries a slower (but often higher-quality "
+                            "and see whether that is acceptable before it tries a slower (but often higher-quality) "
                             "two-pass encoding. If this is not checked, file processing will only do two-pass "
                             "encoding."},
                 {'label': 'single_CRF_value', 'kind': int, 'display': 'Constant rate factor',
@@ -242,11 +242,25 @@ class PrefsWindow(tk.Toplevel):
                             'choice. Any other choice is highly experimental at this point.'},
                 {'label': 'audio_only_audio_codec', 'kind': str, 'display': 'Audio codec for audio-only files',
                  'validator': lambda value: gd.is_valid_encoding_codec(value, 'audio'),
-                 'tooltip': 'The audio encoding codic to use when processing media files that can only store audio (and'
+                 'tooltip': 'The audio encoding codec to use when processing media files that can only store audio (and'
                             ' not video) data, such as .mp3 files. It must be a codec that is compatible with the file '
                             'format specified for audio-only files above. Any codec other than "libmp3lame" in an .mp3 '
                             'file is highly experimental.'
                  },
+                {'label': 'ignore_video_increase_when_filtering', 'kind': bool,
+                 'display': 'Ignore video size increase when filtering video',
+                 'tooltip': 'Allow the size of the video stream to increase during processing without rejecting the '
+                            'resulting file as "too large" if we are performing filtering operations that change the '
+                            'video stream.'},
+                {'label': 'ignore_audio_increase_when_filtering', 'kind': bool,
+                 'display': 'Ignore audio size increase when filtering audio',
+                 'tooltip': 'Allow the size of the audio stream to increase during processing without rejecting the '
+                            'resulting file as "too large" if we are performing filtering operations that change the '
+                            'audio stream.'},
+                {'label': 'ignore_size_increase_when_filtering', 'kind': bool,
+                 'display': "Allow overall size increase when filtering",
+                 'tooltip': "Allow the overall size of the file to increase if any filtering options are being "
+                            "that require either audio or video to be re-encoded."},
             ],
         'batch processing':
             [

@@ -1445,7 +1445,7 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         schedule_frame_trim(self, self.database_to_modify, [self.current_file])
         gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_processing_parameters_change', self.current_file,
                                               exception_windows=(self,))
-        self._root().set_window_status(f"Scheduled video frame trim for {self.current_file}.", True, True)
+        self._root().set_window_status(f"Scheduled video frame trim for {self.current_file}.", True, True)  #FIXME! Don't set status if user canceled operation!
 
 
     @gu.trap_and_report_errors
@@ -1456,7 +1456,7 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         """
         def do_recontainerize(db: mh.MetadataStore,
                               which_file: Path,
-                              even_if_size_increase: bool=False) -> None:
+                              even_if_size_increase: bool = False) -> None:
             """Just wraps the steps required to schedule re-containerization into a
             sub-function so it can be passed to redirect_prints_to_status_bar.
             """

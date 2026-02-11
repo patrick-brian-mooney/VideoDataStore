@@ -294,9 +294,9 @@ class MainTreeview(gu.FlexibleTreeview):
         selected file.
         """
         for item in self._root().yield_current_selection():
-            if self._root().displayed_database.get_af_option(files[0], 'loudnorm'):
-                if not gu.confirm_prompt("Audio normalization is already scheduled for this file. Trying to also"
-                                         "adjust the volume at the same time may lead to unpredictable resoluts and "
+            if self._root().displayed_database.get_af_option(item, 'loudnorm'):
+                if not gu.confirm_prompt(f"Audio normalization is already scheduled for {item.name}. Trying to also "
+                                         "adjust the volume at the same time may lead to unpredictable results and "
                                          "is not recommended. Proceed anyway?"):
                     continue
             subwindows.do_volume_change(media_loc=Path(item), which_db=self._root().displayed_database,
@@ -694,7 +694,7 @@ class VideoFilter(ttk.Frame):
             new_sel = tuple(set(old_sel).intersection(set(scroller.get_children())))
             if new_sel:
                 scroller.selection_set(new_sel)
-                scroller.see(scroller.selection())
+                scroller.see(new_sel[0])
 
     def _apply_immediately(self) -> None:
         """Forces the current filter to definitely be re-applied to the list of displayed

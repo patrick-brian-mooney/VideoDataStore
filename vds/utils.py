@@ -89,12 +89,18 @@ defaults = {
 
     'strippable_separators': "-—@",     # iterable of chars to strip when stripping prefixes/suffixes from file names.
 
+    # parameters that affect how we reprocess videos
+    'ignore_video_increase_when_filtering': True,   # ignore size increase in video streams when video filters in use
+    'ignore_audio_increase_when_filtering': True,   # ignore size increase in audio streams when audio filters in use
+    'ignore_size_increase_when_filtering': True,    # ignore size increase of file overall when any filters in use
+
     # locations of things on disk.
     'ffmpeg_loc': None,                 # if not overridden in another config file, will try to find it with WHICH.
     'ffprobe_loc': None,                # As above.
     'nice_loc': None,                   # As above, for the Unix `nice` program.
     'plugins_loc': 'plugins/',          # plugins directory, either absolute, or relative to the script's home dir
 
+    # saving-related constants
     'UNSAFE_use_pickle_save': False,    # Use much faster, but unsafe, save format.
     'UNSAFE_allow_pickle_load': False,  # Allow pickled save files to be loaded. Must be True if the above is.
     'UNSAFE_pickle_version': -1,        # Zero to five (as of Py 3.8), or else -1 to use the highest version.

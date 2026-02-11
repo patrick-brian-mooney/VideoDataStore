@@ -99,24 +99,52 @@ def _needs_codec_change(ffmpeg_output: str) -> Tuple[bool, bool]:
     return ret_video, ret_audio
 
 
-def _size_is_acceptable(new_size: int,
-                        old_size: int,
-                        allow_size_increase: bool,
-                        ignore_size_of_decrease: bool = False) -> bool:
+def _size_is_acceptable(old_file: Path,
+                        new_file: Path,
+                        metadata: dict,
+                        is_single_pass: bool) -> bool:
     """Decide whether the NEW_SIZE of a processed file is acceptable, based on its
     OLD_SIZE and whether to ALLOW_SIZE_DECREASE. If IGNORE_SIZE_OF_DECREASE is True,
     any decrease, or equality of OLD_SIZE with NEW_SIZE, is considered to be good
     enough; otherwise, the amount by which NEW_SIZE has to be less than OLD_SIZE to
     be acceptable is controlled by the max_postcomp_size_ratio preference setting.
     """
-    if allow_size_increase:
+    assert isinstance(old_file, Path)
+    assert old_file.is_file()
+    assert isinstance(new_file, Path)
+    assert new_file.is_file()
+    assert isinstance(metadata, dict)
+
+    if metadata['next_processing_params']['allow_size_increase']:
         return True
+
+    old_size = metadata['file_metadata']['st_size']
+    new_size = new_file.stat().st_size
+    ignore_size_of_decrease = metadata['next_processing_params']['allow_size_increase'] if is_single_pass else True
+
+    if (pref('ignore_video_increase_when_filtering') or pref('ignore_audio_increase_when_filtering') or
+            pref('ignore_size_increase_when_filtering')):
+        vf_chain = fu.get_video_filterchain(metadata['next_processing'])
+        af_chain = fu.get_audio_filterchain(metadata['next_processing'])
+
+        if pref('ignore_size_increase_when_filtering') and (af_chain or vf_chain):
+            return True
+
+        if pref('ignore_video_increase_when_filtering') and vf_chain:
+            new_size = new_size - fu.get_data_type_size_within_media_file(new_file, 'video')
+            old_size = old_size - fu.get_data_type_size_within_media_file(old_file, 'video')
+
+        if pref('ignore_audio_increase_when_filtering') and af_chain:
+            new_size = new_size - fu.get_data_type_size_within_media_file(new_file, 'audio')
+            old_size = old_size - fu.get_data_type_size_within_media_file(old_file, 'audio')
+
     if new_size > old_size:
         return False
     if ignore_size_of_decrease:
         return True
     if new_size <= (pref('max_postcomp_size_ratio') * old_size):
         return True
+
     return False
 
 
@@ -185,11 +213,15 @@ def _handle_processing_error(which_db: 'MetadataStore',
         handled = True
 
     if ERR_CANNOT_FILTER_WHEN_COPYING in low_output:
-        if fu.is_only_copying_video(params):
+        if fu.is_only_copying_video(params) and fu.get_video_filterchain(params):
             params = fu.set_argument_parameter(params, '-vcodec', pref('default_video_codec'))
-        if fu.is_only_copying_audio(params):
-            params = fu.set_argument_parameter(params, '-acodec', None)
-            params.extend(['-acodec', pref('default_audio_codec'), '-q:a', '2'])
+            print("   ... specifying default video codec for use on next run!")
+            handled = True
+        if fu.is_only_copying_audio(params) and fu.get_audio_filterchain(params):
+            params = fu.set_argument_parameter(params, '-acodec', pref('default_audio_codec'))
+            params = fu.set_argument_parameter(params, '-q:a', '2')
+            print("   ... specifying default audio codec for use on next run!")
+            handled = True
 
     if ERR_NO_OUTPUT_FORMAT_FOUND in low_output:
         # If we haven't found another strategy for dealing with this problem yet, give up on processing this file.
@@ -273,10 +305,7 @@ def _simple_video_process(which_db: 'MetadataStore',
         return False
 
     # Check for, and handle, success
-    ignore = which_db[which_file]['next_processing_params']['allow_size_increase']
-    if _size_is_acceptable(outfile.stat().st_size, which_db[which_file]['file_metadata']['st_size'],
-                           allow_size_increase=ignore,
-                           ignore_size_of_decrease=ignore):
+    if _size_is_acceptable(which_file, outfile, which_db[which_file], True):
         which_db[which_file]['next_processing'] = [][:]
         del which_db[which_file]['next_processing_params']
         successful = True
@@ -286,7 +315,7 @@ def _simple_video_process(which_db: 'MetadataStore',
             outfile.replace(which_file)
             os.utime(which_file, (st_data.st_atime, which_db[which_file]['original_mdate']))
             _ = which_db.get_filesystem_metadata(which_file, suppress_write=True)       # Force metadata update.
-            md = which_db.get_movie_metadata(which_file, suppress_write=True)            # Ditto.
+            md = which_db.get_movie_metadata(which_file, suppress_write=True)           # Ditto.
 
             if md['video_streams'] and not fu.is_only_copying_video(arguments):
                 which_db[which_file]['recompressed'] = True
@@ -299,9 +328,7 @@ def _simple_video_process(which_db: 'MetadataStore',
     else:
         pass            # just a debugger breakpoint
 
-    if successful:      # fixme! Just use the negative formulation and eliminate two lines, jeez!
-        pass
-    else:
+    if not successful:
         if (outfile.exists()) and (outfile.is_file()):
             outfile.unlink()
     return successful
@@ -358,11 +385,7 @@ def _two_pass_video_process(which_db: 'MetadataStore',
                 outfile.unlink()
             return False
 
-        allow = which_db[which_file]['next_processing_params']['allow_size_increase']
-        if _size_is_acceptable(new_size=outfile.stat().st_size,
-                               old_size=which_db[which_file]['file_metadata']['st_size'],
-                               allow_size_increase=allow,
-                               ignore_size_of_decrease=True):
+        if _size_is_acceptable(which_file, outfile, which_db[which_file], False):
             try:
                 st_data = which_file.stat()
                 outfile.replace(which_file)
@@ -394,11 +417,10 @@ def _two_pass_video_process(which_db: 'MetadataStore',
                 pass
             return True
         else:
-            if os.path.getsize(outfile) >= os.path.getsize(which_file):
-                # If, despite everything, we've produced a larger file, delete it and signal failure.
-                outfile.unlink()
-                print("ERROR! Recompressed file does not save any space! Keeping original ...")
-                return False
+            # If, despite everything, we've produced a larger file, delete it and signal failure.
+            outfile.unlink()
+            print("ERROR! Recompressed file does not save any space! Keeping original ...")
+            return False
 
     except Exception as errrr:
         print("Unable to process! The system said: %s" % errrr)
@@ -1051,7 +1073,6 @@ def _read_movie_metadata_from_file(which_file: Path) -> dict:
         except (ValueError,):        # Only two comma-sep items in list?
             d, br = [i.strip() for i in duration_line.split(',')]
 
-        # FIXME! .lstrip() doesn't strip the specified string, but all the characters in it! Works for now, tho.
         ret['length'] = d[len("duration:"):].strip().casefold()
         ret['bitrate'] = br[len("bitrate:"):].strip().casefold()
         if ret['bitrate'].endswith('kb/s'):
@@ -1590,7 +1611,7 @@ class MetadataStore(collections.abc.MutableMapping):
             if 'movie_metadata' in self[which_file]:
                 if 'cache_size' in self[which_file]['movie_metadata']:
                     if which_file.stat().st_size == self[which_file]['movie_metadata']['cache_size']:
-                        return self.validate_movie_metadata(self, self[which_file]['movie_metadata'],
+                        return self.validate_movie_metadata(self[which_file]['movie_metadata'],
                                                             suppress_write=suppress_write)
         ret = _read_movie_metadata_from_file(which_file)
         if which_file in self:
@@ -2274,7 +2295,7 @@ class MetadataStore(collections.abc.MutableMapping):
         return fu.get_video_filterchain(self[which_file]['next_processing'])
 
     def af_filterchain_as_dict(self, which_file: Path) -> fu.FilterChain:
-        """Get a dictionary-like represention of the filterchain for the currently
+        """Get a dictionary-like representation of the filterchain for the currently
         specified -af options for WHICH_FILE, or an empty dictionary if none are
         currently specified.
         """
@@ -3271,6 +3292,12 @@ if __name__ == "__main__":
                                1, fu.Accuracy.ACCURATE)[0]
 
         print(f"{acc:,}", '\t', f"{inacc:,}", '\t', f"{abs(acc-inacc):,}", '\t', f"{100 * (abs(acc-inacc)/acc)} %")
+
+        very_acc = fu.get_stream_size(Path("""/home/patrick/Photos/2025-10-31/2025-10-27_00_01_45_1.mp4"""),
+                                      1, fu.Accuracy.VERY)[0]
+        print(f"{very_acc:,}", '\t', f"{inacc:,}", '\t', f"{abs(very_acc-inacc)}", '\t', f"{100 * (abs(very_acc-inacc) / very_acc)} %")
+        print(f"{very_acc:,}", '\t', f"{acc:,}", '\t', f"{abs(very_acc-acc)}", '\t', f"{100 * (abs(very_acc-acc) / very_acc)} %")
+
         import sys
         sys.exit()
 
