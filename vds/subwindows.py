@@ -1791,6 +1791,9 @@ class ProcessingQueueWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         # now, create window widgets
         content = ttk.Frame(self, padding=5)
         button_frame = ttk.Frame(content)
+        self.status_bar = gu.StatusBar(self, initial_messages=('Analyzing database ...',))
+        self.status_bar.pack(side=tk.BOTTOM, expand=tk.NO, fill=tk.X)
+
         self.refresh_button = ttk.Button(button_frame, text="Refresh", command=self.rebuild_processing_list)
         self.refresh_button.pack(side=tk.RIGHT)
         self.process_button = ttk.Button(button_frame, text="Process files ...", command=self.do_batch_process)
@@ -1814,6 +1817,10 @@ class ProcessingQueueWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
 
     def rebuild_processing_list(self) -> None:
         self.processing_list.rebuild_list()
+
+        num = len(self.processing_list.get_children())
+        txt = f"{num} file{'s' if (num > 1) else ''} to process."
+        self.status_bar.set_text(txt, immediate=True)
 
     def delete_item(self) -> None:
         cur_sel = self.processing_list.selection()
@@ -2046,7 +2053,7 @@ class TagsTreeView(gu.FlexibleTreeview):
         superclass. For the FlexibleTreeview direct superclass, this makes sense; but we
         want to be able to pass an ITEM parameter here, because, unlike
         FlexibleTreeView, we have elements that have child elements. So we skip the
-        gatekeeper superclass function and delegate straight to Treeview's method
+        gatekeeper superclass function and delegate straight to Treeview's method.
         """
         return ttk.Treeview.get_children(self, item)
 

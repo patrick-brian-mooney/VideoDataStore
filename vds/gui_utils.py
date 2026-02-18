@@ -1497,6 +1497,13 @@ class StatusBar(ttk.Label):
         self.receptive = False
         self.after(1000 * int(pref('statusbar-delay')), self.rotate_text_queue)
 
+    def get_current_text(self) -> str:
+        """Get the text currently displayed in the status bar. Use with caution! The
+        returned value is simply a string, not a reference to anything, and will be out
+        of date if the status bar's text changes.
+        """
+        return self['text']
+
     def set_text(self, what_text: str,
                  immediate: bool = False) -> None:
         """Set the text in the window's status bar to WHAT_TEXT. If IMMEDIATE is True,
@@ -1603,6 +1610,69 @@ class ProcessingTreeView(FlexibleTreeview):
         self.empty_list()
         for f in [i for i in db if db[i]['next_processing']]:
             self.insert('', 'end', iid=f, text=f, values=(f, shlex.join(db[f]['next_processing'])))
+
+    def force_rebuild_list(self) -> None:
+        """When the user chooses to refresh the menu, we need to delegate to the parent's
+        rebuild_processing_list() method, because it also updates the status bar. This
+        is hacky and probably needs to be refactored. #FIXME
+        """
+        self.master.rebuild_processing_list()
+
+    def do_select_selected_files_in_main_window(self) -> None:
+        """Take each of the files that is selected in this TreeView and add it to the
+        selection in the main window, without deselecting anything already selected
+        in the main window.
+        """
+        sel = self.selection()
+        if sel:
+            self._root().video_list.scroller.the_list.selection_add(*sel)
+            self._root().video_list.scroller.the_list.see(list(sel)[0])
+
+    def do_cancel_file_processing(self) -> None:
+        """Cancel all processing plans for the selected files, after confirming this is
+        what the user really wants to do.
+        """
+        files = self.selection()
+        if not files:
+            cur_text = self.master.status_bar.get_text()
+            self.master.status_bar.set_text("No files to select in main window!", immediate=True)
+            self.master.status_bar.set_text(cur_text, immediate=False)
+            return
+
+        msg = (f"Are you SURE you want to completely abandon all processing plans for "
+               f"{len(files) if (len(files) > 1) else 'this'} file{'s' if (len(files) > 1) else ''}?")
+        if confirm_prompt(msg, parent=self.master):
+            mdata = self._root().displayed_database
+            for f in files:
+                mdata.clear_next_processing(f)
+                self.master.master.dispatch('EVENT_file_processing_parameters_change',
+                                            exception_windows=(self.master.master,))
+            self.master.master.force_rebuild_list()
+
+    def make_popups(self) -> None:
+        """Make the popup menu that's held in reserve for right-clicks.
+        """
+        self.column_body_popup = tk.Menu(self, tearoff=False)
+        self.column_body_popup.add_command(label="Select these files in main window",
+                                           command=self.do_select_selected_files_in_main_window)
+        self.column_body_popup.add_separator()
+        self.column_body_popup.add_command(label="Cancel processing for file(s) ...",
+                                           command=self.do_cancel_file_processing)
+        self.column_body_popup.add_separator()
+        self.column_body_popup.add_command(label="Refresh processing list", command=self.force_rebuild_list)
+        right_click_bind(self, self.popup)
+        # No need to inherit superclass's method here -- it only handles column heading right-clicks,
+        # and we don't have any column headings!
+
+    def popup(self, event: tk.Event):
+        """Pop up the popup menu.
+        """
+        region = self.identify("region", event.x, event.y)
+        if region == "heading":
+            FlexibleTreeview.popup(self, event)     # headings are handled by the superclass!
+        else:
+            self.column_body_popup.post(event.x_root, event.y_root)
+            self.column_body_popup.focus_set()
 
 
 if __name__ == "__main__":
