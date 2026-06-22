@@ -154,6 +154,10 @@ def set_crop(arguments: List[str],
 
     Returns a new list of arguments.
     """
+    assert isinstance(arguments, list)
+    assert all([isinstance(i, str) for i in arguments])
+    assert isinstance(crop_dimensions, utils.Rect)
+
     filters = FilterChain(arguments)
     filters.set_key_value_pair('crop', crop_dimensions.as_colon_delim())
     return filters.as_param_list()
@@ -639,7 +643,7 @@ class FilterChain(collections.abc.MutableMapping):
                 new_filterchain.append((item[0].strip(), value.strip()))
                 found = True
             else:
-                new_filterchain.append(tuple([i.strip() for i in item]))
+                new_filterchain.append(tuple([i.strip() if isinstance(i, str) else i for i in item]))
         if not found:
             if value:
                 new_filterchain.append((key.strip(), value.strip()))
@@ -1116,7 +1120,7 @@ def _get_inaccurate_stream_size(which_file: Path,
                                              _verbose=_verbose)
         elif _allow_very_accurate_fallback:
             warnings.warn(f'_get_inaccurate_stream_size() could not determine size of stream #{stream_num} in file '
-                          f'{which_file}. The system said: {err}. Falling back to _get_very_accurate_stream_size().')
+                          f'{which_file}. The system said: {errrr}. Falling back to _get_very_accurate_stream_size().')
             return _get_very_accurate_stream_size(which_file, stream_num, ffprobe_lines, stream_lines,
                                                   _allow_accurate_fallback=_allow_accurate_fallback,
                                                   _allow_inaccurate_fallback=False,

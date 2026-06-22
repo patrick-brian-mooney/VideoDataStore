@@ -445,7 +445,7 @@ def get_proc_file_suffix(which_file: Path,
     nothing in VideoDataStore currently produces this situation. But we can catch
     this problem later in error processing and force video output.
 
-    # FIXME: catch the above-mentioned problem in error processing and foce video
+    # FIXME: catch the above-mentioned problem in error processing and force video
     output on the next run.
     """
     f_mdata['next_processing_params'] = fu.default_processing_goals(**f_mdata['next_processing_params'])
@@ -2496,6 +2496,8 @@ class MetadataStore(collections.abc.MutableMapping):
         are already existing plans to crop, they are silently overwritten.
         """
         assert isinstance(which_file, Path)
+        assert isinstance(new_crop, utils.Rect)
+
         self.ensure_next_processing(which_file)
         self[which_file]['next_processing'] = fu.set_crop(self[which_file]['next_processing'], new_crop)
 

@@ -756,7 +756,8 @@ def get_video_play_length(which_file: Path) -> str:
     """Use ffprobe to determine the video play length for WHICH_FILE. If the play time
     cannot be determined, return an empty string.
 
-    FIXME! We should probably be returning a numeric duration of some kind.
+    FIXME! We should probably be returning a numeric duration of some kind by
+    parsing the string we're currently returning.
     """
     data = run_process([pref('ffprobe_loc'), str(which_file)], print_output=False,
                        stderr=subprocess.PIPE, stdout=subprocess.PIPE).stderr
@@ -768,8 +769,7 @@ def get_video_play_length(which_file: Path) -> str:
     duration_line = [line for line in data if line.casefold().startswith('duration:')][0]
     d, _, br = [i.strip() for i in duration_line.split(',')]
 
-    # FIXME: .lstrip() doesn't strip the specified string, but the characters in it! Works for now, tho.
-    return d.casefold().lstrip("duration:").strip()
+    return d.casefold().lstrip("duration:").strip()     # FIXME: .lstrip() doesn't strip the specified string, but the characters in it! Works for now, tho.
 
 
 def get_file_size(which_file: Path) -> int:

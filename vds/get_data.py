@@ -277,11 +277,13 @@ def nonpositive_number_validator_func(value: Any) -> bool:
     number, or False otherwise.
     """
     try:
-        assert float(value) <= 0        # FIXME! We shouldn't be using assertions to check runtime conditions like this! All these validators will break if run with python3 -O
-        return True
-    except (AssertionError, ValueError) as errrr:
-        gu.error_message_box(f"The value {value} is not zero or a negative number.", errrr)
-        return False
+        if float(value) <= 0:
+            return True
+    except (ValueError,) as errrr:
+        pass
+
+    gu.error_message_box(f"The value {value} is not zero or a negative number.", errrr)
+    return False
 
 
 def file_exists_validator(value: Any) -> bool:
@@ -290,12 +292,13 @@ def file_exists_validator(value: Any) -> bool:
     """
     try:
         p = value if (isinstance(value, Path)) else Path(value)
-        assert p.exists()
-        assert p.is_file()
-        return True
-    except (TypeError, AssertionError) as errrr:
-        gu.error_message_box(f"The value {value} is not a path to an existing file.", errrr)
-        return False
+        if p.exists() and p.is_file():
+            return True
+    except (TypeError,) as errrr:
+        pass
+
+    gu.error_message_box(f"The value {value} is not a path to an existing file.", errrr)
+    return False
 
 
 def directory_exists_validator(value: Any) -> bool:
@@ -303,12 +306,14 @@ def directory_exists_validator(value: Any) -> bool:
     Path to a real directory that actually exists, or can be type-coerced to one.
     """
     try:
-        p = Path(value)
-        assert p.exists()
-        assert p.is_dir()
-        return True
-    except (TypeError, AssertionError) as errrr:
-        gu.error_message_box(f"The value {value} is not a path to an existing directory.", errrr)
+        p = value if isinstance(value, Path) else Path(value)
+        if p.exists() and p.is_dir():
+            return True
+    except (TypeError,) as errrr:
+        pass
+
+    gu.error_message_box(f"The value {value} is not a path to an existing directory.", errrr)
+    return False
 
 
 def executable_file_validator(value: Any) -> bool:
@@ -317,9 +322,11 @@ def executable_file_validator(value: Any) -> bool:
     """
     if not file_exists_validator(value):            # Will have reported an error already.
         return False
+
     if not os.access(str(value), os.X_OK):
         gu.error_message_box(f"The file {value} does not seem to be an existing program!", None)
         return False
+
     return True
 
 
@@ -331,9 +338,11 @@ def blank_or_executable_file_validator(value: Any) -> bool:
     """
     if isinstance(value, Path):
         value = str(value)
+
     if isinstance(value, str):
         if not value.strip():
             return True
+
     return executable_file_validator(value)
 
 
@@ -343,6 +352,7 @@ def blank_or_positive_int_validator(value: Any) -> bool:
     """
     if not str(value).strip():
         return True
+
     return positive_integer_validator_func(value)
 
 

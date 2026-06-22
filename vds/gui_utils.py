@@ -375,6 +375,8 @@ def delete_video(which_database: mh.MetadataStore,
             if not confirm_prompt("Do you really want to to delete this entry from the database?"):
                 return
         del which_database[which_file]       # FIXME: offer to re-add if delete fails
+        BasicWindowMessagingMixIn.dispatch('EVENT_file_removed_from_db', which_file=which_file,
+                                           exception_windows=[parent_window, ] if parent_window else ())
         if not pref('delete_file_with_db_entry'):
             return
         if pref('confirm_file_deletion'):
@@ -510,6 +512,14 @@ class BasicWindowMessagingMixIn(abc.ABC):
         BasicWindowMessagingMixIn._print_warning(self, 'EVENT_file_deleted')
 
     @abc.abstractmethod
+    def EVENT_file_removed_from_db(self, which_file: Path) -> None:
+        """Function called when a file is removed from a database. NOT the same event as
+        a file being deleted from disk, though the two things frequently occur
+        together.
+        """
+        BasicWindowMessagingMixIn._print_warning(self, 'EVENT_file_removed_from_db')
+
+    @abc.abstractmethod
     def EVENT_file_change_on_disk(self, which_file: Path) -> None:
         """Function called when the program changes a file on disk.
         """
@@ -529,7 +539,7 @@ class BasicWindowMessagingMixIn(abc.ABC):
         BasicWindowMessagingMixIn._print_warning(self, 'EVENT_file_processing_parameters_change')
 
 
-# Wrapper classes to make Tkinter controls have a consistent interface so they can be called abstractly, and
+# Wrapper classes to make Tkinter controls have a consistent interface so they can be called abstractly, plus
 # some compound "widgets" used for data entry in gd.get_data_from_user(); some are also used elsewhere.
 class AbstractUnifiedWidget(metaclass=abc.ABCMeta):
     @abc.abstractmethod
@@ -1088,9 +1098,7 @@ class FlexibleTreeview(ttk.Treeview):
         """Sort the Treeview in COL order. If REVERSE is True, sort it in reversed COL
         order. Based partly on https://stackoverflow.com/a/1967793/5562328.
         """
-        try:
-            assert col in self['displaycolumns']
-        except AssertionError:
+        if col not in self['displaycolumns']:
             if len(self['displaycolumns']) > 0:
                 col = self['displaycolumns'][0]
             else:

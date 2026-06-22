@@ -223,13 +223,19 @@ class GraphicDisplayWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         self.destroy()
 
     # Now, the application-events handling mechanism.
+    def EVENT_file_removed_from_db(self, which_file: Path) -> None:
+        """If a file was removed from the database, treat it the same as the file being
+        deleted from disk.
+        """
+        self.EVENT_file_deleted(which_file)
+
     def EVENT_file_deleted(self, which_file: Path) -> None:
         """If the file we're displaying was deleted, destroy the window.
         """
         assert isinstance(which_file, Path)
 
         which_file = utils.relative_to_with_name(self._root().displayed_database.file_location, which_file)
-        if which_file == self.image_location:
+        if which_file.samefile(self.image_location):
             self.handle_close()
 
     def EVENT_filename_changed(self, old_name: Path,
@@ -716,6 +722,12 @@ def get_video_trim_size(parent_window: Optional[Union[Type[tk.Tk], Type[tk.Tople
             if which_file.samefile(self.which_video):
                 self.handle_cancel()
 
+        def EVENT_file_removed_from_db(self, which_file: Path) -> None:
+            """If a file was removed from the database, treat it the same as the file being
+            deleted from disk.
+            """
+            self.EVENT_file_deleted(which_file)
+
         def EVENT_filename_changed(self, old_name: Path,
                                    new_name: Path) -> None:
             """If the name of the video we're displaying has been updated, or the
@@ -746,7 +758,7 @@ def get_video_trim_size(parent_window: Optional[Union[Type[tk.Tk], Type[tk.Tople
             """
             assert isinstance(which_file, Path)     # intentionally ignore this event
 
-    box = TrimVideoSelectionWindow(parent=parent_window, video_loc=video_location,
+    box = TrimVideoSelectionWindow(parent=parent_window, video_loc=video_location,      # FIXME: try to implement ffmpeg -cropdetect
                                    title=f"Set trim size for {video_location.name}")
     box.lift()
     box.focus_set()
@@ -758,13 +770,16 @@ def get_video_trim_size(parent_window: Optional[Union[Type[tk.Tk], Type[tk.Tople
 @gu.trap_and_report_errors
 def schedule_frame_trim(parent_window: Union[Type[tk.Tk], Type[tk.Toplevel], Type[ttk.Frame], None],
                         database: 'MetadataStore',
-                        which_files: Iterable[Union[str, Path]]) -> None:
+                        which_files: Iterable[Union[str, Path]]) -> int:
     """Allow the user to specify a geometry to which all frames in the video will be
     trimmed.
 
+    Returns the number of files whose database information was changed (which may be
+    zero if the user canceled the operation).
+
     FIXME! Do we want to do a hard crop instead of a soft crop? https://video.stackexchange.com/a/4571
     """
-    changed = False
+    changed = 0
     try:
         for f in which_files:
             new_dim = get_video_trim_size(parent_window, f)
@@ -773,9 +788,11 @@ def schedule_frame_trim(parent_window: Union[Type[tk.Tk], Type[tk.Toplevel], Typ
                 database.set_vf_option(f, 'crop', new_dim.as_colon_delim(), before=('scale',), suppress_write=True)
                 database.validate_crop_dimensions(f)
                 changed = True
+
     finally:
         if changed:
             database.write_data()
+        return changed
 
 
 class ProcessingHistoryWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
@@ -869,6 +886,12 @@ class ProcessingHistoryWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         if which_file.samefile(self.which_file):
             self.close_window()
 
+    def EVENT_file_removed_from_db(self, which_file: Path) -> None:
+        """If a file was removed from the database, treat it the same as the file being
+        deleted from disk.
+        """
+        self.EVENT_file_deleted(which_file)
+
     def EVENT_file_change_on_disk(self, which_file: Path) -> None:
         """If the file whose change is being reported is the file whose info we're
         displaying, rebuild the list, in case it reflects things that have changed
@@ -890,7 +913,7 @@ class ProcessingHistoryWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
 
 
 class FileInfoWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
-    """Window allowing for the display and editing of the info for a single file.
+    """Window allowing for the display and editing of the info for a single file.       #FIXME! Window content doessn't stretch when window is resized
     """
     def __init__(self, which_file: Path,
                  which_database: mh.MetadataStore,
@@ -1003,20 +1026,20 @@ class FileInfoWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         self.originally_cached_label._setval(utils.time_str_from_timestamp(file_info['file_metadata']['cache_time']))
         self.cached_info_updated_label._setval(utils.time_str_from_timestamp(file_info['original_mdate']))
         self.last_modification_label._setval(utils.time_str_from_timestamp(file_info['file_metadata']['st_mtime']))
-        self.file_size_label._setval(f"{file_info['file_metadata']['st_size']} bytes")
-        self.media_playtime_label._setval(file_info['movie_metadata']['length'])
+        self.file_size_label._setval(f"{file_info['file_metadata'].get('st_size','???')} bytes")
+        self.media_playtime_label._setval(file_info['movie_metadata'].get('length', '???'))
 
-        self.media_bitrate_label._setval(file_info['movie_metadata']['bitrate'])
-        self.total_num_streams._setval(len(file_info['movie_metadata']['all_streams']))
-        self.num_audio_streams._setval(file_info['movie_metadata']['audio stream count'])
-        self.audio_sample_rate_label._setval(file_info['movie_metadata']['audio sample rate'])
-        self.audio_channels_label._setval(file_info['movie_metadata']['audio channels'])
-        self.num_video_streams_label._setval(file_info['movie_metadata']['video stream count'])
-        self.vid_dimensions_label._setval(f"{file_info['movie_metadata']['frame width']} x"
-                                          f" {file_info['movie_metadata']['frame height']}")
+        self.media_bitrate_label._setval(file_info['movie_metadata'].get('bitrate', '???'))
+        self.total_num_streams._setval(len(file_info['movie_metadata'].get('all_streams', '???')))
+        self.num_audio_streams._setval(file_info['movie_metadata'].get('audio stream count', '???'))
+        self.audio_sample_rate_label._setval(file_info['movie_metadata'].get('audio sample rate', '???'))
+        self.audio_channels_label._setval(file_info['movie_metadata'].get('audio channels', '???'))
+        self.num_video_streams_label._setval(file_info['movie_metadata'].get('video stream count', '???'))
+        self.vid_dimensions_label._setval(f"{file_info['movie_metadata'].get('frame width', '???')} x"
+                                          f" {file_info['movie_metadata'].get('frame height', '???')}")
 
-        self.recompressed_label._setval(file_info['recompressed'] if 'recompressed' in file_info else False)
-        inc_tagged_str = str(file_info['incrementally_tagged'] if 'incrementally_tagged' in file_info else False)
+        self.recompressed_label._setval(file_info.get('recompressed', False))
+        inc_tagged_str = str(file_info.get('incrementally_tagged', False))
         if ('incremental_temp_skip' in file_info) and (file_info['incremental_temp_skip']):
             inc_tagged_str += " (skipped during this tagging pass)"
         self.incremental_tag_label._setval(inc_tagged_str)
@@ -1212,7 +1235,7 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         self.title(f"Tagging {db.file_location.name}")
 
         preferred_files = set(f if isinstance(f, str) else str(f) for f in preferred_files)
-        f_to_skip = [f for f in files_to_tag if db[f].get('incremental_temp_skip')]
+        f_to_skip = [f for f in files_to_tag if (('incremental_temp_skip' in db[f]) and db[f]['incremental_temp_skip'])]
         self.files_to_skip = [f if (isinstance(f, str)) else str(f) for f in f_to_skip]
         self.files_to_skip.sort(key=lambda i: i in preferred_files, reverse=True)
         # testing for inclusion is a set is much faster than in a list, so build a set to test
@@ -1278,7 +1301,7 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         schedule_menu.add_separator()
         schedule_menu.add_command(label="Schedule audio removal ...", command=self.schedule_audio_removal)
         schedule_menu.add_command(label="Schedule audio downsampling ...", command=self.schedule_audio_downsampling)
-        schedule_menu.add_command(label="Schedule video resize ...", command=lambda: self.schedule_video_resize)
+        schedule_menu.add_command(label="Schedule video resize ...", command=self.schedule_video_resize)
         schedule_menu.add_separator()
 
         menu_resize = tk.Menu(schedule_menu, tearoff=pref('allow-tearoffs'))
@@ -1442,10 +1465,10 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
     def schedule_frame_trim(self) -> None:
         """A convenience wrapper for the friendly version in gui_utils.
         """
-        schedule_frame_trim(self, self.database_to_modify, [self.current_file])
-        gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_processing_parameters_change', self.current_file,
-                                              exception_windows=(self,))
-        self._root().set_window_status(f"Scheduled video frame trim for {self.current_file}.", True, True)  #FIXME! Don't set status if user canceled operation!
+        if schedule_frame_trim(self, self.database_to_modify, [self.current_file]):
+            gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_processing_parameters_change',
+                                                  self.current_file, exception_windows=(self,))
+            self._root().set_window_status(f"Scheduled video frame trim for {self.current_file}.", True, True)
 
 
     @gu.trap_and_report_errors
@@ -1728,6 +1751,12 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
             self.display_next_file()
         self.update_status_labels()
 
+    def EVENT_file_removed_from_db(self, which_file: Path) -> None:
+        """If a file was removed from the database, treat it the same as the file being
+        deleted from disk.
+        """
+        self.EVENT_file_deleted(which_file)
+
     def EVENT_filename_changed(self, old_name: Path,
                                new_name: Path) -> None:
         """Handle the 'file renaming' event bY checking to see if (a) the file renamed
@@ -1890,6 +1919,12 @@ class ProcessingQueueWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         assert isinstance(which_file, Path)
         self.rebuild_processing_list()
 
+    def EVENT_file_removed_from_db(self, which_file: Path) -> None:
+        """If a file was removed from the database, treat it the same as the file being
+        deleted from disk.
+        """
+        self.EVENT_file_deleted(which_file)
+
     def EVENT_filename_changed(self, old_name: Path,
                                new_name: Path) -> None:
         assert isinstance(old_name, Path)
@@ -1969,6 +2004,12 @@ class TagsInDatabaseWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
     # And now the handlers for app events required by the BasicWindowMessagingMixIn protocol
     def EVENT_file_deleted(self, which_file: Path) -> None:
         assert isinstance(which_file, Path)         # intentionally ignore this event.
+
+    def EVENT_file_removed_from_db(self, which_file: Path) -> None:
+        """If a file was removed from the database, treat it the same as the file being
+        deleted from disk.
+        """
+        self.EVENT_file_deleted(which_file)
 
     def EVENT_filename_changed(self, old_name: Path,
                                new_name: Path) -> None:
@@ -2158,7 +2199,8 @@ class TagsTreeView(gu.FlexibleTreeview):
 def do_volume_change(media_loc: Path,
                      which_db: 'MetadataStore',
                      parent: Optional[Union[Type[tk.Tk], Type[tk.Toplevel], Type[ttk.Frame]]] = None) -> None:
-    """Allow the user to adjust the volume of the file specified by the MEDIA_FILE parameter. #FIXME: better docstring
+    """Present a dialog box allowing the user to schedule a linear boost to the
+    volume of the media file.
     """
     # FIXME! We should just bail out on files with no audio data, rather than trying to analyze them.
 
@@ -2302,6 +2344,12 @@ def do_volume_change(media_loc: Path,
             self.destroy()
 
         # and handlers for the BasicWindowMessagingMixIn protocol
+        def EVENT_file_removed_from_db(self, which_file: Path) -> None:
+            """If a file was removed from the database, treat it the same as the file being
+            deleted from disk.
+            """
+            self.EVENT_file_deleted(which_file)
+
         def EVENT_file_deleted(self, which_file: Path) -> None:
             """If the file we're displaying was deleted, destroy the window.
             """

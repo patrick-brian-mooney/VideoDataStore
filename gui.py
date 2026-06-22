@@ -347,8 +347,12 @@ class MainTreeview(gu.FlexibleTreeview):
     def schedule_frame_trim(self) -> None:
         """A convenience wrapper for the friendly version in gui_utils.
         """
-        subwindows.schedule_frame_trim(self._root(), self._root().displayed_database,
-                                       self.master.master.master.yield_current_selection())
+        if subwindows.schedule_frame_trim(self._root(), self._root().displayed_database,
+                                          self.master.master.master.yield_current_selection()):
+            self._root().set_window_status("Scheduled file(s) for frame size trimming.",
+                                           immediate=True, then_set_default=True)
+        else:
+            self._root().set_window_status_to_canceled()
 
     @gu.trap_and_report_errors
     def schedule_video_rotation(self, how_much: int) -> None:
@@ -1089,7 +1093,13 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
 
     # And now the handlers for app events required by BasicWindowMessagingMixIn
     def EVENT_file_deleted(self, which_file: Path) -> None:
-        """Remove the deleted file from the file list.
+        """Remove the file from the file list, since it no longer exists.
+        """
+        assert isinstance(which_file, Path)
+        self.video_list.scroller.delete_list_item(str(which_file))
+
+    def EVENT_file_removed_from_db(self, which_file: Path) -> None:
+        """Remove the file from the file list, since it's no longer in the database
         """
         assert isinstance(which_file, Path)
         self.video_list.scroller.delete_list_item(str(which_file))
@@ -1659,13 +1669,12 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
             self.subwindows['incremental tag'].lift()
         else:
             files_to_tag = gd.get_incremental_tag_mode(self.displayed_database)
-            if not files_to_tag:
-                return
             db = self.displayed_database
             pruned_files = [f for f in files_to_tag if ('incrementally_tagged' not in db[f]) or
                             (not db[f]['incrementally_tagged'])]
             if not pruned_files:
-                gu.error_message_box('There are no files that need to be incrementally tagged in this database!', None)
+                self._root().status_bar.set_text("No files need to be incrementally tagged in this database!",
+                                                 immediate=True)
                 return
             w = subwindows.MultiFileTaggingWindow(files_to_tag=pruned_files,
                                                   db=self.displayed_database,
@@ -2782,10 +2791,12 @@ def parse_args(args: Sequence[str]) -> MainWindow:
         current = params.pop(0)
         try:
             if mh._unpack_database(current):        # FIXME! This is a shabby proxy: uses "Can de-jsonify (or maybe unpickle) a bzipped data file" to determine if something is a VDS database!
-                print(f"ERROR! Only one database can be specified on the command line.\n{current} is the second database specified.")
+                print(f"ERROR! Only one database can be specified on the command line.\n{current} is the second "
+                      f"database specified.")
                 if guessed:
-                    print(f"    (Note: the first database was {db}, which was inferred automatically from your first command-line argument, {first}.")
-                    print(f"    (If this is incorrect, try specifying the database explicitly as the first parameter.)")
+                    print(f"    (Note: the first database was {db}, which was inferred automatically from your first "
+                          f"command-line argument, {first}.\n    (If this is incorrect, try specifying the database "
+                          f"explicitly as the first parameter.)")
                 sys.exit(3)
         except (Exception,):        # mh._unpack_database can raise several errors if the file is not a database.
             pass                    # All of which we ignore, because we only accept non-database files at this point.
@@ -2809,7 +2820,7 @@ if __name__ == "__main__":
             '/home/patrick/Photos/2022-08-27/20220827_213524.mp4',
             '/home/patrick/Photos/2022-08-27/20220827_210541.mp4',
         ]).mainloop()
-    elif len(sys.argv) == 1:                                  # no file specified
+    elif len(sys.argv) == 1:                                # no file specified
         setup().mainloop()
     else:
         parse_args(sys.argv[1:]).mainloop()                 # parse_args will call & return the result of setup()
