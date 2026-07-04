@@ -166,7 +166,7 @@ class PrefsWindow(tk.Toplevel):
                      '"high-bitrate" for the purposes of the task, and will be re-encoded.'
                  },
                 {'label': 'kush_gauge_motion_prediction', 'kind': float, 'display': 'Kush constant',
-                 'validator': gd.positive_integer_validator_func,
+                 'validator': gd.positive_number_validator_func,
                  'tooltip':
                      'Controls how much motion (change between frames) to anticipate in a video when calculating the'
                      'bitrate it will need to have acceptable visual quality. This quantity is a multiplier: larger '
@@ -219,11 +219,19 @@ class PrefsWindow(tk.Toplevel):
                  },
                 {'label': 'proc_file_ext', 'kind': str, 'display': 'File type after video processing',
                  'validator': gd.is_valid_extension,
-                 'tooltip': 'The file extension for files that have been recompressed by VideoDatastore. ".mp4" '
-                            '(without quotes) is a good choice. It is important that the extension you choose '
+                 'tooltip': 'The default file extension for files that have been recompressed by VideoDatastore. '
+                            '".mp4" (without quotes) is a good choice. It is important that the extension you choose '
                             'represents a container format that can contain the audio and video codecs you choose '
                             'below — VideoDataStore currently makes no effort to verify this!'
                  },
+                {'label': 'try_keep_cur_container', 'kind': bool, 'display': 'Try to keep existing container format',
+                 'validator': None,
+                 'tooltip': 'If this is selected, VideoDataStore will first try to keep the same oontainer type for '
+                            'the enclosing file when re-processing media (nless the container type is listed as a '
+                            'deprecated container type on the "Media Specs" pane. Only if this fails will '
+                            'VideoDataStore try (on subsequent processing runs) to put the content into a new '
+                            'container. If this option is not selected, VideoDataStore will try to put the data into '
+                            'the preferred container type immediately on the first run.'},
                 {'label': 'default_video_codec', 'kind': str, 'display': 'Default video codec',
                  'validator': lambda value: gd.is_valid_encoding_codec(value, 'video'),
                  'tooltip': 'The video encoding codec to use. Anything other than "libx264" is still highly '
@@ -236,6 +244,14 @@ class PrefsWindow(tk.Toplevel):
                             ' highly experimental. For a list of valid codec choices for FFmpeg you have installed, see'
                             ' the "FFmpeg codec info" submenu in the Processing menu.'
                  },
+                {'label': 'default_subtitle_codec', 'kind': str, 'display': 'Default subtitle codec',
+                 'validator': lambda value: gd.is_valid_encoding_codec(value, 'subtitle'),
+                 'tooltip': 'The codec to be used when processing subtitle data. Note that VideoDataStore cannot '
+                            'convert some kinds of subtitle data into other types, and not all container formats can '
+                            'hold all types of subtitle data. For a list of valid codec choices for the FFmpeg you '
+                            'have installed, see the "FFmpeg codec info" submenu in the Processing menu. Good default '
+                            'choices are "mov_text" for .mp4 files, or "srt" (SubRip subtitles) or "ass" (Advanced'
+                            'SubStation) for .mkv files.'},
                 {'label': 'proc_audio_file_ext', 'kind': str, 'display': 'File type for audio files',
                  'validator': gd.is_valid_extension,
                  'tooltip': 'The file type to use for files that only contain audio. ".mp3" (without quotes) is a good '

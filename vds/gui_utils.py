@@ -717,10 +717,15 @@ class ShellQuotedParametersPane(ttk.Frame):
     def __init__(self, parent: Optional[Union[ttk.Frame, tk.Toplevel, tk.Tk]] = None,
                  suppress_label: bool = False,
                  suppress_note: bool = False, *pargs, **kwargs):
-        """A Frame containing widgets that, together, prompt the user for the data needed.
-           A PARENT Frame must be passed in, and a data_needed dictionary, which has the same
-           structure as is documented in the helper function get_data_from_user(), below.
-           """
+        """A Frame containing widgets that prompt the user for a set of parameters that
+        need to be entered as a set of shell-style quoted strings and are returned in a
+        list of strings.
+
+        A PARENT Frame (or similar widget) must be passed in. Unless SUPPRESS_LABEL is
+        True, prints the label_text defined on the class to the left of the entry
+        field. Unless SUPPRESS_NOTE is True, prints the note_text defined on the class
+        beneath the entry field.
+        """
         ttk.Frame.__init__(self, parent, *pargs, **kwargs)
 
         if not suppress_label:
@@ -805,6 +810,13 @@ class ProcessingParameterPane(ShellQuotedParametersPane, AbstractUnifiedWidget):
 
     def _setval(self, value: List[str]) -> None:
         self._set_params(value)
+
+
+class UnlabeledProcessingParameterPane(ProcessingParameterPane):
+    """Same as ProcessingParameterPane, but doesn't have the 'Parameters:' label before
+    the text-entry field.
+    """
+    label_text = ""
 
 
 class EditableListPane(ttk.Frame, AbstractUnifiedWidget):
@@ -1449,7 +1461,7 @@ class Tooltip:
     attached to a widget, and causes the attached tooltip to pop up when the mouse
     pointer hovers over the widget it's attached to.
 
-    Based on
+    Based partly on
     https://blog.finxter.com/5-best-ways-to-display-a-message-when-hovering-over-something-with-mouse-cursor-in-tkinter-python/
     """
     def __init__(self, widget, text):
@@ -1472,8 +1484,9 @@ class Tooltip:
         label.pack(ipadx=3)
 
     def leave(self, event=None):
-        if self.tooltip_window:
+        if self.tooltip_window:     # destroy the tooltip if mouse over anything besides itself the designated widget
             self.tooltip_window.destroy()
+            self.tooltip_window = None
 
 
 class StatusBar(ttk.Label):
@@ -1637,7 +1650,7 @@ class ProcessingTreeView(FlexibleTreeview):
             self._root().video_list.scroller.the_list.see(list(sel)[0])
 
     def do_cancel_file_processing(self) -> None:
-        """Cancel all processing plans for the selected files, after confirming this is
+        """Cancel all processing plans for the selected file(s), after confirming this is
         what the user really wants to do.
         """
         files = self.selection()
@@ -1653,8 +1666,9 @@ class ProcessingTreeView(FlexibleTreeview):
             mdata = self._root().displayed_database
             for f in files:
                 mdata.clear_next_processing(f)
-                self.master.master.dispatch('EVENT_file_processing_parameters_change',
-                                            exception_windows=(self.master.master,))
+                self.delete(f)      # Delete file from list of to-process files. FIXME! Check that this works
+                self._root().dispatch('EVENT_file_processing_parameters_change', which_file=f,
+                                      exception_windows=(self.master.master,))
             self.master.master.force_rebuild_list()
 
     def make_popups(self) -> None:

@@ -68,8 +68,10 @@ defaults = {
     'num_ffmpeg_threads': 2,            # Number of threads ffmpeg is allowed to use.
     'ffmpeg_preset': "slow",
     'proc_file_ext': '.mp4',            # Extension to use on re-encoded videos. Anything but .mp4 is VERY experimental.
+    'try_keep_cur_container': True,     # Try to keep the same filetype as the existing container on first try.
     'default_video_codec': 'libx264',   # codec name (as understood by ffmpeg) to use when re-encoding video
     'default_audio_codec': 'aac',       # codec name (as understood by ffmpeg) to use when re-encoding audio
+    'default_subtitle_codec': 'mov_text',   # codec name (as understood by ffmpeg) to use for subtitle data
     'nice_value': 15,                   # `nice` value to use when launching ffmpeg on systems with `nice` installed.
     'max-consecutive-batch-errors': 20, # If > 0, stop batch processing after many consecutive processing failures.
     'proc_audio_file_ext': '.mp3',      # Extension for re-encoded audio. anything but '.mp3' is experimental!
@@ -157,9 +159,6 @@ config_directories = [                  # directories in which we search for con
 ]
 
 
-# FIXME! we need a constant representing /dev/null, because on Windows, of course, it's just NUL to ffmpeg.
-
-
 def blank_settings_template() -> dict:
     """Create an empty settings template to track the settings for a new VideoDataStore.
     """
@@ -235,6 +234,21 @@ def get_max_file_name_length() -> int:
         pass
 
     raise RuntimeError(f"Unable to figure out maximum filename length on {platform.system()} {platform.release()}")
+
+
+def human_readable_file_size(bytes: int) -> str:
+    """Given a number of BYTES, return a string that provides a human-friendly
+    representation using larger-scale units if that's easier for a regular human to
+    understand. (E.g., human_readable_file_size(173122292) -> '165.1 MiB')
+    """
+    assert isinstance(bytes, int)
+
+    ret = bytes
+    for unit in ("bytes", "KiB", "MiB", "GiB", "TiB", "PiB", "EiB", "ZiB"):
+        if abs(ret) < 1024:
+            return f"{ret:3.1f} {unit}"
+        ret = ret / 1024
+    return f"{ret:3.1f} YiB"
 
 
 def _flatten_list(the_list: Iterable[Any]) -> Generator[Any, None, None]:

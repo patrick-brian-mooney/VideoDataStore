@@ -1422,7 +1422,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         actual data-writing operation to another thread so the main application thread
         can remain responsive.
         """
-        if not self.displayed_database:
+        if self.displayed_database is None:
             self._save_as()           # We'll wind up back here after the file dialog ...
             return                    # ... so by the time that call returns, we will have already saved.
         try:
@@ -1582,10 +1582,16 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
                                                                    'the new one. If this is checked, VDS will keep the '
                                                                    'new version even if it is larger on disk.'}})
         if data:
-            mh.schedule_hi_bitrate_downsizing(self.displayed_database, data['even if size goes up'],
-                                              add_callback=lambda p: gu.BasicWindowMessagingMixIn.dispatch(
-                                                  'EVENT_file_processing_parameters_change', p,
-                                                  exception_windows=(self,)))
+            count = mh.schedule_hi_bitrate_downsizing(self.displayed_database, data['even if size goes up'],
+                                                      add_callback=lambda p: gu.BasicWindowMessagingMixIn.dispatch(
+                                                          'EVENT_file_processing_parameters_change', p,
+                                                          exception_windows=(self,)))
+            if count:
+                self.set_window_status(f"Scheduled processing for {count} file{'s' if (count != 1) else ''}",
+                                       True, True)
+            else:
+                self.set_window_status("No high-bitrate files need downsizing!",
+                                       True, True)
         else:
             self.set_window_status_to_canceled(True)
 

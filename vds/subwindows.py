@@ -1026,8 +1026,16 @@ class FileInfoWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         self.originally_cached_label._setval(utils.time_str_from_timestamp(file_info['file_metadata']['cache_time']))
         self.cached_info_updated_label._setval(utils.time_str_from_timestamp(file_info['original_mdate']))
         self.last_modification_label._setval(utils.time_str_from_timestamp(file_info['file_metadata']['st_mtime']))
-        self.file_size_label._setval(f"{file_info['file_metadata'].get('st_size','???')} bytes")
         self.media_playtime_label._setval(file_info['movie_metadata'].get('length', '???'))
+
+        file_size = file_info['file_metadata'].get('st_size','???')
+        if isinstance(file_size, int):
+            size_label = f"{utils.human_readable_file_size(file_size)}"
+            if file_size >= 1024:
+                size_label += f" ({file_size:,} bytes)"
+        else:
+            size_label = f"{file_size}"     # the non-numeric '???' or whatever we have is the most informative option
+        self.file_size_label._setval(size_label)
 
         self.media_bitrate_label._setval(file_info['movie_metadata'].get('bitrate', '???'))
         self.total_num_streams._setval(len(file_info['movie_metadata'].get('all_streams', '???')))
@@ -1175,6 +1183,11 @@ class FileInfoWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         which_file = utils.relative_to_with_name(self.parent_window.displayed_database.file_location, which_file)
         if which_file == self.which_file:
             self.close_window()
+
+    def EVENT_file_removed_from_db(self, which_file: Path) -> None:
+        """Treat this the same as file deletion.
+        """
+        self.EVENT_file_deleted(which_file)
 
     def EVENT_filename_changed(self, old_name: Union[str, Path],
                                new_name: Path) -> None:
@@ -1848,7 +1861,7 @@ class ProcessingQueueWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         self.processing_list.rebuild_list()
 
         num = len(self.processing_list.get_children())
-        txt = f"{num} file{'s' if (num > 1) else ''} to process."
+        txt = f"{num} file{'' if (num == 1) else 's'} to process."
         self.status_bar.set_text(txt, immediate=True)
 
     def delete_item(self) -> None:
@@ -1876,16 +1889,89 @@ class ProcessingQueueWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         self.parent_window.set_window_status(f'Changing processing parameters for {len(cur_sel)} files ...')
 
         for i, f in enumerate(cur_sel, start=1):
+            next_params = self._root().displayed_database[f].get('next_processing_params', {})
             data = gd.get_data_from_user(data_needed={
-                'parameters': {
-                    'kind': gu.ProcessingParameterPane,
+                'Parameters': {
+                    'kind': gu.UnlabeledProcessingParameterPane,
                     'validator': None,
                     'initial': self.parent_window.displayed_database[f]['next_processing'],
                     'tooltip':
-                        'The exact processing parameters to use for this file on the next batch-processing run. '
-                        'Specifying incorrect or nonsensical parameters may cause video corruption or prevent the file '
-                        'from being processed at all!',
-                }}, window_title=f"Processing parameters for {f}:")
+                        'The exact processing parameters to use for this file on the next batch-processing run.\n'
+                        'Specifying incorrect or nonsensical parameters may cause video corruption or prevent\n'
+                        'the file from being processed at all!',
+                },
+                'Allow size increase': {
+                    'kind': bool,
+                    'validator': None,
+                    'initial': next_params.get('allow_size_increase', False),
+                    'tooltip':
+                        'Allow the processing plans for this file to count as successful even if the size of the file '
+                        'increases during processing, regardless of global settings.'
+                },
+                'Force video output': {
+                    'kind': bool,
+                    'validator': None,
+                    'initial': next_params.get('force_video_output', False),
+                    'tooltip':
+                        'Force the output to be wrapped in a video container, regardless of what the source contains '
+                        'or what processing occurs.'
+                },
+                'Force audio output': {
+                    'kind': bool,
+                    'validator': None,
+                    'initial': next_params.get('force_audio_output', False),
+                    'tooltip':
+                        'Force the output to be wrapped in an audio container, regardless of what the source contains '
+                        'or what processing occurs. (If the source file contains video or subtitle or other non-audio '
+                        'data and processing does not eliminated it, trying to force it into an audio container will '
+                        'likely cause processing to fail.)'
+                },
+                'First pass params': {
+                    'kind': bool,
+                    'validator': None,
+                    'initial': next_params.get('1st_pass_params', False),
+                    'tooltip':
+                        'Extra parameters to use during the first pass of a two-pass video process. Specifying this '
+                        'option forces two-pass processing and prevents VideoDataStore from trying to perform a '
+                        'simpler one-pass video process first.'
+                },
+                'Second pass params': {
+                    'kind': bool,
+                    'validator': None,
+                    'initial': next_params.get('2nd_pass_params', False),
+                    'tooltip':
+                        'Extra parameters to use during the second pass of a two-pass video process. Specifying this '
+                        'option forces two-pass processing and prevents VideoDataStore from trying to perform a '
+                        'simpler one-pass video process first.'
+                },
+                'Early params': {
+                    'kind': bool,
+                    'validator': None,
+                    'initial': next_params.get('early_params', False),
+                    'tooltip':
+                        'Parameters that appear early in the ffmpeg command line, even before the name of the file '
+                        'to be processed. (This parameter applies wither VideoDataStore is having ffmpeg perform one- '
+                        'or two-pass video processing.'
+                },
+                'Force output format': {
+                    'kind': str,
+                    'validator': gd.is_blank_or_valid_extension,
+                    'tooltip':
+                        'If not blank, this should be a file extension specifying the file type for the output file '
+                        'that will be created when this file is processed. Reasonable choices are .mp4 (MPEG Layer 4 '
+                        'video) or .mkv (Matroska video), or .mp3 (MPEG Layer 3 audio) for audio-only files. Leave '
+                        'this field blank to use the global preferences setting first and let VideoDataStore adjust '
+                        'it if necessary.'
+                },
+                '': {
+                    'kind': 'text',
+                    'validator': None,
+                    'initial': 'Supplying incorrect or nonsensical parameters to ffmpeg may\n'
+                               'cause the encoding process to fail or give strange results. Only\n'
+                               'edit these advanced parameters if you know what you are doing!'
+                }
+            }, window_title=f"Processing parameters for {f}:")
+
             if not data:
                 if (i == len(cur_sel)) or gu.ask_yes_or_no(title="Cancel parameter change?",
                                                            message="Do you want to abandon adusting parameters for "
@@ -1895,8 +1981,15 @@ class ProcessingQueueWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
                 else:
                     continue
             else:
-                self.parent_window.displayed_database[f]['next_processing'] = data['parameters']
-
+                self.parent_window.displayed_database[f]['next_processing'] = data['Parameters']
+                next_params['allow_size_increase'] = data['Allow size increase']
+                next_params['force_video_output'] = data['Force video output']
+                next_params['force_audio_output'] = data['Force audio output']
+                next_params['1st_pass_params'] = data['First pass params']
+                next_params['2nd_pass_params'] = data['Second pass params']
+                next_params['early_params'] = data['Early params']
+                if data['Force output format']:
+                    next_params['force_format'] = data['Force output format']
     def do_batch_process(self) -> None:
         num = self.parent_window.displayed_database.num_videos_to_process
         if gu.confirm_prompt(f"Begin processing {num} file" + ('s' if (num > 1) else '') + '?', parent=self):

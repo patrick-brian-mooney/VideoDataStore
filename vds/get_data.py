@@ -76,14 +76,26 @@ def is_valid_extension(value: Any) -> bool:
     otherwise.
     """
     try:
-        assert isinstance(value, str)
-        assert value.strip().startswith('.')
-        assert len(value.strip()) > 1
-    except (AssertionError,):
-        gu.error_message_box(f"A file extension needs to start with a dot and contain at least one more character!",
-                             None)
+        value = str(value)
+        if not value.strip().startswith('.'):
+            raise ValueError("A file extension must begin with a period!")
+        if not len(value.strip()) > 1:
+            raise ValueError("A file extension must contain at least one character after its initial period!")
+    except (TypeError, ValueError,) as errrr:
+        gu.error_message_box(f'"{value}" is not a valid file extension!', errrr)
         return False
     return True
+
+
+def is_blank_or_valid_extension(value: Any) -> bool:
+    """Return True if VALUE is a string that specifies a valid file extension, or if
+    it is blank; or False otherwise.
+    """
+    if not value:
+        return True
+    if not str(value).strip():
+        return True
+    return is_valid_extension(value)
 
 
 def ffmpeg_preset_validator_func(value: Any) -> bool:
@@ -100,17 +112,26 @@ def ffmpeg_preset_validator_func(value: Any) -> bool:
 
 
 def is_valid_encoding_codec(value: Any, kind: Literal['audio', 'video', 'subtitle', 'all']) -> bool:
+    """Checks to see if VALUE appears in FFmpeg's self-reported list of codecs that
+    can be used for encoding the specified KIND of data stream. This function also
+    allows the special value 'copy', which FFmpeg understands to have a special
+    meaning but which it doesn't report as a codec name.
+    """
     try:
         if not isinstance(value, str):
             value = str(value)
-        assert value.strip().casefold() in [i[1].strip().casefold() for i in fu.get_codecs(kind, 'encode')]
-    except (AssertionError, ValueError, TypeError,):
-        poss = utils.oxford_comma_list_of([i[1] for i in fu.get_codecs(kind, 'encode')],
-                                          quote_char='"')
-        gu.error_message_box(f'The value "{value}" is not a {kind} encodingcodec for the installed FFmpeg!',
-                             f'Allowable codec names are {poss}.')
-        return False
-    return True
+        if value.strip().casefold() in [i[1].strip().casefold() for i in fu.get_codecs(kind, 'encode')]:
+            return True
+        if value.strip().casefold() == 'copy':
+            return True
+    except (ValueError, TypeError,):
+        pass
+
+    poss = utils.oxford_comma_list_of([i[1] for i in fu.get_codecs(kind, 'encode')],
+                                      quote_char='"')
+    gu.error_message_box(f'The value "{value}" is not a {kind} encoding codec for the installed FFmpeg!',
+                         f'Allowable codec names are {poss}.')
+    return False
 
 
 def window_geometry_validator(value: Any) -> bool:
@@ -595,6 +616,13 @@ class DataGetter(ttk.Frame, gu.AbstractUnifiedWidget):
                     content_field.params_field.focus_set()
                     focus_given = True
 
+            elif constraints['kind'] == gu.UnlabeledProcessingParameterPane:
+                content_field = gu.UnlabeledProcessingParameterPane(grid)
+                content_field.grid(column=2, row=row_num, sticky=(tk.W + tk.E), columnspan=2)
+                if not focus_given:
+                    content_field.params_field.focus_set()
+                    focus_given = True
+
             elif constraints['kind'] == gu.FileTaggerPane:
                 content_field = gu.FileTaggerPane(grid, suppress_label=True)
                 content_field.grid(column=2, row=row_num, sticky=(tk.W + tk.E), columnspan=2)
@@ -1028,8 +1056,9 @@ def get_data_from_user(data_needed: Dict[str, dict],
     The data_needed dictionary:
         { 'label':
             { 'kind': type,         # currently allowed: float, int, str, bool, list, Path, Separator, FileTaggerPane,
-                                        # ProcessingParameterPane, EditableListPane, DataGetter, SoundResamplingPane,
-                                        # and the strings "text" and "pathdir,"
+                                        # ProcessingParameterPane, UnlabeledProcessingParameterPane,
+                                        # EditableListPane, DataGetter, SoundResamplingPane, and the strings
+                                        # "text" and "pathdir,"
               'validator': func,    # function to validate input , as described below; None is also a valid option.
               'initial': value,     # initial value for this label. Need not be specified (for most kinds).
               'masseuse': func,     # a function that, if present, is called to "massage" the entered data as the last
@@ -1058,7 +1087,8 @@ def get_data_from_user(data_needed: Dict[str, dict],
 
     The function assembles a pane to request the data and validates that it is of
     the requested type, or can be coerced to the specified type, before returning it
-    (after type coercion, if necessary).
+    (after type coercion, if necessary). Individual fields can be given additional
+    validation requirements, if necessary.
 
     If 'kind' is the list type, then the 'options' key *must* be specified, and must
     be a list. A combobox showing stringified versions of the elements of that list
@@ -1088,13 +1118,14 @@ def get_data_from_user(data_needed: Dict[str, dict],
     'validator' must be None, and 'initial' must be the text of the label to be
     displayed. The displayed label will still have a two-column setup, like the rest
     of the dialog box, along the form of [text of 'label']: [text of 'initial']. (If
-    [test of "label"] is a blank or whitespace-only string, it will be omitted, and
+    [text of "label"] is a blank or whitespace-only string, it will be omitted, and
     so will the colon; but the resulting [text of "initial"] text will still only
     be in the second column.)  The return value for the 'text' label will be the
     contents of the 'initial' field.
 
-    If 'kind' is the FileTaggerPane or ProcessingParameterPane types, that pane will
-    be created and its relevant data will be returned.
+    If 'kind' is the FileTaggerPane, ProcessingParameterPane, or
+    UnlabeledProcessingParameterPane type, a pane of that type will be created and
+    its relevant data will be returned.
 
     If 'kind' is the DataGetter class, then the "control" created will be another
     DataGetter pane that is a sub-pane of the top-level pane being created. In that

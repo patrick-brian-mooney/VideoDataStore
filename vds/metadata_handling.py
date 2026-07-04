@@ -23,17 +23,13 @@ import re
 import shlex
 import shutil
 import subprocess
-import tempfile
 import threading
 import time
 import uuid
 import warnings
 
-from enum import Enum
 from typing import Any, Callable, Dict, Generator, Iterable, Iterator, List, Literal, Optional, Tuple, Set, Union
 from pathlib import Path
-
-from humanfriendly import parse_size        # https://humanfriendly.readthedocs.io/en/latest/readme.html
 
 import vds.ffmpeg_utils as fu
 import vds.utils as utils
@@ -55,10 +51,13 @@ ERR_BAD_HEIGHT = 'height not divisible by'
 ERR_CANNOT_FILTER_WHEN_COPYING = "filtering and streamcopy cannot be used together"
 ERR_NO_OUTPUT_FORMAT_FOUND = "unable to find a suitable output format"
 ERR_BAD_WIDTH_OR_HEIGHT = re.compile(r"invalid too big or non positive size for width '(\d*)' or height '(\d*)'")
-
+ERR_TIMESTAMPS_UNSET = re.compile(r"timestamps are unset in a packet for stream (\d*). this is deprecated")
 
 # And also specify which codecs apply to which stream.
 known_audio_codecs, known_video_codecs, _ = fu.get_codec_lists()
+
+# And a constant to determine what we call /dev/null on this system when passing it to ffmpeg
+NULL = 'NUL' if utils.running_under_windows() else '/dev/null'
 
 
 def default_cmp_func(what: str) -> str:
@@ -75,7 +74,7 @@ def _needs_codec_change(ffmpeg_output: str) -> Tuple[bool, bool]:
     output of an FFmpeg invocation, returns a 2-tuple (video, audio) of booleans
     indicating whether the video codec and the audio codec (respectively) need to be
     switched to the default video and audio codec specified in the preferences.
-    """
+    """     # FIXME! We need to handle subtiltle-related codec errors, e.g. trying to copy text-based subs into .mp4!
     ret_video, ret_audio = False, False
     bad_codecs = set()
     for res in ERR_EXPERIMENTAL_CODEC_USAGE.findall(ffmpeg_output):
@@ -223,13 +222,6 @@ def _handle_processing_error(which_db: 'MetadataStore',
             print("   ... specifying default audio codec for use on next run!")
             handled = True
 
-    if ERR_NO_OUTPUT_FORMAT_FOUND in low_output:
-        # If we haven't found another strategy for dealing with this problem yet, give up on processing this file.
-        if not handled:
-            print("   ... abandoning attempt to process file!")
-            params = list()
-            handled = True
-
     if re.search(ERR_BAD_WIDTH_OR_HEIGHT, low_output):
         print("   ... validating crop rectangle ...")
         old_params = params[:]
@@ -237,6 +229,41 @@ def _handle_processing_error(which_db: 'MetadataStore',
         if params != old_params:
             print("      ... altered crop rectangle!")
         handled = True
+
+    if re.search(ERR_TIMESTAMPS_UNSET, low_output):
+        early = which_db[which_file]['next_processing_params'].get('early_params', list())
+        if (not early) or ('-fflags' not in ' '.join(early)):       # FIXME! This is all rather hacky and fragile.
+            print("   ... forcing timestamp reconstruction on next run ...")
+            early.extend(['-fflags', '+genpts'])                    # probably would be better to use a FilterChain
+            handled = True
+        elif ('-fflags' in ' '.join(early)) and ('+genpts' not in ' '.join(early)):
+            # FIXME: We should probably check that +genpts appears in the list item RIGHT AFTER -fflags
+            print("   ... forcing timestamp reconstruction on next run ...")
+            idx = early.index('-fflags')
+            if idx == (len(early) - 1):                             # we have a malformed list where -fflags is last
+                early.append('+genpts')                             # fix it by simply giving it an argument
+            else:
+                early[idx+1] += "+genpts"
+            handled = True
+        elif ('-fflags' in ' '.join(early)) and ('+genpts' in ' '.join(early)):
+            # FIXME: We should probably check that +genpts appears in the list item RIGHT AFTER -fflags
+            print("   ... forcing aggressive timestamp reconstruction on next run ...")
+            idx = early.index('+genpts')
+            early[idx] += '+igndts'
+            handled = True
+        else:
+            print("   ... no more strategies available for solving this problem!")
+            if handled:
+                print("   ...  fixing other problems may help fix it ...")
+            print("   ...  the file may be irreparably corrupt.")
+        which_db[which_file]['next_processing_params']['early_params'] = early
+
+    if ERR_NO_OUTPUT_FORMAT_FOUND in low_output:
+        # If we haven't found another strategy for dealing with this problem yet, give up on processing this file.
+        if not handled:
+            print("   ... abandoning attempt to process file!")
+            params = list()
+            handled = True
 
     if handled:
         which_db[which_file]['next_processing'] = params
@@ -284,8 +311,9 @@ def _simple_video_process(which_db: 'MetadataStore',
     if which_db[which_file]['movie_metadata']['video_streams']:
         if not fu.is_only_copying_video(arguments):
             arguments = fu.set_argument_parameter(arguments, '-crf', str(pref('single_CRF_value')))
-            print(f"\nPROCESSING: re-encoding {which_file.absolute().relative_to(metadata_location)} at constant rate"
-                  f" factor {pref('single_CRF_value')}")
+            print(f"\nPROCESSING: re-encoding {which_file.absolute().relative_to(metadata_location)} at constant rate "
+                  f"factor {pref('single_CRF_value')} and ffmpeg preset {pref('ffmpeg_preset')} "
+                  f"at {datetime.datetime.now()}")
         else:
             print(f"\nPROCESSING: copying video data from {which_file.absolute().relative_to(metadata_location)} to "
                   f"new container")
@@ -326,7 +354,7 @@ def _simple_video_process(which_db: 'MetadataStore',
             pass
 
     else:
-        pass            # just a debugger breakpoint
+        pass            # just a spot for a debugger breakpoint
 
     if not successful:
         if (outfile.exists()) and (outfile.is_file()):
@@ -345,20 +373,31 @@ def _two_pass_video_process(which_db: 'MetadataStore',
     assert isinstance(which_file, Path)
     assert isinstance(outfile, Path)
     metadata_location = which_db.file_location.parent if which_db.file_location else Path.cwd()
-    assert default_cmp_func(outfile.suffix) == pref('proc_file_ext')  # Currently, .mp4 is baked in below. #FIXME
+    ext = outfile.suffix.lstrip('.').casefold()
+
+    if outfile.suffix.lstrip('.').casefold() == 'mkv':
+        ffmpeg_format_desc = 'matroska'
+    elif outfile.suffix.lstrip('.').casefold() == 'mp4':
+        ffmpeg_format_desc = 'mp4'
+    elif outfile.suffix.lstrip('.').casefold() == 'mp3':
+        ffmpeg_format_desc = 'mp3'
+    else:
+        warnings.warn(f'Cannot figure out how to describe file extension .{ext} to ffmpeg! '
+                      f'Trying raw file extension, this way fail')
+        ffmpeg_format_desc = ext
 
     try:
         width, height = fu.get_video_dim_after_processing(which_db, which_file)
         bitrate = utils.kush_gauge(width, height)
 
         print(f"PROCESSING: first pass: {which_file.absolute().relative_to(metadata_location.parent)} at "
-              f"bitrate {bitrate}")
+              f"bitrate {bitrate} and ffmpeg preset {pref('ffmpeg_preset')} at {datetime.datetime.now()}")
         first_pass = initial_arguments[:]
         if 'next_processing_params' in which_db[which_file]:
             if '1st_pass_params' in which_db[which_file]['next_processing_params']:
                 first_pass += which_db[which_file]['next_processing_params']['1st_pass_params']
         first_pass += ["-c:v", pref('default_video_codec'), "-b:v", str(bitrate),
-                       "-pass", "1", "-an", "-f", "mp4", "/dev/null"]
+                       "-pass", "1", "-an", "-f", ffmpeg_format_desc, NULL]
 
         completed_process = utils.run_process(first_pass)
         print(completed_process.stdout)
@@ -367,13 +406,13 @@ def _two_pass_video_process(which_db: 'MetadataStore',
                                  return_code=completed_process.returncode, which_file=which_file, outfile=outfile)
 
         print(f"PROCESSING: second pass: {which_file.absolute().relative_to(metadata_location.parent)} "
-              f"at bitrate {bitrate}")
+              f"at bitrate {bitrate} and ffmpeg preset {pref('ffmpeg_preset')} at {datetime.datetime.now()}")
         second_pass = initial_arguments[:]
         if 'next_processing_params' in which_db[which_file]:
             if '2nd_pass_params' in which_db[which_file]['next_processing_params']:
                 second_pass += which_db[which_file]['next_processing_params']['2nd_pass_params']
         second_pass += ["-c:v", pref('default_video_codec'), "-b:v", str(bitrate),
-                        "-pass", "2", str(outfile)]
+                        "-pass", "2", "-f", ffmpeg_format_desc, str(outfile)]
 
         completed_process = utils.run_process(second_pass)
         if completed_process.returncode:
@@ -435,10 +474,8 @@ def _two_pass_video_process(which_db: 'MetadataStore',
 def get_proc_file_suffix(which_file: Path,
                          f_mdata: Dict) -> str:
     """Given WHICH_FILE, a Path to an existing media file tracked in the database; and
-    STREAMS, a list of streams in the file; and PROC_PARAMS, a list of string
-    arguments that will be passed as parameters to ffmpeg during processing, returns
-    a string indicating what the new file extension should be when WHICH_FILE is
-    reprocessed.
+    F_MDATA, the metadata for the file stored in the database, returns a string
+    indicating what the new file extension should be when WHICH_FILE is reprocessed.
 
     # FIXME: We don't deal here with the problem of an audio file getting a video
     stream added, requiring that we use a video container; in part this is because
@@ -449,14 +486,19 @@ def get_proc_file_suffix(which_file: Path,
     output on the next run.
     """
     f_mdata['next_processing_params'] = fu.default_processing_goals(**f_mdata['next_processing_params'])
-    if f_mdata['next_processing_params']['force_audio_output']: # Forcing audio output? Return our pref audio extension
+    if f_mdata['next_processing_params'].get('force_output_container'):
+        return f_mdata['next_processing_params'].get('force_output_container')
+    if pref('try_keep_cur_container'):
+        if which_file.suffix.casefold().lstrip('.') not in [i.casefold().lstrip('.') for i in pref('deprecated_containers')]:
+            return which_file.suffix
+    if f_mdata['next_processing_params']['force_audio_output']: # Forcing audio out? Return our pref'd audio extension
         return pref('proc_audio_file_ext')
     if f_mdata['next_processing_params']['force_video_output']: # Ditto for video
         return pref('proc_file_ext')
     if which_file.suffix in pref('known_audio_types'):  # If we're processing a file that is of a known audio type,
         return pref('proc_audio_file_ext')              # assume the output file will also be a known audio type.
 
-    return pref('proc_file_ext')        # If all else fails, assume we're creating a video file
+    return pref('proc_file_ext')                        # If all else fails, assume we're creating a video file
 
 
 def process_video(which_db: 'MetadataStore',
@@ -497,8 +539,11 @@ def process_video(which_db: 'MetadataStore',
             initial_arg = [pref('nice_loc'), '-n', str(pref('nice_value'))]
         else:
             initial_arg = list()
-        initial_arg.extend([pref('ffmpeg_loc'), '-y', '-threads', str(pref('num_ffmpeg_threads')),
-                            "-i", str(which_file)] + which_db[which_file]['next_processing'])
+        initial_arg.extend([pref('ffmpeg_loc'), '-y', '-threads', str(pref('num_ffmpeg_threads'))])
+        early_arg = which_db[which_file].get('next_processing_params', {}).get('early_params')
+        if early_arg:
+            initial_arg.extend(early_arg)
+        initial_arg.extend(["-i", str(which_file)] + which_db[which_file]['next_processing'])
 
         # Code that's about to be called makes a lot of assumptions that -acodec and -vcodec are only specified
         # once. First, check to make sure that's true, then check to make sure they're specified at all.
@@ -524,17 +569,21 @@ def process_video(which_db: 'MetadataStore',
             else:
                 initial_arg = fu.set_argument_parameter(initial_arg, '-acodec', 'copy')
 
+        # Currently we do nothing with subtitles, but we do want to copy existing subtitles to the processed file.
+        if not fu.get_argument_parameter(initial_arg, '-scodec'):
+            initial_arg = fu.set_argument_parameter(initial_arg, '-scodec', 'copy')
+
         print("Initial arguments to ffmpeg: " + shlex.join(initial_arg))
 
         if (utils.pref('try_single_pass_first') and _single_pass_possible(which_db, which_file) and
                 _simple_video_process(which_db, which_file, initial_arg, outfile)):
             new_size = os.path.getsize(which_file)      # OUTFILE has already been removed-by-renaming at this point.
             if old_size >= new_size:
-                print(f"Re-encoding saved {old_size - new_size} bytes, or "
+                print(f"Re-encoding saved {old_size - new_size:,} bytes, or "
                       f"{(100 * ((old_size - new_size) / old_size)):.3f}%, and took "
                       f"{(time.monotonic() - start_time)} seconds\n")
             else:
-                print(f"Re-encoding used an additional {new_size - old_size} bytes, or "
+                print(f"Re-encoding used an additional {new_size - old_size:,} bytes, or "
                       f"{(100 * ((new_size - old_size) / old_size)):.3f}%, and took "
                       f"{(time.monotonic() - start_time)} seconds\n")
             success = True
@@ -542,10 +591,10 @@ def process_video(which_db: 'MetadataStore',
         elif _two_pass_video_process(which_db, which_file, initial_arg, outfile):
             new_size = os.path.getsize(which_file)
             if old_size >= new_size:
-                print(f"Re-encoding saved {old_size - new_size} bytes, or"
+                print(f"Re-encoding saved {old_size - new_size:,} bytes, or"
                       f" {100 * ((old_size - new_size) / old_size):.3f}%")
             else:
-                print(f"Re-encoding used an additional {new_size - old_size} bytes, or"
+                print(f"Re-encoding used an additional {new_size - old_size:,} bytes, or"
                       f" {(100 * ((new_size - old_size) / old_size)):.3f}%\n")
             success = True
             return True
@@ -667,7 +716,7 @@ def process_videos(which_db: 'MetadataStore',
         nonlocal cancel
         cancel = True
 
-    if setup_proc:  # FIXME! Check that function annotation in this function for setup_proc is correct!
+    if setup_proc:
         setup_proc(do_cancel, len(videos_to_process))
 
     print("Beginning to process video queue at: " + datetime.datetime.now().isoformat())
@@ -3074,13 +3123,18 @@ def schedule_large_downsizing(which_store: MetadataStore,
 
 def schedule_hi_bitrate_downsizing(which_store: MetadataStore,
                                    even_if_size_increase: bool = False,
-                                   add_callback: Optional[Callable] = None) -> None:
+                                   add_callback: Optional[Callable] = None,
+                                   suppress_write: bool = False) -> int:
     """Convenience function: Go through videos with cached metadata and schedule those
     that use a high bitrate for downsampling on the next processing run.
 
     If ADD_CALLBACK is specified, it must be a function that takes a single
     parameter -- the path to a file -- and which will be called with the path to
     every file added to the to-process list.
+
+    Returns the number of videos detected as "high bitrate" and scheduled for
+    processing. Writes the database to disk if changes are made, unless
+    SUPPRESS_WRITE is True.
     """
     def find_hi_bitrate(p: Path, rec: dict) -> bool:
         """Evaluates whether a given video, based on its metadata, is exceeding its target
@@ -3105,18 +3159,26 @@ def schedule_hi_bitrate_downsizing(which_store: MetadataStore,
 
         return False
 
-    hi_bitrate_videos = which_store.select_videos_from_movie_metadata(find_hi_bitrate, exclude_recompressed_files=True)
-    for i, f in enumerate(hi_bitrate_videos):
-        which_store.schedule_video_resize(f, suppress_write=True)  # 'resize' is just as good as 'recompress' here.
-        if even_if_size_increase:
-            which_store[f]['next_processing_params']['allow_size_increase'] = True
-        if add_callback:
-            add_callback(f)
-        if ((i + 1) % 100 == 0) or ((i + 1) >= len(hi_bitrate_videos) - 3):
-            if i > 0:
-                which_store.write_data()
-            print("Scheduled %d of %d videos for recompression!" % (i + 1, len(hi_bitrate_videos)))
-    which_store.write_data()
+    try:
+        changed = 0
+        hi_bitrate_videos = which_store.select_videos_from_movie_metadata(find_hi_bitrate, exclude_recompressed_files=True)
+        for i, f in enumerate(hi_bitrate_videos):
+            which_store.schedule_video_resize(f, suppress_write=True)  # 'resize' is just as good as 'recompress' here.
+            if even_if_size_increase:
+                which_store[f]['next_processing_params']['allow_size_increase'] = True
+            if add_callback:
+                add_callback(f)
+            if ((i + 1) % 100 == 0) or ((i + 1) >= len(hi_bitrate_videos) - 3):
+                if i > 0:
+                    which_store.write_data()
+                print("Scheduled %d of %d videos for recompression!" % (i + 1, len(hi_bitrate_videos)))
+            changed += 1
+
+        return changed
+
+    finally:
+        if changed and not suppress_write:
+            which_store.write_data()
 
 
 def cli_cancel_chooser(which_file: Path) -> Literal['this', 'all']:

@@ -26,20 +26,20 @@ from vds.utils import pref
 from humanfriendly import parse_size
 
 
-
-@functools.lru_cache(256)
-def default_processing_goals(**kwargs) -> Dict[str, Union[bool]]:
+def default_processing_goals(**overrides) -> Dict[str, Union[bool, List[str], str]]:
     """Get a default "processing goals" dictionary. Fill in the dictionary based on
     keyword arguments that are passed in.
     """
-    return dict(collections.ChainMap(kwargs, {
+    return dict(collections.ChainMap(overrides, {
         'allow_size_increase': False,       # bool: OK for file size to increase after processing?
         'force_video_output': False,        # bool: force output to be video file?
         'force_audio_output': False,        # bool: force output to be audio file?
 
-        # Also used, but do not appear by default, and adding them would impact performance:
-        # '1st_pass_params': # List[str]: parameters added to the ffmpeg command line only on the 1st pass
-        # '2nd_pass_params': # List[str]: parameters added to the ffmpeg command line only on the 2nd pass
+        # Also used, but do not appear by default, and adding them would change the way processing happens:
+        # '1st_pass_params':    # List[str]: parameters added to the ffmpeg command line only on the 1st pass
+        # '2nd_pass_params':    # List[str]: parameters added to the ffmpeg command line only on the 2nd pass
+        # 'early_params':       # List[str]: parameters added to the command line before the filename
+        # 'force_format':       # str, a file extension beginning with a dot to force the output format
     }))
 
 
@@ -238,9 +238,9 @@ def validate_codec_specs(opts: List[str]) -> List[str]:
     Modifies the OPTS list in-place, then returns it.
     """
     for bad, replace in (('-c:a', '-acodec'), ('-codec:a', '-acodec'),
+                         ('-c:s', '-scodec'), ('-codec:s', '-scodec'),
                          ('-c:v', '-vcodec'), ('-codec:v', '-vcodec'),
-                         ('-filter:v', '-vf'), ('-filter:a', '-af'),
-                         ):
+                         ('-filter:v', '-vf'), ('-filter:a', '-af')):
         while bad in opts:
             where = opts.index(bad)
             opts[where] = replace
