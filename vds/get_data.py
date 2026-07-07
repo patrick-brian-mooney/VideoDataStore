@@ -102,8 +102,9 @@ def ffmpeg_preset_validator_func(value: Any) -> bool:
     try:
         if not isinstance(value, str):
             value = str(value)
-        assert value.strip().casefold() in fu.get_ffmpeg_presets()
-    except (AssertionError, ValueError, TypeError,):
+        if value.strip().casefold() not in fu.get_ffmpeg_presets():
+            raise ValueError
+    except (ValueError, TypeError,):
         poss = utils.oxford_comma_list_of(fu.get_ffmpeg_presets(), quote_char='"')
         gu.error_message_box(f'The value "{value}" is not a valid ffmpeg preset!',
                              f"""Allowable presets are {poss}.""")
@@ -154,10 +155,13 @@ def window_geometry_validator(value: Any) -> bool:
     """A valid Tkinter window geometry string has the format "WIDTHxHEIGHT±X±Y".
     """
     try:
-        assert isinstance(value, str), f"The value {value} is of type {value.__class__.__name__}, not a string!"
-        assert 'x' in value, f"A valid geometry must contain an 'x', but the value {value} does not contain one!"
-        assert '+' in value or '-' in value, (f"Valid geometries must include numbers separated by plus (+) or (-), but"
-                                              f" value {value} contains neither!")
+        if not isinstance(value, str):
+            raise ValueError(f"The value {value} is of type {value.__class__.__name__}, not a string!")
+        if 'x' not in value:
+            raise ValueError(f"A valid geometry must contain an 'x', but the value {value} does not contain one!")
+        if '+' not in value and '-' not in value:
+            raise ValueError (f"Valid geometries must include numbers separated by plus (+) or (-), but value "
+                              f"{value} contains neither!")
 
         value = value.strip().casefold()
         x_loc = value.index('x')
@@ -168,18 +172,23 @@ def window_geometry_validator(value: Any) -> bool:
                     if c == sep:
                         seps.append(i)
 
-        assert len(seps) == 2, (f"A valid geometry must have exactly two numbers preceded by plus (+) and minus (-) "
-                                f"signs, but the value {value} has {len(seps)}!")
+        if len(seps) != 2:
+            raise ValueError(f"A valid geometry must have exactly two numbers preceded by plus (+) and minus (-) "
+                             f"signs, but the value {value} has {len(seps)}!")
         seps.sort()
-        assert x_loc < seps[0], (f"A valid geometry needs to place its plus (+) and minus (-) signs AFTER the numbers "
-                                 f"separated by the 'x', but the value {value} does not honor this rule!")
-        assert (seps[0] - x_loc) >= 2, (f"A valid geometry must have at least one digit between its 'x' character and "
-                                        f"the first plus (+) or minus (-) sign!")
-        assert (seps[1] - seps[0]) >= 2, (f"A valid geometry must have at least one digit between its two plus (+) "
-                                          f"and/or minus (-) signs, but the value {value} does not honor this rule!")
-        assert (seps[1] + 1) != len(value), f"A valid geometry cannot end with a plus (+) or minus (-) sign!"
+        if x_loc >= seps[0]:
+            raise ValueError(f"A valid geometry needs to place its plus (+) and minus (-) signs AFTER the numbers "
+                             f"separated by the 'x', but the value {value} does not honor this rule!")
+        if (seps[0] - x_loc) < 2:
+            raise ValueError(f"A valid geometry must have at least one digit between its 'x' character and "
+                             f"the first plus (+) or minus (-) sign!")
+        if (seps[1] - seps[0]) < 2:
+            raise ValueError(f"A valid geometry must have at least one digit between its two plus (+) "
+                             f"and/or minus (-) signs, but the value {value} does not honor this rule!")
+        if (seps[1] + 1) == len(value):
+            raise ValueError(f"A valid geometry cannot end with a plus (+) or minus (-) sign!")
 
-    except (AssertionError, ValueError, TypeError) as errrr:
+    except (ValueError, TypeError) as errrr:
         gu.error_message_box(f'The value "{value}" is not a valid geometry description!', errrr)
         return False
     return True
@@ -228,10 +237,12 @@ def positive_integer_validator_func(value: Any) -> bool:
     a positive integer.
     """
     try:
-        assert int(value) > 0
-        assert abs(float(value) - int(value)) < 0.00000001
+        if int(value) <= 0:
+            raise ValueError
+        if abs(float(value) - int(value)) > 0.00000001:
+            raise ValueError
         return True
-    except (ValueError, AssertionError) as errrr:
+    except (ValueError,) as errrr:
         gu.error_message_box(f"The value {value} must be a positive integer.", errrr)
         return False
 
@@ -278,10 +289,10 @@ def nonnegative_integer_validator_func(value: Any) -> bool:
     """Like the above, but allows zero, as well.
     """
     try:
-        assert int(value) >= 0
-        assert abs(float(value) - int(value)) < 0.00000001
+        if (int(value) < 0) or (abs(float(value) - int(value)) > 0.00000001):
+            raise ValueError
         return True
-    except (ValueError, AssertionError) as errrr:
+    except (ValueError,) as errrr:
         gu.error_message_box(f"The value {value} must be a non-negative integer.", errrr)
         return False
 
@@ -291,9 +302,10 @@ def positive_number_validator_func(value: Any) -> bool:
     to be one.
     """
     try:
-        assert float(value) > 0
+        if float(value) <= 0:
+            raise ValueError
         return True
-    except (AssertionError, ValueError) as errrr:
+    except (ValueError,) as errrr:
         gu.error_message_box(f"The value {value} is not a positive number.", errrr)
         return False
 
@@ -302,9 +314,10 @@ def nonnegative_number_validator_func(value: Any) -> bool:
     """Like the above, but allows zero, too.
     """
     try:
-        assert float(value) >= 0
+        if float(value) < 0:
+            raise ValueError
         return True
-    except (AssertionError, ValueError) as errrr:
+    except (ValueError,) as errrr:
         gu.error_message_box(f"The value {value} is not zero or a positive number.", errrr)
         return False
 

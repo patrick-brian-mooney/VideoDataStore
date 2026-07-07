@@ -95,9 +95,9 @@ def get_argument_parameter(arguments: List[str],
     ARGUMENTS list, returns None.
     """
     try:
-        assert which_argument in arguments
+        if which_argument not in arguments: raise ValueError
         return arguments[1 + arguments.index(which_argument)]
-    except (IndexError, AssertionError, ValueError):
+    except (IndexError, ValueError):
         return None
 
 
