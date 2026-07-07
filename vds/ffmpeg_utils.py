@@ -40,6 +40,7 @@ def default_processing_goals(**overrides) -> Dict[str, Union[bool, List[str], st
         # '2nd_pass_params':    # List[str]: parameters added to the ffmpeg command line only on the 2nd pass
         # 'early_params':       # List[str]: parameters added to the command line before the filename
         # 'force_format':       # str, a file extension beginning with a dot to force the output format
+        # 'tune_type':          # specify the argument to ffmpeg's -tune parameter, if specified
     }))
 
 
@@ -670,7 +671,7 @@ class FilterChain(collections.abc.MutableMapping):
                            allow_repeated: bool = False,
                            before: Optional[Iterable[str]] = ()) -> None:
         """Set a key-value pair in the filterchain. Basically just a friendly interface
-        to __setitem__().
+        to __setitem__().           #FIXME! BEFORE is not working correctly!
         """
         self.__setitem__(key=key, value=value, allow_repeated=allow_repeated, before=before)
         self.clean_filterchain()
@@ -910,6 +911,26 @@ def get_ffmpeg_presets() -> List[str]:
         return list()
     line = relevant_lines[0]
     return line[line.index('possible presets:') + len('possible presets:'):].strip().split(' ')
+
+
+@functools.lru_cache(maxsize=8)
+def get_ffmpeg_tune_params() -> List[str]:
+    """Query ffmpeg to determine what -tune options it supports, and return them.
+
+    We cache the results the first time this function is called because the results
+    are highly unlikely to change on a particular run.
+
+    # FIXME! This is rather fragile, as it parses FFmpeg output directly.
+    """
+    data = utils.run_process([pref('ffmpeg_loc'), '-f', 'lavfi', '-i', 'nullsrc', '-c:v',
+                              'libx264', '-tune', 'help', '-f', 'mp4', '-'], print_output=False)
+    output = data.stdout.strip().casefold()
+    lines = [line.strip() for line in output.split('\n') if line.strip()]
+    relevant_lines = [lines for lines in lines if "possible tunes:" in lines]
+    if not relevant_lines:
+        return list()
+    line = relevant_lines[0]
+    return line[line.index('possible tunes:') + len('possible tunes:'):].strip().split(' ')
 
 
 @functools.lru_cache

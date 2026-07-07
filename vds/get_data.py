@@ -111,7 +111,8 @@ def ffmpeg_preset_validator_func(value: Any) -> bool:
     return True
 
 
-def is_valid_encoding_codec(value: Any, kind: Literal['audio', 'video', 'subtitle', 'all']) -> bool:
+def is_valid_encoding_codec(value: Any,
+                            kind: Literal['audio', 'video', 'subtitle', 'all']) -> bool:
     """Checks to see if VALUE appears in FFmpeg's self-reported list of codecs that
     can be used for encoding the specified KIND of data stream. This function also
     allows the special value 'copy', which FFmpeg understands to have a special
@@ -131,6 +132,21 @@ def is_valid_encoding_codec(value: Any, kind: Literal['audio', 'video', 'subtitl
                                       quote_char='"')
     gu.error_message_box(f'The value "{value}" is not a {kind} encoding codec for the installed FFmpeg!',
                          f'Allowable codec names are {poss}.')
+    return False
+
+
+def is_valid_tuning_choice(value: Any) -> bool:
+    """Checks to see whether VALUE, when stringified, represents an acceptiable
+    argument for ffmpeg's -tune option, as ffmpeg itself reports it.
+    """
+    try:
+        if not isinstance(value, str):
+            value = str(value)
+        if value.casefold().strip() not in [i.strip().casefold() for i in fu.get_ffmpeg_tune_params()]:
+            raise ValueError
+    except (ValueError, TypeError):
+        gu.error_message_box(f"The value {value} is not a valid argument for ffmpeg's -tune option!")
+
     return False
 
 

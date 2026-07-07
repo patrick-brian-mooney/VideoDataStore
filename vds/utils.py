@@ -556,7 +556,6 @@ class PrefsTracker(collections.abc.MutableMapping):
         the embedded defaults so we have the hard-coded fallback if there are no prefs
         files anywhere along the search path.
         """
-
         self.data = collections.ChainMap(defaults)  # The furthest-back map is the hardcoded application defaults.
         for p in [loc for loc in config_directories if loc]:  # Filter out any Nones from the list
             this_config = p / prefs_file_name

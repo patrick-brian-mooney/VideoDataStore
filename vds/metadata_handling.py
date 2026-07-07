@@ -573,6 +573,9 @@ def process_video(which_db: 'MetadataStore',
         if not fu.get_argument_parameter(initial_arg, '-scodec'):
             initial_arg = fu.set_argument_parameter(initial_arg, '-scodec', 'copy')
 
+        if which_db[which_file].get('next_processing_params', {}).get('tune_type'):
+            initial_arg.extend(['-tune', which_db[which_file]['next_processing_params']['tune_type']])
+
         print("Initial arguments to ffmpeg: " + shlex.join(initial_arg))
 
         if (utils.pref('try_single_pass_first') and _single_pass_possible(which_db, which_file) and
