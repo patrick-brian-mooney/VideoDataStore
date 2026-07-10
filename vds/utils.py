@@ -85,8 +85,8 @@ defaults = {
     'never_process_types': ['.iso', ],
 
     'deprecated_containers': ['3gp',    # extensions for container types that will be replaced with the preferred
-                              '480', '720', 'flv', 'mpg',       # container type with the 're-containerize deprecated
-                              'avi', 'fid', 'mpeg', 'ms-wmv',   # formats' command.
+                              '480', '720', 'flv', 'mpg',       # container type when using the 're-containerize
+                              'avi', 'fid', 'mpeg', 'ms-wmv',   # deprecated formats' command.
                               'webm', 'wmv'],
 
     'strippable_separators': "-—@",     # iterable of chars to strip when stripping prefixes/suffixes from file names.

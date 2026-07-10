@@ -1386,8 +1386,6 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         base_menu.add_cascade(label="File", menu=file_menu)
 
         schedule_menu = tk.Menu(base_menu, tearoff=pref('allow-tearoffs'))
-        schedule_menu.add_command(label="Clear all processing plans for this file", command=self.clear_all_processing)
-        schedule_menu.add_separator()
         schedule_menu.add_command(label="Schedule audio removal ...", command=self.schedule_audio_removal)
         schedule_menu.add_command(label="Schedule audio downsampling ...", command=self.schedule_audio_downsampling)
         schedule_menu.add_command(label="Schedule video resize ...", command=self.schedule_video_resize)
@@ -1412,19 +1410,18 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         volume_menu.add_command(label="Normalize volume ...", command=self.do_normalize_volume)
 
         schedule_menu.add_separator()
-        schedule_menu.add_command(label="Add raw FFmpeg parameters ...", command=self.schedule_raw_ffmpeg_params)
-
         schedule_menu.add_command(label="Change aspect ratio ...", command=self.schedule_aspect_ratio_change)
+        schedule_menu.add_command(label="Trim video frame size ...", command=self.schedule_frame_trim)
 
         schedule_menu.add_separator()
         schedule_menu.add_command(label="Cut beginning of video ...", command=self.schedule_beginning_cut)
         schedule_menu.add_command(label="Cut end of video ...", command=self.schedule_end_cut)
 
         schedule_menu.add_separator()
-        schedule_menu.add_command(label="Trim video frame size ...", command=self.schedule_frame_trim)
-
-        schedule_menu.add_separator()
         schedule_menu.add_command(label="Re-containerize ...", command=self.schedule_recontainerize)
+        schedule_menu.add_command(label="Clear all processing plans for this file", command=self.clear_all_processing)
+        schedule_menu.add_command(label="Set raw ffmpeg parameters ...", command=self.set_raw_ffmpeg_params)
+
         base_menu.add_cascade(label="Schedule processing", menu=schedule_menu)
 
     @gu.trap_and_report_errors
@@ -1514,7 +1511,7 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         self._root().set_window_status(f"Scheduled audio normalization for {self.current_file.name}", True, True)
 
     @gu.trap_and_report_errors
-    def schedule_raw_ffmpeg_params(self) -> None:
+    def set_raw_ffmpeg_params(self) -> None:
         """Wrapper for friendly interface to "add raw FFmpeg parameters" dialog, above.
         """
         gd.generic_change_ffmpeg_parameters(self.database_to_modify, self.current_file)
@@ -1757,8 +1754,8 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
 
         if self.files_to_tag:
             while (len(self.files_to_tag) > 0) and (not self.files_to_tag[0].exists()):
-                # Underlying db may have changed; make sure the file we're switching to still exists. Keep trying
-                # until it does or until we run out of files to try.
+                # Underlying db may have changed; make sure the file we're switching to is still in the database.
+                # Keep trying until it does or until we run out of files to try.
                 self.files_to_tag.pop(0)
             self.current_file = self.files_to_tag[0]
             self._populate_tags(self.database_to_modify.get_tags(self.current_file))
@@ -1948,15 +1945,15 @@ class ProcessingQueueWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
     def delete_item(self) -> None:
         cur_sel = self.processing_list.selection()
         if not gu.confirm_prompt(f'Clear all processing plans for '
-                                 f'{cur_sel[0] if (len(cur_sel) == 1) else "these {len(cur_sel)} files"}?',
+                                 f'{cur_sel[0] if (len(cur_sel) == 1) else f"these {len(cur_sel)} files"}?',
                                  parent=self):
             self.parent_window.set_window_status_to_canceled(True, True)
-            return
         else:
             for f in cur_sel:
                 self.parent_window.displayed_database[f]['next_processing'] = list()
                 if 'next_processing_params' in self.parent_window.displayed_database[f]:
                     del self.parent_window.displayed_database[f]['next_processing_params']
+            self.rebuild_processing_list()
 
     def do_view(self) -> None:
         """Open the currently selected video(s) in the default media viewer.

@@ -387,13 +387,54 @@ class MainTreeview(gu.FlexibleTreeview):
         self.master.master.master.displayed_database.write_data()
 
     @gu.trap_and_report_errors
-    def schedule_raw_ffmpeg_params(self) -> None:
+    def set_raw_ffmpeg_params(self) -> None:
         """Wrapper for routine that adds free-entry parameters to the FFmpeg invocation on
         the next processing run.
         """
         for f in self._root().yield_current_selection():
             gd.generic_change_ffmpeg_parameters(self._root().displayed_database, f)
+        gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_processing_parameters_change', f)
         self._root().displayed_database.write_data()
+
+    @gu.trap_and_report_errors
+    def add_raw_ffmpeg_params(self) -> None:
+        """Enter parameters to be applied to every selected file, optionally limited
+        to those files that already have processing scheduled.
+        """
+        data = gd.get_data_from_user(data_needed={
+            'parameters':
+                {'kind': gu.UnlabeledProcessingParameterPane, 'validator': None,
+                 'initial': "",
+                 'tooltip': 'The exact processing parameters that FFmpeg will use on the next batch processing run.'},
+            'only add if already scheduled for processing':
+                {'kind': bool, 'validator': None, 'initial': False,
+                 'tooltip': 'If checked, skip adding the parameters above to any files that are not already scheduled '
+                            'for processing.'},
+            'Warning':
+                {'kind': 'text', 'validator': None,
+                 'initial': 'Incorrect parameters will prevent ffmpeg from processing this file!'},
+        }, window_title="Add processing parameters")
+
+        if not data:
+            self._root().set_window_status_to_canceled('True', 'True')
+            return
+
+        db = self._root().displayed_database
+        count = 0
+
+        for f in self._root().yield_current_selection():
+            if (not data['only add if already scheduled for processing']) or db[f].get('next_processing_params'):
+                db.ensure_next_processing(f)
+                db[f]['next_processing'].extend(data['parameters'])
+                count += 1
+
+        if count:
+            self._root().set_window_status(f"Added parameters to {count} file{'' if count == 1 else 's'}",
+                                           True, True)
+        else:
+            self._root().set_window_status("No selected files already scheduled for processing: no parameters added!",
+                                           True, True)
+
 
     @gu.trap_and_report_errors
     def do_execute_with(self, prog: Path) -> None:
@@ -513,7 +554,8 @@ class MainTreeview(gu.FlexibleTreeview):
         schedule_menu.add_command(label="Trim video frame size ...", command=self.schedule_frame_trim)
 
         schedule_menu.add_separator()
-        schedule_menu.add_command(label="Add raw FFmpeg parameters ...", command=self.schedule_raw_ffmpeg_params)
+        schedule_menu.add_command(label="Set raw ffmpeg parameters ...", command=self.set_raw_ffmpeg_params)
+        schedule_menu.add_command(label="Add raw ffmpeg parameters ...", command=self.add_raw_ffmpeg_params)
         schedule_menu.add_separator()
         schedule_menu.add_command(label="Clear scheduled processing ...", command=self.clear_scheduled_processing)
         self.column_body_popup.bind("<FocusOut>", lambda *args: self.column_body_popup.unpost())
@@ -1393,21 +1435,29 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
                     'can be configured in the Preferences window.'
             }},
             window_title="Add files to new database")
-        if options:
-            db = self.displayed_database
-            recurse = options['Search subdirectories']
-            db.settings['include video'] = options['Include video files']
-            db.settings['include audio'] = options['Include audio files']
-            db.settings['include others'] = options['Include other files']
-            db.populate_all_data(Path(loc), recurse=recurse,
-                                 include_video_files=db.settings['include video'],
-                                 include_audio_files=db.settings['include audio'],
-                                 include_other_files=db.settings['include others'])
-            db.write_data()
+        if not options:
+            self.set_window_status_to_canceled(True, True)
+            return
+
+        db = self.displayed_database
+        recurse = options['Search subdirectories']
+        db.settings['include video'] = options['Include video files']
+        db.settings['include audio'] = options['Include audio files']
+        db.settings['include others'] = options['Include other files']
+
+        self.set_window_status(f"Searching {'recursively ' if recurse else ''}for media files ...",
+                               True, False)
+        gu.redirect_prints_to_status_bar(self.status_bar, also_redirect_stderr=utils.pref('debugging'),
+                                         func=db.populate_all_data, which_folder=Path(loc),
+                                         recurse=recurse, include_video_files=db.settings['include video'],
+                                         include_audio_files=db.settings['include audio'],
+                                         include_other_files=db.settings['include others'])
+        db.write_data()
         self.rebuild_list()
         self.set_title()
         self.untarnish()
-        self.set_window_status('New empty file created.', True, False)
+        self.set_window_status(f'New database created; tracking {len(self.displayed_database)} files.',
+                               True, False)
 
     def say_save_finished(self) -> None:
         """Convenience function to post the phrase "Saved." to the status bar. Used as a
@@ -1417,7 +1467,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
 
     @gu.trap_and_report_errors
     def do_save(self, event=None) -> None:
-        """Handle the File/Save command (and other pathways that do the same thing) by
+        """Handle the File/Save command (and other code pathways that do the same thing) by
         writing the database to disk. Unlike very early versions, this pushes the
         actual data-writing operation to another thread so the main application thread
         can remain responsive.
@@ -1553,7 +1603,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
                                                  'has already recompressed them, because every time a file is '
                                                  'recompressed, quality is lost. Check this box if you want to '
                                                  'downsize large files even if VDS has already recompressed them, even '
-                                                 'though this will result in further quality reduction.'},
+                                                 'though this will result in further quality loss.'},
             "": {'kind': 'text', 'validator': None,
                  'initial': 'Videos larger in either dimension will be resized to fit within the specified size'},
         })
@@ -1570,17 +1620,69 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
     @gu.only_if_DB_loaded
     @gu.trap_and_report_errors
     @gu.textbox_redirector()
+    def do_schedule_hi_samplerate_downsampling(self) -> None:
+        """Schedule audio recompression for files that have audio encoded in bitrates
+        above a specified threshold.
+
+        Note that "bitrate" is not a meaningful concept for all methods of encoding
+        audio, and so files encoded with some audio codecs will never be touched by this
+        function.
+        """
+        data = gd.get_data_from_user(data_needed={
+            'downsample to no more than (in Hz)':
+                {'kind': int, 'validator': gd.positive_integer_validator_func,
+                 'tooltip': 'Files that have their audio downsampled will have it downsampled to the highest '
+                            'bitrate that the codec allows that is no higher than this number. (VideoDataStore may '
+                            'decide to set the bitrate higher than this numer anyway if you specify a number so low '
+                            'that it is impossible to comply; in this case, VDS will use the smallest possible rate.)'},
+            'if bitrate is above (in Hz)':
+                {'kind': int, 'validator': gd.positive_integer_validator_func,
+                 'tooltip': 'The largest audio bitrate that a file can have without being scheduled to have its '
+                            'audio downsampled.'}})
+
+        if not data:
+            self.set_window_status_to_canceled(True, True)
+            return
+
+        db = self.displayed_database
+        count = 0
+
+        try:
+            for f in db:
+                try:
+                    rate = int(db[f]['movie_metadata'].get('audio sample rate', '???'))
+                    if rate > data['if bitrate is above (in Hz)']:
+                        f = Path(f)
+                        print(f"Audio sample rate for file {f} is {rate}")
+                        codec = db._get_planned_audio_codec(f) or pref('default_audio_codec')
+                        rates = fu.get_audio_codec_encoding_sample_rates(codec)
+                        best_rate = max((r for r in rates if r <= data['downsample to no more than (in Hz)']))
+                        db.schedule_audio_downsampling(f, bitrate=best_rate, suppress_write=True)
+                        count += 1
+                except (TypeError, ValueError):
+                    continue
+        finally:
+            if count:
+                db.write_data()
+
+        if count:
+            self.set_window_status(f"Scheduled {count} files for audio downsampling.",
+                                   True, True)
+
+    @gu.only_if_DB_loaded
+    @gu.trap_and_report_errors
+    @gu.textbox_redirector()
     def do_schedule_hi_bitrate_downsizing(self) -> None:
         """Schedule re-encoding of "high bitrate" videos, a determination made based on
         the Kush-gauge characteristics defined in the preferences.
         """
-        data = gd.get_data_from_user({"even if size goes up": {'kind': bool, 'validator': None, 'initial': False,
-                                                               'tooltip':
-                                                                   'Normally, if VideoDataStore detects that the size '
-                                                                   'of the file on disk has gone up after trying to '
-                                                                   'process it, it keeps the old version instead of '
-                                                                   'the new one. If this is checked, VDS will keep the '
-                                                                   'new version even if it is larger on disk.'}})
+        data = gd.get_data_from_user(data_needed={
+            "even if size goes up": {'kind': bool, 'validator': None, 'initial': False,
+                                     'tooltip':
+                                         'Normally, if VideoDataStore detects that the size of the file on disk '
+                                         'has gone up after trying to process it, it keeps the old version instead '
+                                         'of the new one. If this is checked, VDS will keep the new version even '
+                                         'if it is larger on disk.'}})
         if data:
             count = mh.schedule_hi_bitrate_downsizing(self.displayed_database, data['even if size goes up'],
                                                       add_callback=lambda p: gu.BasicWindowMessagingMixIn.dispatch(
@@ -2652,8 +2754,10 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
                                     command=self.do_recontainerize_deprecated)
         processing_menu.add_command(label="Schedule large-video downsizing ...",
                                     command=self.do_schedule_large_downsizing)
-        processing_menu.add_command(label="Schedule high-bitrate downsizing ...",
+        processing_menu.add_command(label="Schedule high-video-bitrate downsizing ...",
                                     command=self.do_schedule_hi_bitrate_downsizing)
+        processing_menu.add_command(label="Schedule downsampling for high audio sample rate files ...",
+                                    command=self.do_schedule_hi_samplerate_downsampling)
         processing_menu.add_command(label="Schedule extra stream elimination ...",
                                     command=self.do_schedule_spurious_stream_elimination)
         processing_menu.add_separator()

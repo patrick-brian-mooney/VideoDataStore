@@ -197,6 +197,8 @@ def window_geometry_validator(value: Any) -> bool:
 def acceptable_audio_bitrate_validator_func(value: Any) -> bool:
     """Determines whether VALUE can be legitimately passed to ffmpeg as a plausible
     audio bitrate for resampling.
+
+    #FIXME! Assumes we're going to be using the default audio codec!
     """
     allowed_values = fu.get_audio_codec_encoding_sample_rates(pref('default_audio_codec'))
     try:
@@ -754,7 +756,8 @@ class DataGetter(ttk.Frame, gu.AbstractUnifiedWidget):
             try:
                 if constraints['blank_ok'] and not constraints['widget']._getval().strip():
                     continue
-                elif constraints['kind'] in (gu.FileTaggerPane, gu.ShellQuotedParametersPane, gu.EditableListPane,):
+                elif constraints['kind'] in (gu.FileTaggerPane, gu.ShellQuotedParametersPane, gu.EditableListPane,
+                                             gu.ProcessingParameterPane, gu.UnlabeledProcessingParameterPane,):
                     try:
                         _ = constraints['widget']._getval()
                     except (ValueError,) as errrr:
@@ -787,7 +790,8 @@ class DataGetter(ttk.Frame, gu.AbstractUnifiedWidget):
         if constraints['blank_ok'] and not constraints['widget']._getval().strip(): # on break: provide type annotation
             data = None
         elif constraints['kind'] in {list, 'text', gu.FileTaggerPane, gu.ProcessingParameterPane,
-                                   gu.EditableListPane, DataGetter, SoundResamplingPane}:
+                                     gu.UnlabeledProcessingParameterPane, gu.ShellQuotedParametersPane,
+                                     gu.EditableListPane, DataGetter, SoundResamplingPane,}:
             data = constraints['widget']._getval()
         elif constraints['kind'] == 'pathdir':
             data = Path(constraints['widget']._getval())
@@ -1309,10 +1313,15 @@ def schedule_audio_downsampling(which_database: mh.MetadataStore,
                                 suppress_write: bool = False) -> None:
     """Friendly, GUI-centric interface to scheduling audio downsampling.
     """
-    dn = {'bitrate':
-              {'kind': int, 'validator': acceptable_audio_bitrate_validator_func,
-               'initial': which_database[which_file]['movie_metadata']['audio sample rate']}
-          }
+    dn = {'bitrate': {'kind': int, 'validator': acceptable_audio_bitrate_validator_func}}
+    try:
+        # we need to be sure there's a numeric value here
+        val = int(which_database[which_file]['movie_metadata']['audio sample rate'])
+        if acceptable_audio_bitrate_validator_func(val):
+            dn['initial'] = str(val)
+    except (ValueError, TypeError):
+        pass
+
     rel_path = utils.relative_to_with_name(which_database.file_location, which_file)
     data = get_data_from_user(data_needed=dn,
                               window_title=f'New audio bitrate for {rel_path}')
@@ -1474,7 +1483,7 @@ def generic_change_ffmpeg_parameters(which_database: mh.MetadataStore,
 
     data = get_data_from_user(data_needed={
         'parameters':
-            {'kind': str,
+            {'kind': gu.UnlabeledProcessingParameterPane,
              'validator': None,
              'initial': shlex.join(already_sched_params) or "",
              'tooltip': 'The exact processing parameters that FFmpeg will use on the next batch processing run.'},
@@ -1482,9 +1491,9 @@ def generic_change_ffmpeg_parameters(which_database: mh.MetadataStore,
             {'kind': 'text',
              'validator': None,
              'initial': 'Incorrect parameters will prevent ffmpeg from processing this file!'},
-    }, window_title=f'Add raw ffmpeg parameters for {which_file.name} to next processing run')
+    }, window_title=f'Set raw ffmpeg parameters for {which_file.name} for next processing run')
     if data:
-        which_database[which_file]['next_processing'] = shlex.split(data['parameters'])
+        which_database[which_file]['next_processing'] = data['parameters']
 
 
 def rename_tag(database: mh.MetadataStore, main_window: 'MainWindow',

@@ -1175,7 +1175,7 @@ def _read_movie_metadata_from_file(which_file: Path) -> dict:
                     except Exception as err:
                         ret['audio channels'] = str(err)
                 if 'audio bitrate' not in ret:
-                    print("ERROR! Unable to determine audio bitrate for %s!" % which_file)
+                    print("Unable to determine audio bitrate for %s!" % which_file)
         else:
             ret['audio sample rate'], ret['audio channels'], ret['audio bitrate'] = None, None, None
         ret['stream sizes'] = dict()    # maps stream num -> dict (mapping Accuracy enum -> byte count)
