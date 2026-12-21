@@ -1,4 +1,4 @@
-certifi==2024.2.2
+certifi==2026.10.18
 charset-normalizer==3.3.2
 contourpy==1.1.1
 cycler==0.12.1
