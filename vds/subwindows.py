@@ -461,6 +461,148 @@ def edit_database_info(main_window: 'MainWindow', event=None) -> None:
                                                                      parent_window=main_window)
 
 
+def handle_adv_proc_opts(which_db: mh.MetadataStore,
+                         which_file: Path,
+                         gui_root: 'MainWindow',
+                         suppress_write: bool = False,) -> bool:
+    """Presents a dialog box showing all parameters and constraints that WHICH_DB
+    has scheduled for WHICH_FILE on the next processing run. GUI_ROOT must be a
+    reference to the MainWindow; changes will be written to disk after they are made
+    unless SUPPRESS_WRITE is True.
+
+    Returns True if the change was made successfully, or False if the user canceled
+    it,
+    """
+    metad = which_db[which_file]
+    standard_params = metad.get('next_processing', '')
+
+    if 'next_processing_params' in metad:
+        first_pass = metad['next_processing_params'].get('1st_pass_params', '')
+        second_pass = metad['next_processing_params'].get('2nd_pass_params', '')
+        early_params = metad['next_processing_params'].get('early_params', '')
+        force_format = metad['next_processing_params'].get('force_format', '')
+        tune_type = metad['next_processing_params'].get('tune_type', '')
+        allow_size_increase = metad['next_processing_params'].get('allow_size_increase', '')
+        force_video_output = metad['next_processing_params'].get('force_video_output', '')
+        force_audio_output = metad['next_processing_params'].get('force_audio_output', '')
+    else:
+        first_pass, second_pass, early_params, force_format, standard_params = list(), list(), list(), '', list()
+        tune_type, allow_size_increase, force_video_output, force_audio_output = '', '', '', ''
+
+    data = gd.get_data_from_user(data_needed={
+        'parameters': {
+            'kind': gu.UnlabeledProcessingParameterPane, 'validator': None, 'initial': standard_params,
+            'tooltip':
+                'The exact processing parameters to use for this file on the next batch-processing run. '
+                'Specifying incorrect or nonsensical parameters may cause video corruption or prevent '
+                'the file from being processed at all!',
+        },
+        'allow size to increase': {
+            'kind': bool, 'initial': allow_size_increase,
+            'tooltip': 'Count processing of this file as successful even if the file size increases, regardless '
+                       'of what other preferences are generally applied to other files.'
+        },
+        'output container type': {
+            'kind': list,
+            'options': ["(don't force)", 'force audio', 'force video'],
+            'initial':
+                'force audio' if force_audio_output else ('force video' if force_video_output else "(don't force)"),
+            'tooltip': 'Choose a category of output file to force the output file to be. Also setting the "force '
+                       'container format" option to a file type that is unpredictable will result in processing '
+                       'failure or other problems.'
+        },
+        'force container format': {
+            'kind': str, 'initial': force_format, 'validator': gd.is_blank_or_valid_extension,
+            'tooltip': 'File extension for the desired file format after processing is complete. This must be a '
+                       'format that ffmpeg can produce. Anything other than .mp4 (MPEG Layer-4) or .mkv (Matroska) '
+                       'for video, or .m4a (MPEG Layer-4 audio) or .mp3 (MPEG Layer 3) is highly experimental!'
+        },
+        'first pass parameters': {
+            'kind': gu.UnlabeledProcessingParameterPane,
+            'initial': first_pass.strip() if first_pass.strip() else list(),
+            'tooltip': 'Parameters to be passed to ffmpeg only on the first processing pass during '
+                       'two-pass processing. Specifying this means VideoDataStore will skip attempting to '
+                       'use a "simple" (single-pass) method when processing the file.'
+        },
+        'second pass parameters': {
+            'kind': gu.UnlabeledProcessingParameterPane,
+            'initial': second_pass if second_pass.strip() else list(),
+            'tooltip': 'Parameters to be passed to ffmpeg only on the second processing pass during '
+                       'two-pass processing. Specifying this means VideoDataStore will skip attempting to '
+                       'use a "simple" (single-pass) method when processing the file.'
+        },
+        'early parameters': {
+            'kind': gu.UnlabeledProcessingParameterPane,
+            'initial': early_params if early_params else list(),
+            'tooltip': 'Parameters that need to be passed to ffmpeg before the name of the file to be processed.'
+        },
+        'tuning parameter': {  # FIXME! Make this a pop-up menu, not an entry!
+            'kind': str, 'initial': tune_type, 'validator': gd.is_valid_tuning_choice,
+            'tooltip': "A value to pass to ffmpeg's -tune parameter during processing. Leaving this blank is the "
+                       "safest option; getting it wrong can lead to poor quality in resulting files. Setting "
+                       "this parameter may require adjusting bitrate or CRF to get the desired results."
+        },
+        '': {
+            'kind': 'text', 'validator': None,
+            'initial': 'Erroneous parameters may cause ffmpeg to fail or behave strangely! Specifying parameters\n'
+                       'in either or both of "first pass parameters" and "second pass parameters" forces the\n'
+                       'file into two-pass processing without making an attempt to process in a single pass first.'
+        }
+    }, window_title=f"Advanced processing for {which_file}")
+
+    if not data:
+        gui_root.set_window_status_to_canceled(True, True)
+        return False
+
+    metad['next_processing'] = shlex.split(data['parameters'])
+
+    if 'next_processing_params' not in metad:
+        metad['next_processing_params'] = dict()
+
+    metad['next_processing_params']['allow_size_increase'] = data['allow size to increase']
+
+    if data['output container type'] == "(don't force)":
+        metad['next_processing_params']['force_video_output'] = False
+        metad['next_processing_params']['force_audio_output'] = False
+    elif data['output container type'] == 'force audio':
+        metad['next_processing_params']['force_video_output'] = False
+        metad['next_processing_params']['force_audio_output'] = True
+    elif data['output container type'] == 'force video':
+        metad['next_processing_params']['force_video_output'] = True
+        metad['next_processing_params']['force_audio_output'] = False
+    else:
+        raise RuntimeError("Invalid option somehow selected for 'output container type'!")
+
+    if data['first pass parameters']:
+        metad['next_processing_params']['1st_pass_params'] = data['first pass parameters']
+    elif '1st_pass_params pass' in metad['next_processing_params']:
+        del metad['next_processing_params']['1st_pass_params']
+
+    if data['second pass parameters']:
+        metad['next_processing_params']['2nd_pass_params'] = data['second pass parameters']
+    elif '2nd_pass_params' in metad['next_processing_params']:
+        del metad['next_processing_params']['2nd_pass_params']
+
+    if data['early parameters']:
+        metad['next_processing_params']['early_params'] = data['early parameters']
+    elif 'early_params' in metad['next_processing_params']:
+        del metad['next_processing_params']['early_params']
+
+    if data['force container format']:
+        metad['next_processing_params']['force_format'] = data['force container format']
+    elif 'force_format' in metad['next_processing_params']:
+        del metad['next_processing_params']['force_format']
+
+    if data['tuning parameter']:
+        metad['next_processing_params']['tune_type'] = data['tuning parameter']
+    elif 'tune_type' in metad['next_processing_params']:
+        del metad['next_processing_params']['tune_type']
+
+    if not suppress_write:  # CHECK: is record in database being properly updated?
+        metad.write_data()
+    return True
+
+
 class BatchProcessingProgressWindow(tk.Toplevel):
     """A window used to show the progress of batch files when running in the GUI.
 
@@ -1121,123 +1263,8 @@ class FileInfoWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         this allows the user to view/edit individual processing parameters for separate
         first and second passes.
         """
-        metad = self.which_database[self.which_file]
-
-        if 'next_processing_params' in metad:
-            first_pass = metad['next_processing_params'].get('1st_pass_params', '')
-            second_pass = metad['next_processing_params'].get('2nd_pass_params', '')
-            early_params = metad['next_processing_params'].get('early_params', '')
-            force_format = metad['next_processing_params'].get('force_format', '')
-            tune_type = metad['next_processing_params'].get('tune_type', '')
-            allow_size_increase = metad['next_processing_params'].get('allow_size_increase', '')
-            force_video_output = metad['next_processing_params'].get('force_video_output', '')
-            force_audio_output = metad['next_processing_params'].get('force_audio_output', '')
-        else:
-            first_pass, second_pass, early_params, force_format = '', '', '', ''
-            tune_type, allow_size_increase, force_video_output, force_audio_output = '', '', '', ''
-
-        data = gd.get_data_from_user(data_needed={
-            'allow size to increase': {
-                'kind': bool, 'initial': allow_size_increase,
-                'tooltip': 'Count processing of this file as successful even if the file size increases, regardless '
-                           'of what other preferences are generally applied to other files.'
-            },
-            'output container type': {
-                'kind': list,
-                'options': ["(don't force)", 'force audio', 'force video'],
-                'initial':
-                    'force audio' if force_audio_output else ('force video' if force_video_output else "(don't force)"),
-                'tooltip': 'Choose a category of output file to force the output file to be. Also setting the "force '
-                           'container format" option to a file type that is unpredictable will result in processing '
-                           'failure or other problems.'
-            },
-            'first pass parameters': {
-                'kind': gu.UnlabeledProcessingParameterPane,
-                'initial': shlex.quote(first_pass.strip()) if first_pass.strip() else '',
-                'tooltip': 'Parameters to be passed to ffmpeg only on the first processing pass during'
-                           'two-pass processing. Specifying this means VideoDataStore will skip attempting to'
-                           'use a "simple" (single-pass) method when processing the file.'
-            },
-            'second pass parameters': {
-                'kind': gu.UnlabeledProcessingParameterPane,
-                'initial': shlex.quote(second_pass) if second_pass.strip() else '',
-                'tooltip': 'Parameters to be passed to ffmpeg only on the second processing pass during '
-                           'two-pass processing. Specifying this means VideoDataStore will skip attempting to '
-                           'use a "simple" (single-pass) method when processing the file.'
-            },
-            'early parameters': {
-                'kind': gu.UnlabeledProcessingParameterPane,
-                'initial': shlex.quote(early_params) if early_params.strip() else '',
-                'tooltip': 'Parameters that need to be passed to ffmpeg before the name of the file to be processed.'
-            },
-            'force container format': {
-                'kind': str, 'initial': force_format, 'validator': gd.is_blank_or_valid_extension,
-                'tooltip': 'File extension for the desired file format after processing is complete. This must be a '
-                           'format that ffmpeg can produce. Anything other than .m4a (MPEG Layer-4) or .mkv (Matroska) '
-                           'is highly experimental!'
-            },
-            'tuning parameter': {
-                'kind': str, 'initial': tune_type, 'validator': gd.is_valid_tuning_choice,
-                'tooltip': "A value to pass to ffmpeg's -tune parameter during processing. Leaving this blank is the "
-                           "safest option; getting it wrong can lead to poor quality in resulting files. Setting "
-                           "this parameter may require adjusting bitrate or CRF to get the desired results."
-            },
-            '': {
-                'kind': 'text', 'validator': None,
-                'initial': 'Erroneous parameters may cause ffmpeg to fail or behave strangely! Specifying parameters\n'
-                            'in either or both of "first pass parameters" and "second pass parameters" forces the\n'
-                            'file into two-pass processing without making an attempt to process in a single pass first.'
-            }
-        })
-
-        if not data:
-            self._root().set_window_status_to_canceled(True, True)
-            return
-
-        if 'next_processing_params' not in metad:
-            metad['next_processing_params'] = dict()
-
-        metad['next_processing_params']['allow_size_increase'] = data['allow size to increase']
-
-        if data['output container type'] == "(don't force)":
-            metad['next_processing_params']['force_video_output'] = False
-            metad['next_processing_params']['force_audio_output'] = False
-        elif data['output container type'] == 'force audio':
-            metad['next_processing_params']['force_video_output'] = False
-            metad['next_processing_params']['force_audio_output'] = True
-        elif data['output container type'] == 'force video':
-            metad['next_processing_params']['force_video_output'] = True
-            metad['next_processing_params']['force_audio_output'] = False
-        else:
-            raise RuntimeError("Invalid option somehow selected for 'output container type'!")
-
-        if data['first pass parameters']:
-            metad['next_processing_params']['1st_pass_params'] = data['first pass parameters']
-        elif '1st_pass_params pass' in self.which_database[self.which_file]['next_processing_params']:
-            del metad['next_processing_params']['1st_pass_params']
-
-        if data['second pass parameters']:
-            metad['next_processing_params']['2nd_pass_params'] = data['second pass parameters']
-        elif '2nd_pass_params' in self.which_database[self.which_file]['next_processing_params']:
-            del metad['next_processing_params']['2nd_pass_params']
-
-        if data['early parameters']:
-            metad['next_processing_params']['early_params'] = data['early parameters']
-        elif 'early_params' in self.which_database[self.which_file]['next_processing_params']:
-            del metad['next_processing_params']['early_params']
-
-        if data['force container format']:
-            metad['next_processing_params']['force_format'] = data['force container format']
-        elif 'force_format' in self.which_database[self.which_file]['next_processing_params']:
-            del metad['next_processing_params']['force_format']
-
-        if data['tuning parameter']:
-            metad['next_processing_params']['tune_type'] = data['tuning parameter']
-        elif 'tune_type' in self.which_database[self.which_file]['next_processing_params']:
-            del metad['next_processing_params']['tune_type']
-
-        if not suppress_write:                  # CHECK: is record in database being properly updated?
-            self.which_database.write_data()
+        handle_adv_proc_opts(which_db=self.which_database, which_file=self.which_file,
+                             gui_root=self._root(), suppress_write=suppress_write)
 
     def ffprobe_info(self) -> None:
         """Open a text-output window and use it to display the results of FFprobe for
@@ -1673,6 +1700,12 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         """
         gu.delete_video(self.database_to_modify, self.current_file, parent_window=self, suppress_write=suppress_write)
 
+        cur = self.current_file
+        if cur in self.files_to_tag:
+            self.files_to_tag.remove(cur)
+        if cur in self.files_to_skip:
+            self.files_to_skip.remove(cur)
+
         # Now move on to the next video that needs to be tagged: no point tagging a video that doesn't exist any more.
         self.skip_this_file()
 
@@ -1804,8 +1837,8 @@ class MultiFileTaggingWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         """Confirm that the user is done tagging, then call the final wrap-up routines.
         """
         if self.current_file not in self.database_to_modify:    # handle case where file has disappeared
-            if gu.ask_yes_or_no("Stop tagging?"):
-                wrap_up()
+            if gu.ask_yes_or_no("Stop tagging?", "Done?"):
+                self.wrap_up()
             return
         if (self._extract_tags()) and (self._extract_tags() != self.database_to_modify.get_tags(self.current_file)):
             if not (gu.ask_yes_or_no(f"Save changes to tags for {Path(self.current_file).name} and stop tagging?",
@@ -1967,107 +2000,17 @@ class ProcessingQueueWindow(tk.Toplevel, gu.BasicWindowMessagingMixIn):
         self.parent_window.set_window_status(f'Changing processing parameters for {len(cur_sel)} files ...')
 
         for i, f in enumerate(cur_sel, start=1):
-            next_params = self._root().displayed_database[f].get('next_processing_params', {})
-            data = gd.get_data_from_user(data_needed={
-                'Parameters': {
-                    'kind': gu.UnlabeledProcessingParameterPane,
-                    'validator': None,
-                    'initial': self.parent_window.displayed_database[f]['next_processing'],
-                    'tooltip':
-                        'The exact processing parameters to use for this file on the next batch-processing run.\n'
-                        'Specifying incorrect or nonsensical parameters may cause video corruption or prevent\n'
-                        'the file from being processed at all!',
-                },
-                'Allow size increase': {
-                    'kind': bool,
-                    'validator': None,
-                    'initial': next_params.get('allow_size_increase', False),
-                    'tooltip':
-                        'Allow the processing plans for this file to count as successful even if the size of the file '
-                        'increases during processing, regardless of global settings.'
-                },
-                'Force video output': {
-                    'kind': bool,
-                    'validator': None,
-                    'initial': next_params.get('force_video_output', False),
-                    'tooltip':
-                        'Force the output to be wrapped in a video container, regardless of what the source contains '
-                        'or what processing occurs.'
-                },
-                'Force audio output': {
-                    'kind': bool,
-                    'validator': None,
-                    'initial': next_params.get('force_audio_output', False),
-                    'tooltip':
-                        'Force the output to be wrapped in an audio container, regardless of what the source contains '
-                        'or what processing occurs. (If the source file contains video or subtitle or other non-audio '
-                        'data and processing does not eliminated it, trying to force it into an audio container will '
-                        'likely cause processing to fail.)'
-                },
-                'First pass params': {
-                    'kind': bool,
-                    'validator': None,
-                    'initial': next_params.get('1st_pass_params', False),
-                    'tooltip':
-                        'Extra parameters to use during the first pass of a two-pass video process. Specifying this '
-                        'option forces two-pass processing and prevents VideoDataStore from trying to perform a '
-                        'simpler one-pass video process first.'
-                },
-                'Second pass params': {
-                    'kind': bool,
-                    'validator': None,
-                    'initial': next_params.get('2nd_pass_params', False),
-                    'tooltip':
-                        'Extra parameters to use during the second pass of a two-pass video process. Specifying this '
-                        'option forces two-pass processing and prevents VideoDataStore from trying to perform a '
-                        'simpler one-pass video process first.'
-                },
-                'Early params': {
-                    'kind': bool,
-                    'validator': None,
-                    'initial': next_params.get('early_params', False),
-                    'tooltip':
-                        'Parameters that appear early in the ffmpeg command line, even before the name of the file '
-                        'to be processed. (This parameter applies wither VideoDataStore is having ffmpeg perform one- '
-                        'or two-pass video processing.'
-                },
-                'Force output format': {
-                    'kind': str,
-                    'validator': gd.is_blank_or_valid_extension,
-                    'tooltip':
-                        'If not blank, this should be a file extension specifying the file type for the output file '
-                        'that will be created when this file is processed. Reasonable choices are .mp4 (MPEG Layer 4 '
-                        'video) or .mkv (Matroska video), or .mp3 (MPEG Layer 3 audio) for audio-only files. Leave '
-                        'this field blank to use the global preferences setting first and let VideoDataStore adjust '
-                        'it if necessary.'
-                },
-                '': {
-                    'kind': 'text',
-                    'validator': None,
-                    'initial': 'Supplying incorrect or nonsensical parameters to ffmpeg may\n'
-                               'cause the encoding process to fail or give strange results. Only\n'
-                               'edit these advanced parameters if you know what you are doing!'
-                }
-            }, window_title=f"Processing parameters for {f}:")
-
-            if not data:
+            set = handle_adv_proc_opts(which_db=self.displayed_database, which_file=f,
+                                       gui_root=self._root(), suppress_write=True)
+            if not set:
                 if (i == len(cur_sel)) or gu.ask_yes_or_no(title="Cancel parameter change?",
-                                                           message="Do you want to abandon adusting parameters for "
+                                                           message="Do you want to abandon adjusting parameters for "
                                                                    "other files you haven't seen yet?"):
-                    self.parent_window.set_window_status_to_canceled(True, True)
+                    self._root().set_window_status_to_canceled(True, True)
                     return
                 else:
                     continue
-            else:
-                self.parent_window.displayed_database[f]['next_processing'] = data['Parameters']
-                next_params['allow_size_increase'] = data['Allow size increase']
-                next_params['force_video_output'] = data['Force video output']
-                next_params['force_audio_output'] = data['Force audio output']
-                next_params['1st_pass_params'] = data['First pass params']
-                next_params['2nd_pass_params'] = data['Second pass params']
-                next_params['early_params'] = data['Early params']
-                if data['Force output format']:
-                    next_params['force_format'] = data['Force output format']
+
     def do_batch_process(self) -> None:
         num = self.parent_window.displayed_database.num_videos_to_process
         if gu.confirm_prompt(f"Begin processing {num} file" + ('s' if (num > 1) else '') + '?', parent=self):

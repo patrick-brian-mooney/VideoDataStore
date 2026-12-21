@@ -5,7 +5,7 @@ in metadata files, and provides an ability to export it as JSON; and a (basic,
 Python-based) CLI/UI for editing that metadata.
 
 This module is part of VideoDataStore, a video database/processing utility.
-VideoDataStore is copyright 2022-24 by Patrick Mooney. It is free software
+VideoDataStore is copyright 2022-26 by Patrick Mooney. It is free software
 released under the GNU GPL, either version 3 or (at your option) any later
 version. See the file LICENSE.md for details.
 """
@@ -52,6 +52,7 @@ ERR_CANNOT_FILTER_WHEN_COPYING = "filtering and streamcopy cannot be used togeth
 ERR_NO_OUTPUT_FORMAT_FOUND = "unable to find a suitable output format"
 ERR_BAD_WIDTH_OR_HEIGHT = re.compile(r"invalid too big or non positive size for width '(\d*)' or height '(\d*)'")
 ERR_TIMESTAMPS_UNSET = re.compile(r"timestamps are unset in a packet for stream (\d*). this is deprecated")
+ERR_CANT_WRITE_W_UNKNOWN_TIMESTAMP = "can't write packet with unknown timestamp"
 
 # And also specify which codecs apply to which stream.
 known_audio_codecs, known_video_codecs, _ = fu.get_codec_lists()
@@ -168,6 +169,8 @@ def _handle_processing_error(which_db: 'MetadataStore',
     assert isinstance(which_file, Path)
     which_db.ensure_next_processing(which_file)
     params = which_db[which_file]['next_processing']
+    proc_params = which_db[which_file].get('next_processing_params', dict())
+    early = proc_params.get('early_params', list())
 
     handled = False
     low_output = ffmpeg_output.casefold()
@@ -230,8 +233,8 @@ def _handle_processing_error(which_db: 'MetadataStore',
             print("      ... altered crop rectangle!")
         handled = True
 
-    if re.search(ERR_TIMESTAMPS_UNSET, low_output):
-        early = which_db[which_file]['next_processing_params'].get('early_params', list())
+    if re.search(ERR_TIMESTAMPS_UNSET, low_output) or (ERR_CANT_WRITE_W_UNKNOWN_TIMESTAMP in low_output):
+        # timestamps in source are too broken to be usable in the selected container format
         if (not early) or ('-fflags' not in ' '.join(early)):       # FIXME! This is all rather hacky and fragile.
             print("   ... forcing timestamp reconstruction on next run ...")
             early.extend(['-fflags', '+genpts'])                    # probably would be better to use a FilterChain
@@ -243,13 +246,28 @@ def _handle_processing_error(which_db: 'MetadataStore',
             if idx == (len(early) - 1):                             # we have a malformed list where -fflags is last
                 early.append('+genpts')                             # fix it by simply giving it an argument
             else:
-                early[idx+1] += "+genpts"
+                early[idx+1] += "+genpts"                           # otherwise append +genpts to the existing content
             handled = True
-        elif ('-fflags' in ' '.join(early)) and ('+genpts' in ' '.join(early)):
+        elif ('-fflags' in ' '.join(early)) and ('+genpts' in ' '.join(early)) and ('+igndts' not in ' '.join(early)):
             # FIXME: We should probably check that +genpts appears in the list item RIGHT AFTER -fflags
-            print("   ... forcing aggressive timestamp reconstruction on next run ...")
+            print("   ... aggressively forcing aggressive timestamp reconstruction on next run ...")
             idx = early.index('+genpts')
             early[idx] += '+igndts'
+            handled = True
+        elif (not (vf := fu.get_video_filterchain(params))) or ('setpts' not in vf):
+            vf['setpts'] = 'N/FRAME_RATE/TB'
+            print('   ... forcing complete timestamp reconstructure from scratch on next run ...')
+            handled = True
+        elif (('force_format' not in proc_params and pref('proc_file_ext') != '.mp4') or
+              ('force_format' in proc_params and proc_params['force_format'] != '.mp4')):
+            proc_params['force_format'] = '.mp4'
+            print('   ... forcing output format on next attempt to be .mp4, which is more tolerate of '
+                  'timestamp problems')
+            handled = True
+        elif "-bsf:v h264_mp4toannexb" not in ' '.join(params):
+            # on the next pass, see if converting the mp4 packet format to Annex B helps
+            params += ["-bsf:v", "h264_mp4toannexb"]        # FIXME! This should be handled with more delicacy. E.g., what if we're already using a bitstream filter?
+            print("   ... trying to convert MP4 packet format to Annex B-style on next run ...")
             handled = True
         else:
             print("   ... no more strategies available for solving this problem!")
@@ -573,7 +591,7 @@ def process_video(which_db: 'MetadataStore',
         if not fu.get_argument_parameter(initial_arg, '-scodec'):
             initial_arg = fu.set_argument_parameter(initial_arg, '-scodec', 'copy')
 
-        if which_db[which_file].get('next_processing_params', {}).get('tune_type'):
+        if which_db[which_file].get('next_processing_params', {}).get('tune_type'):     # FIXME! Deal with situation where -tune is specified as a command-line parameter instead of as an advanced processing option
             initial_arg.extend(['-tune', which_db[which_file]['next_processing_params']['tune_type']])
 
         print("Initial arguments to ffmpeg: " + shlex.join(initial_arg))
@@ -747,7 +765,7 @@ def process_videos(which_db: 'MetadataStore',
                 total_errors += 1
                 if pref('max-consecutive-batch-errors'):
                     if consecutive_errors >= pref('max-consecutive-batch-errors'):
-                        raise RuntimeError(f"{pref('max-consecutive-batch-errors')} consecutive processing errors!")
+                        raise RuntimeError(f"{consecutive_errors} consecutive processing errors!")
             if update_proc:
                 update_proc(vid_num, which_file)
             if max_videos_to_process and (total_successes >= max_videos_to_process):
@@ -790,7 +808,7 @@ class BatchProcessingThread(threading.Thread):
         process_videos(which_db=self.parent.displayed_database, setup_proc=self.setup_proc,
                        teardown_proc=self.teardown_proc, update_proc=self.update_proc)
         self.parent.scheduler.queue_task(self.parent.set_window_status, "All files processed!", True, True)
-        self.parent.scheduler.queue_task(setattr, self.parent, 'batch_processing_thread', None)
+        self.parent.scheduler.queue_task(setattr, self.parent, 'batch_processing_thread', None)        # when this executes, put a breakpoint on the thread-execution code and watch to see why the attribute isn't being set to None
 
 
 def process_videos_in_separate_thread(main_window: 'MainWindow',
@@ -1764,9 +1782,11 @@ class MetadataStore(collections.abc.MutableMapping):
             return
 
         vid_exts, aud_exts = pref('known_video_types'), pref('known_audio_types')
-        for i, p in enumerate(l):
+        for i, p in enumerate(sorted(l)):
             if (((i + 1) % 100 == 0) and ((i + 1) > 0)) or (i >= (len(l) - 3)):
-                print(f'populating and validating metadata for file {1 + i} of {len(l)} in folder {which_folder.name}/')
+                obj_type = "file" if p.is_file() else ("directory" if p.is_dir() else "object")
+                print(f'populating and validating metadata for {obj_type} '
+                      f'{1 + i} of {len(l)} in folder {which_folder.name}/')
                 if ((1 + 1) % 1000 == 0) or (i == len(l) - 1):     # only write out every thousand files, or at end.
                     if not suppress_write:
                         self.write_data()
@@ -2012,19 +2032,83 @@ class MetadataStore(collections.abc.MutableMapping):
                                          completion_notification_func=completion_notification_func)
             self.writer.start()
 
-    def export_metadata(self, export_location: Optional[Path] = None) -> None:
+    def _massage_metadata_for_export(self, export_dir: Path,
+                                     relativize_paths: bool = True,
+                                     original_date: bool = True,
+                                     is_audio_recompressed: bool = True,
+                                     is_video_recompressed: bool = True,
+                                     inc_tagging_status: bool = True,
+                                     proc_plans: bool = True,
+                                     movie_metadata: bool = True,
+                                     filesystem_metadata: bool = True,
+                                     tags: bool = True,
+                                     proc_history: bool = True) -> dict:
+        """Produce a version of SELF's underlying data mapping, modified according to
+        the options specified in EXPORT_OPTS (which override the defaults specified in
+        the method body, below).
+
+        Returns the modified data dictionary, ready for export.
+        """
+        assert isinstance(export_dir, Path)
+        assert export_dir.is_dir()
+
+        ret = dict()
+        for key, value in self.mapping.items():
+            if relativize_paths:
+                k = Path(key)
+                key = str(utils.relative_to(export_dir.resolve(), k.resolve()) / k.name)
+            item = dict()
+
+            if original_date:
+                if 'original_mdate' in value:
+                    item['original_mdate'] = value['original_mdate']
+            if is_audio_recompressed:
+                if 'audio_recompressed' in value:
+                    item['audio_recompressed'] = value['audio_recompressed']
+            if is_video_recompressed:
+                if 'recompressed' in value:
+                    item['recompressed'] = value['recompressed']
+            if inc_tagging_status:
+                if 'incrementally_tagged' in value:
+                    item['incrementally_tagged'] = value['incrementally_tagged']
+                if 'incremental_temp_skip' in value:
+                    item['incremental_temp_skip'] = value['incremental_temp_skip']
+            if proc_plans:
+                if 'next_processing' in value:
+                    item['next_processing'] = value['next_processing']
+                if 'next_processing_params' in value:
+                    item['next_processing_params'] = value['next_processing_params']
+            if movie_metadata:
+                if 'movie_metadata' in value:
+                    item['movie_metadata'] = value['movie_metadata']
+            if filesystem_metadata:
+                if 'file_metadata' in value:
+                    item['file_metadata'] = value['file_metadata']
+            if tags:
+                if 'tags' in value:
+                    item['tags'] = value['tags']
+            if proc_history:
+                if 'process history' in value:
+                    item['process history'] = value['process history']
+
+            ret[key] = item
+        return ret
+
+    def export_metadata(self, export_location: Optional[Path] = None,
+                        **export_opts) -> None:
         """Export the data store in JSON format.
 
         Currently, this exports only the file-related data, not any metadata or
-        settings stored in the VideoDataStore. As of now, there is no plan to change
-        this.
+        settings that apply to the VideoDataStore itself. As of now, there is no plan
+        to change this.
         """
         if export_location is None:
             export_location = self.file_location.with_name('metadata_export.json')
         else:
             assert isinstance(export_location, Path)
             assert not export_location.is_dir()
-        export_location.write_text(utils.jsonify(self.mapping))
+        export_data = self._massage_metadata_for_export(export_dir=export_location.parent, **export_opts)
+        export_location.write_text(utils.jsonify(export_data))
 
     def import_metadata(self, import_location: Optional[Path] = None,
                         suppress_write: bool = False) -> None:

@@ -641,7 +641,10 @@ class FilterChain(collections.abc.MutableMapping):
             if item[0].strip() == key.strip():
                 if found:           # if we've found & handled KEY in this filterchain, skip any more instances of it
                     continue
-                new_filterchain.append((item[0].strip(), value.strip()))
+                if value:
+                    new_filterchain.append((item[0].strip(), value.strip()))
+                else:
+                    new_filterchain.append((item[0].strip(),))
                 found = True
             else:
                 new_filterchain.append(tuple([i.strip() if isinstance(i, str) else i for i in item]))

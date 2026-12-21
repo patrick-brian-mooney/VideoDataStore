@@ -79,7 +79,7 @@ def trap_and_report_errors(func: Callable) -> Callable:
 
 def not_under_windows(message: str = 'It is not possible to do that under Microsoft Windows.') -> Callable:
     """A decorator for methods that are not worth bothering to try to run under Windows.
-    Under windows, simply displays an error message.
+    Under Windows, simply displays an error message.
 
     Based partly on https://www.geeksforgeeks.org/decorators-with-parameters-in-python/
     """
@@ -846,7 +846,8 @@ class EditableListPane(ttk.Frame, AbstractUnifiedWidget):
         5               add                 blank
         6               blank
         """
-        assert items, "ERROR! No items specified when trying to create an EditableListPane!"
+        # we used to assert that the list of items provided is not empty, but it turns out starting with an empty list is sometimes desirable   # FIXME! Eventually, this note should be removed
+        # assert items, "ERROR! No items specified when trying to create an EditableListPane!"
         assert isinstance(items, Iterable), (f"ERROR! values supplied as ITEMS for an EditableListPane must be "
                                              f"supplied as an iterable of strings, but instead {items} "
                                              f"(type {type(items)}) was specified!!")
@@ -1463,6 +1464,11 @@ class Tooltip:
 
     Based partly on
     https://blog.finxter.com/5-best-ways-to-display-a-message-when-hovering-over-something-with-mouse-cursor-in-tkinter-python/
+
+    #FIXME: Currently, multi-paragraph tooltips aren't being properly wrapped; this probably means that tooltips need
+    to be split into paragraphs before being passed to textwrap(), or that different options need to be passed to it
+    to make it newline-aware, because it seems to be the case that newline characters are simply being treated as part
+    of lines to be wrapped, not as the beginning of new lines.
     """
     def __init__(self, widget, text):
         self.widget = widget
@@ -1637,7 +1643,7 @@ class ProcessingTreeView(FlexibleTreeview):
         rebuild_processing_list() method, because it also updates the status bar. This
         is hacky and probably needs to be refactored. #FIXME
         """
-        self.master.rebuild_processing_list()
+        self.master.master.rebuild_processing_list()       # FIXME! check if this succeeds
 
     def do_select_selected_files_in_main_window(self) -> None:
         """Take each of the files that is selected in this TreeView and add it to the
@@ -1666,10 +1672,10 @@ class ProcessingTreeView(FlexibleTreeview):
             mdata = self._root().displayed_database
             for f in files:
                 mdata.clear_next_processing(f)
-                self.delete(f)      # Delete file from list of to-process files. FIXME! Check that this works
+                self.delete(f)      # Delete file from list of to-process files.
                 self._root().dispatch('EVENT_file_processing_parameters_change', which_file=f,
                                       exception_windows=(self.master.master,))
-            self.master.master.force_rebuild_list()
+            self.force_rebuild_list()     # FIXME: AttributeError!
 
     def make_popups(self) -> None:
         """Make the popup menu that's held in reserve for right-clicks.

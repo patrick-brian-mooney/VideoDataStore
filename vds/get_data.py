@@ -145,10 +145,10 @@ def is_valid_tuning_choice(value: Any) -> bool:
             value = str(value)
         if value.casefold().strip() not in [i.strip().casefold() for i in fu.get_ffmpeg_tune_params()]:
             raise ValueError
+        return True
     except (ValueError, TypeError):
         gu.error_message_box(f"The value {value} is not a valid argument for ffmpeg's -tune option!")
-
-    return False
+        return False
 
 
 def window_geometry_validator(value: Any) -> bool:
@@ -1318,7 +1318,7 @@ def schedule_audio_downsampling(which_database: mh.MetadataStore,
         # we need to be sure there's a numeric value here
         val = int(which_database[which_file]['movie_metadata']['audio sample rate'])
         if acceptable_audio_bitrate_validator_func(val):
-            dn['initial'] = str(val)
+            dn['bitrate']['initial'] = str(val)
     except (ValueError, TypeError):
         pass
 
@@ -1609,10 +1609,11 @@ def delete_tag(database: mh.MetadataStore,
         main_window.set_window_status('Nothing to do!', True, True)
 
 
-def get_incremental_tag_mode(which_store: mh.MetadataStore) -> Iterable[Union[str, Path]]:
+def get_incremental_tag_mode(which_store: mh.MetadataStore) -> Union[Literal[False], Iterable[Union[str, Path]]]:
     """Presents the user with a dialog box asking the order in which they want to see
-    files listed as those files are being incrementally_tagged. Returns a function
-    that sorts a list of those files.
+    files listed as those files are being incrementally_tagged. Returns a list of
+    files that need to be sorted in the order they should be presented to the user,
+    or else literal False if the user canceled the operation.
 
     The function must take a single parameter, a MetaDataStore; it must return a list of
     items to be examined, sorted in whatever way it needs to be sorted.
@@ -1642,7 +1643,7 @@ def get_incremental_tag_mode(which_store: mh.MetadataStore) -> Iterable[Union[st
         }
     })
     if not options:
-        return list()
+        return False
 
     return sorted([i for i in which_store], key=sort_types[options['Video order']],
                   reverse=options['Reverse order'])

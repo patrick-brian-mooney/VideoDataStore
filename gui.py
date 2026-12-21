@@ -7,7 +7,7 @@ VideoDataStore is copyright 2022-24 by Patrick Mooney. It is free software
 released under the GNU GPL, either version 3 or (at your option) any later
 version. See the file LICENSE.md for details.
 """
-
+import collections
 
 try:
     import pyximport
@@ -215,7 +215,7 @@ class MainTreeview(gu.FlexibleTreeview):
 
     @gu.trap_and_report_errors
     def clear_tags(self) -> None:
-        """Handle the 'Remove tags ...' right-click command.
+        """Handle the 'Clear tags ...' right-click command.
         """
         sel = self.master.master.master.entire_current_selection()
         db = self.master.master.master.displayed_database
@@ -361,7 +361,7 @@ class MainTreeview(gu.FlexibleTreeview):
         """
         for f in self._root().yield_current_selection():
             self._root().displayed_database.schedule_video_rotation(f, how_much=how_much, suppress_write=True)
-            gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_processing_parameters_change', self.current_file,
+            gu.BasicWindowMessagingMixIn.dispatch('EVENT_file_processing_parameters_change', f,
                                                   exception_windows=(self,))
         self._root().displayed_database.write_data()
 
@@ -947,13 +947,16 @@ class VideoScroller(ttk.Frame):
     def delete_list_item(self, which_file: Union[str, Path]) -> None:
         """Delete a single entry from the list.
         """
-        self.the_list.delete(str(which_file))
+        if not isinstance(which_file, str):
+            which_file = str(which_file)
+        if self.the_list.exists(which_file):
+            self.the_list.delete(which_file)
 
     def rebuild_list(self) -> None:
-        """There are two similarly-named methods, rebuild_lit() and _rebuild_list().
+        """There are two similarly-named methods, rebuild_list() and _rebuild_list().
         Code that just wants the list rebuilt should call no-underscore rebuild_list().
         It (and similarly named methods throughout the class hierarchy) route the call
-        up through the Tkinter object hierarchy to a method on the MainWindow class
+        upwards through the Tkinter object hierarchy to a method on the MainWindow class
         that sets the status of the main window's status bar before calling back to
         _rebuild_list(), which rebuilds the list.
 
@@ -971,12 +974,7 @@ class VideoScroller(ttk.Frame):
         self.empty_list()
 
         columns = list(MainTreeview.columns)
-        columns.sort(key=lambda k: pref('column-weights')[k] if k in pref('column-weights') else 0)
-
         self.the_list.configure(columns=columns)
-
-        display_cols = [c for c in columns if c not in pref('hidden-columns')]
-        self.the_list['displaycolumns'] = display_cols
 
         for col in columns:
             self.the_list.column(col, anchor="w", stretch=True)
@@ -985,6 +983,10 @@ class VideoScroller(ttk.Frame):
         db = self.master.master.displayed_database
         for key, value in self.master.master.displayed_database.items():
             self.the_list.insert('', 'end', iid=key, text=str(value), values=self._entry_data(key, db))
+
+        columns.sort(key=lambda k: pref('column-weights')[k] if k in pref('column-weights') else 0)
+        display_cols = [c for c in columns if c not in pref('hidden-columns')]
+        self.the_list['displaycolumns'] = display_cols
 
         self.master.entry_filter._apply_immediately()
         self.re_sort_list()
@@ -1610,9 +1612,9 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         if data:
             gu.redirect_prints_to_status_bar(self.status_bar, True, mh.schedule_large_downsizing,
                                              which_store=self.displayed_database, max_width=data['maximum width'],
-                                         max_height=data['maximum height'],
-                                         even_if_size_increase=data['even if size goes up'],
-                                         add_callback=lambda p: gu.BasicWindowMessagingMixIn.dispatch(
+                                             max_height=data['maximum height'],
+                                             even_if_size_increase=data['even if size goes up'],
+                                             add_callback=lambda p: gu.BasicWindowMessagingMixIn.dispatch(
                                              'EVENT_file_processing_parameters_change', p))
         else:
             self.set_window_status_to_canceled(True)
@@ -1668,6 +1670,9 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         if count:
             self.set_window_status(f"Scheduled {count} files for audio downsampling.",
                                    True, True)
+        else:
+            self.set_window_status("Did not find any files with high audio sample rates!",
+                                    True, True)
 
     @gu.only_if_DB_loaded
     @gu.trap_and_report_errors
@@ -1777,6 +1782,10 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
             self.subwindows['incremental tag'].lift()
         else:
             files_to_tag = gd.get_incremental_tag_mode(self.displayed_database)
+            if files_to_tag == False:       # user canceled operation
+                self.set_window_status_to_canceled(True, True)
+                return
+
             db = self.displayed_database
             pruned_files = [f for f in files_to_tag if ('incrementally_tagged' not in db[f]) or
                             (not db[f]['incrementally_tagged'])]
@@ -2134,7 +2143,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         files in the database that are beneath any ignore directories.
         """
         def handle_pruned(which_file: Path) -> None:
-            self.video_list.scroller.the_list.delete_video(which_file, suppress_write=True)
+            self.video_list.scroller.the_list.delete_video(which_file, suppress_write=True) # FIXME! Sometimes we get a pop-up error message after this, probably when the file deletion event is propagated. Step through to find out what's going on
             self.dispatch(message='EVENT_file_deleted', which_file=which_file, exception_windows=(self,))
 
         oldlen = len(self.displayed_database)
@@ -2163,7 +2172,9 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         Crucial to the workflow above is that filenames must not change in step 2, nor
         be changed at any other point, ever, outside the database application itself.
         """
-        if not gu.confirm_prompt("Are you SURE you want to force-update the database to match the files as they exist on disk? (Read the manual to see what you're getting into before doing this.)", parent=self):
+        if not gu.confirm_prompt("Are you SURE you want to force-update the database to match the files as "
+                                 "they exist on disk? (Read the manual to see what you're getting into before "
+                                 "doing this.)", parent=self):
             self.set_window_status_to_canceled(True, True)
             return
         self.set_window_status("Force-updating database ...", True)
@@ -2192,14 +2203,15 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         opts = gd.get_data_from_user(data_needed={
             'Remove whitespace from beginning and end of name': {'kind': bool, 'initial': True},
             'Remove strip phrases from beginning and end of name': {'kind': bool, 'initial': True},
+            'No extra period before extension': {'kind': bool, 'initial': True},
+            'Extension must be lowercase': {'kind': bool, 'initial': True},
+            'All-caps names': {'kind': list, 'options': ['Leave all caps', 'Make all lowercase', 'Make title case']},
+            '  ': {'kind': gd.Separator},
             'Limit filename length': {'kind': gd.DataGetter,
                                       'initial': {'how many characters': {'kind': int,
                                                                           'validator': gd.positive_integer_validator_func},
                                                   'split on': {'kind': list,
                                                                'options': ['Character', 'Word']}}},
-            'All-caps names': {'kind': list, 'options': ['Leave all caps', 'Make all lowercase', 'Make title case']},
-            'No extra period before extension': {'kind': bool, 'initial': True},
-            'Extension must be lowercase': {'kind': bool, 'initial': True},
             ' ': {'kind': gd.Separator},
             'Handle filename conflicts by': {'kind': list, 'options': ['Prompt', 'Make new unique name']}
         }, window_title='Clean Filenames in Database')
@@ -2366,7 +2378,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         """
         which_file = filedialog.askopenfilename(title="File to import strip phrases from", parent=self)
         if which_file:
-            with open(Path(which_file), 'rt') as strips_file:
+            with open(Path(which_file), 'rt', encoding='utf-8') as strips_file:
                 strips = [l.strip() for l in strips_file.readlines() if (l.strip()) and not (l.strip().startswith('#'))]
                 for s in sorted(strips, key=str.casefold):
                     self.displayed_database.add_strip_phrase(s, suppress_write=True)
@@ -2421,7 +2433,6 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
             'By file date': lambda item: utils.get_mtime(Path(item)),
             'Alphabetic': lambda item: Path(item).resolve().name,
             'Random': lambda item: random.random(),
-            'Folder by folder': str,
             'By video play time': lambda item: utils.get_video_play_length(Path(item)),
             'By file size': lambda item: utils.get_file_size(Path(item)),
             'By video frame size': lambda item: utils.get_video_frame_size(Path(item)),
@@ -2508,7 +2519,10 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
                                                        ('Include other files', 'include others',
                                                         'non-audio, non-video files')):
             if data[dialog_key] and not self.displayed_database.settings[settings_key]:
-                if gu.ask_yes_or_no(f"You checked '{dialog_key}', but this database is not currently tracking {textual_desc} files. Do you want to start tracking {textual_desc} files? (Answering 'no' will skip this time, too.)", title="Track New Files?", parent=self):
+                if gu.ask_yes_or_no(f"You checked '{dialog_key}', but this database is not currently tracking "
+                                    f"{textual_desc} files. Do you want to start tracking {textual_desc} files? "
+                                    f"(Answering 'no' will skip this time, too.)",
+                                    title="Track New Files?", parent=self):
                     tracking_settings_modified, self.displayed_database.settings[settings_key] = True, True
                     self.set_window_status(f'Database is now tracking {textual_desc} files.', True, True)
         if tracking_settings_modified:
@@ -2613,12 +2627,58 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         """Export the database in JSON format.
         """
         file_to_save = filedialog.asksaveasfilename(parent=self)
-        if file_to_save:
-            self.set_window_status(f"Exporting database to {file_to_save} ...", True, False)
-            self.displayed_database.export_metadata(Path(file_to_save))
-            self.set_window_status(f"Exported database to {file_to_save}.", True, True)
-        else:
+        if not file_to_save:
             self.set_window_status_to_canceled(immediate=True)
+            return
+
+        where = Path(file_to_save)
+        self.set_window_status(f"Exporting database to {file_to_save} ...",
+                               True, False)
+        if not where.parent.samefile(self.displayed_database.file_location.parent):
+            dn = {'track files in database relative to export location':
+                      {'kind': bool, 'initial': True}}
+        else:
+            dn = {}
+
+        dn = dict(collections.ChainMap({
+            'export date file originally archived':
+                {'kind': bool, 'initial': True},
+            'export whether file audio was recompressed':
+                {'kind': bool, 'initial': True},
+            'export whether file video was recompressed':
+                {'kind': bool, 'initial': True},
+            'export file incremental tagging status':
+                {'kind': bool, 'initial': True},
+            'export scheduled file processing plans':
+                {'kind': bool, 'initial': True},
+            'export cached movie metadata':
+                {'kind': bool, 'initial': True},
+            'export cached filesystem metadata':
+                {'kind': bool, 'initial': True},
+            'export user-supplied tags':
+                {'kind': bool, 'initial': True},
+            'export processing history':
+                {'kind': bool, 'initial': True},
+        }, dn))
+        opts = gd.get_data_from_user(data_needed=dn, window_title='Export parameters')
+
+        if not opts:
+            self.set_window_status_to_canceled(True, True)
+            return
+
+        self.displayed_database.export_metadata(where,
+            relativize_paths=opts.get('track files in database relative to export location', False),
+            original_date=opts['export date file originally archived'],
+            is_audio_recompressed=opts['export whether file audio was recompressed'],
+            is_video_recompressed=opts['export whether file video was recompressed'],
+            inc_tagging_status=opts['export file incremental tagging status'],
+            proc_plans=opts['export scheduled file processing plans'],
+            movie_metadata=opts['export cached movie metadata'],
+            filesystem_metadata=opts['export cached filesystem metadata'],
+            tags=opts['export user-supplied tags'],
+            proc_history=opts['export processing history'])
+        self.set_window_status(f"Exported database to {file_to_save}.",
+                               True, True)
 
     @gu.only_if_DB_loaded
     @gu.trap_and_report_errors
@@ -2627,13 +2687,15 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         """Merge an exported JSON file into the database.
         """
         file_to_merge = filedialog.askopenfilename(parent=self)
-        if file_to_merge:
-            oldlen = len(self.displayed_database)
-            self.displayed_database.import_metadata(Path(file_to_merge))
-            self.rebuild_list()
-            self.set_window_status(f"Added {len(self.displayed_database) - oldlen} files by merging {file_to_merge}", True, True)
-        else:
+        if not file_to_merge:
             self.set_window_status_to_canceled(immediate=True)
+            return
+
+        oldlen = len(self.displayed_database)
+        self.displayed_database.import_metadata(Path(file_to_merge))
+        self.rebuild_list()
+        self.set_window_status(f"Added {len(self.displayed_database) - oldlen} files by "
+                               f"merging {file_to_merge}", True, True)
 
     @gu.trap_and_report_errors
     @gu.textbox_redirector(window_title='Debug output')
@@ -2651,9 +2713,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         print(gd.get_data_from_user(data_needed={
             'resample': {
                 'kind': gd.SoundResamplingPane,
-                'initial': gd.get_sound_resampling_params(self.displayed_database, sel)
-            },
-        }))
+                'initial': gd.get_sound_resampling_params(self.displayed_database, sel)},}))
         # print('Here is a breakpoint, do with it as you will')
 
     def make_top_level_menu(self) -> None:
@@ -2678,16 +2738,14 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         file_menu.bind_all("<Control-o>", self.do_open)
         file_menu.add_command(label="Save", command=self.do_save, accelerator="Ctrl+S")
         file_menu.bind_all("<Control-s>", self.do_save)
-        file_menu.add_separator()
         file_menu.add_command(label="Revert", command=self.do_revert)
+        file_menu.add_separator()
         file_menu.add_command(label="Export metadata as JSON ...", command=self.do_export_JSON)
         file_menu.add_command(label="Merge exported metadata ...", command=self.do_merge_exported_JSON)
         file_menu.add_separator()
         file_menu.add_command(label="Re-scan known directories for new files ...",
                               command=self.do_scan_for_new_files)
         file_menu.add_command(label="Prune missing files from database ...", command=self.do_prune_missing_files)
-        file_menu.add_command(label="Force-update database info to current file status ...",
-                              command=self.do_force_update_file_status)
         file_menu.add_command(label="Rename files in database to clean names ...", command=self.do_clean_db_filenames)
         file_menu.add_separator()
 
@@ -2697,7 +2755,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         tracked_dirs_menu.add_separator()
         tracked_dirs_menu.add_command(label="Add/remove directories to ignore ...",
                                       command=self.do_edit_ignore_directories)
-        file_menu.add_cascade(label="Track/ignore directories ...", menu=tracked_dirs_menu)
+        file_menu.add_cascade(label="Track/ignore directories", menu=tracked_dirs_menu)
         file_menu.add_separator()
 
         holding_directory_menu = tk.Menu(file_menu, tearoff=pref('allow-tearoffs'))
@@ -2706,14 +2764,14 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         holding_directory_menu.add_command(label="Forget holding directory ...",
                                            command=self.do_forget_holding_directory)
         holding_directory_menu.add_separator()
-        holding_directory_menu.add_command(label="Add/remove phrases to strip from imported files ...",
+        holding_directory_menu.add_command(label="Add/remove phrases to strip from imported file names ...",
                                            command=self.do_edit_strip_phrases)
         holding_directory_menu.add_command(label="Import phrases to strip from text file ...",
                                            command=self.do_import_strip_phrases_from_file)
         holding_directory_menu.add_separator()
         holding_directory_menu.add_command(label="Move files from holding directory to ...",
                                            command=self.do_move_files_from_holding_directory)
-        file_menu.add_cascade(label="Import from holding directory ...", menu=holding_directory_menu)
+        file_menu.add_cascade(label="Import from holding directory", menu=holding_directory_menu)
         file_menu.add_separator()
 
         file_menu.add_command(label="Move database ...", command=self.do_move_database)
@@ -2814,6 +2872,9 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         if pref('debugging'):
             debugging_menu = tk.Menu(menubar, tearoff=True)
             debugging_menu.add_command(label="Force-rebuild file list", command=self.rebuild_list)
+            debugging_menu.add_command(label="Force-update database info to current file status ...",
+                                  command=self.do_force_update_file_status)
+            debugging_menu.add_separator()
             debugging_menu.add_command(label="Show preferences ...",
                                        command=lambda: gu.redirect_prints_to_text_box(pprint.pprint, dict(
                 utils.prefs.data), indent=2))

@@ -402,7 +402,7 @@ class PrefsWindow(tk.Toplevel):
                  'validator': gd.bounded_integer_validator_factory(-1, pickle.HIGHEST_PROTOCOL),
                  'tooltip':
                      f'The version number of the "pickle" format to use when saving databases in the (unsafe) "pickle" '
-                     f'format. This must be a number from 0 to {pickle.HIGHEST_PROTOCOL}, or else the number -1, to'
+                     f'format. This must be a number from 0 to {pickle.HIGHEST_PROTOCOL}, or else the number -1, to '
                      f'use the latest version possible with the version of Python being used to run VideoDataStore.'
                      f'\n\nLarger numbers generally mean that safe files are smaller and are created more quickly; but '
                      f'they require that later versions of Python be used to run VideoDataStore in order to open '
