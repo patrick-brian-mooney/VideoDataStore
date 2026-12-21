@@ -41,7 +41,7 @@ file_version = 2        # what is the numeric designator of the current structur
 
 prefs_file_name = __progname__ + " preferences"
 
-website_URL = "https://bitbucket.org/patrick-brian-mooney/videodatastore/"
+website_URL = "https://github.com/patrick-brian-mooney/VideoDataStore"
 
 defaults = {
     # Some constants that affect decision-making in video processing
