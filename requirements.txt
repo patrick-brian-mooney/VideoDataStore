@@ -3,7 +3,7 @@ charset-normalizer==3.3.2
 contourpy==1.1.1
 cycler==0.12.1
 Cython==3.0.10
-fonttools==4.51.0
+fonttools==4.60.2
 humanfriendly==10.0
 idna==3.7
 importlib_resources==6.4.0
