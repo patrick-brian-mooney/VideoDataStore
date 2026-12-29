@@ -38,8 +38,8 @@ class InstallOptionalModules(plugins.BasePlugin):
                       ) -> Iterable[Tuple[str, tk.Toplevel]]:
         """Go through each Python file that makes up the program, line by line, and
         find all the `import` statements. Parse them to see which modules are
-        being imported, and try to load those modules. If that's not possible, try
-        to install those modules.
+        being imported, and try to load those modules. If that fails, try to install
+        those modules.
         """
         python_files, import_lines, module_names = set(), set(), set()
 

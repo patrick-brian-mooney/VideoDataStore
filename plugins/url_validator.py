@@ -168,7 +168,7 @@ class URLResultsWindow(tk.Toplevel):
             subclass of TagsTreeView to avoid duplicating code?
             """
             tags, new_sel_files = {self.master.master.master.plugin.prefix + tag for tag in self.selection()}, set()
-            for t in tags:
+            for i, t in enumerate(tags):
                 tagged_files = set(str(p) for p in self._root().displayed_database.get_files_with_tag(t))
                 vis_files = set(self._root().video_list.scroller.the_list.get_children())
                 vis_tagged_files = tagged_files & vis_files

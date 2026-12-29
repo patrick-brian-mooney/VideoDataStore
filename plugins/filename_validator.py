@@ -41,9 +41,9 @@ class ValidateFileNamesPlugin(plugins.BasePlugin):
 
     def _ask_if_rename(self, database: mh.MetadataStore,
                        name: Path) -> bool:
-        """Let the user know that  NAME is not a valid name, and give them a chance to
-        rename it. Returns True if the user renamed to a valid name, or False if the uer
-        cancels.
+        """Let the user know that NAME is not a valid name, and give them a chance to
+        rename it. Returns True if the user renamed to a valid name, or False if the
+        user cancels.
         """
         new_name = gu.rename_video(old_name=name, which_database=database, parent_window=None)
         while new_name and not self._check_if_name_valid(new_name):

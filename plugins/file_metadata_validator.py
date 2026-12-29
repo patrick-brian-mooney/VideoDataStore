@@ -29,7 +29,6 @@ import vds.utils as utils
 from vds.utils import pref
 
 
-
 class ValidateFileNamesPlugin(plugins.BasePlugin):
     plugin_name = "Validate file metadata"
     needs_write_access = True

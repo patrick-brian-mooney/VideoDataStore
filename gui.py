@@ -1852,7 +1852,7 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
         self.set_window_status("Marking all files with tags as incrementally tagged", immediate=True)
         previously_marked = len([f for f in self.displayed_database if (('incrementally_tagged' in self.displayed_database[f]) and self.displayed_database[f]['incrementally_tagged'])])
         for f in self.displayed_database:
-            if self.displayed_database.get_tags(f):
+            if self.displayed_database.get_tags(Path(f)):
                 self.displayed_database[f]['incrementally_tagged'] = True
         now_marked = len([f for f in self.displayed_database if (('incrementally_tagged' in self.displayed_database[f]) and self.displayed_database[f]['incrementally_tagged'])])
         self.set_window_status(f'Marked {now_marked - previously_marked} as incrementally tagged.', immediate=True)
@@ -1893,12 +1893,6 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
             'Skip files with these tags': {'kind': gu.FileTaggerPane, 'validator': None, 'initial': None,
                                            'tooltip':
                                                'Skip copying files that are tagged with at least one of these tags.'},
-            'Copy symlinks as symlinks (not files)': {'kind': bool, 'validator': None, 'initial': False,
-                                                      'tooltip':
-                                                          'By default, when VideoDataStore encounters a symbolic link '
-                                                          'to a file, it will copy the file that symlink points to '
-                                                          'instead of the symlink itself. If this is checked, VDS will '
-                                                          'copy the symlink instead of the file it points to.'},
             'Infer tags from file names': {'kind': bool, 'validator': None, 'initial': False,
                                            'tooltip':
                                                'If this is checked, VideoDataStore will treat filenames that contain '
@@ -1909,6 +1903,12 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
                                                'the database have been tagged yet.)\n\nIf this is not checked, then '
                                                'VDS will only look at the explicit tags that have been attached to '
                                                'files while not looking at file names at all.'},
+            'Copy symlinks as symlinks (not files)': {'kind': bool, 'validator': None, 'initial': False,
+                                                      'tooltip':
+                                                          'By default, when VideoDataStore encounters a symbolic link '
+                                                          'to a file, it will copy the file that symlink points to '
+                                                          'instead of the symlink itself. If this is checked, VDS will '
+                                                          'copy the symlink instead of the file it points to.'},
         }
         if not include_copy_symlinks_option:
             del data_needed['Copy symlinks as symlinks (not files)']
@@ -1977,7 +1977,6 @@ class MainWindow(tk.Tk, gu.BasicWindowMessagingMixIn):
             self.scheduler.queue_task(self.set_window_status_to_canceled, immediate=True)
 
     @gu.only_if_DB_loaded
-    @gu.not_under_windows('Microsoft Windows does not support symbolic links.')
     @gu.trap_and_report_errors
     @gu.status_bar_announce_bracket('Gathering files ...')
     def do_create_selected_symlinks(self) -> None:
